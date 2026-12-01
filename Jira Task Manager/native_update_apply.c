@@ -88,9 +88,19 @@ done:if(file!=INVALID_HANDLE_VALUE)CloseHandle(file);CloseHandle(dir);SetLastErr
 UpdateStatus UpdateLaunchHelper(const UpdateStage *stage,const UpdateApplyRequest *r,HANDLE *ready_event){return UpdateLaunchHelperTracked(stage,r,ready_event,NULL);}
 static BOOL move_file(const UpdateApplyOps *ops,HANDLE file,const wchar_t *from,const wchar_t *to){
     if(ops&&ops->move)return ops->move(from,to);
-    DWORD bytes=(DWORD)(wcslen(to)*sizeof(wchar_t)),size=(DWORD)offsetof(FILE_RENAME_INFO,FileName)+bytes;
-    FILE_RENAME_INFO *rename=calloc(1,size);if(!rename)return FALSE;rename->ReplaceIfExists=FALSE;rename->FileNameLength=bytes;memcpy(rename->FileName,to,bytes);
-    BOOL ok=SetFileInformationByHandle(file,FileRenameInfo,rename,size);free(rename);return ok;
+    DWORD name_bytes=(DWORD)(wcslen(to)*sizeof(wchar_t));
+    DWORD buffer_size=(DWORD)sizeof(FILE_RENAME_INFO)+name_bytes;
+    FILE_RENAME_INFO *rename=calloc(1,buffer_size);
+    if(!rename){SetLastError(ERROR_NOT_ENOUGH_MEMORY);return FALSE;}
+    rename->ReplaceIfExists=FALSE;
+    /* The name is terminated even though FileNameLength excludes the NUL. */
+    rename->FileNameLength=name_bytes;
+    memcpy(rename->FileName,to,name_bytes+sizeof(wchar_t));
+    BOOL ok=SetFileInformationByHandle(file,FileRenameInfo,rename,buffer_size);
+    DWORD error=ok?ERROR_SUCCESS:GetLastError();
+    free(rename);
+    if(!ok)SetLastError(error);
+    return ok;
 }
 static BOOL handle_path_equals(HANDLE file,const wchar_t *path){
     wchar_t actual[MAX_PATH+8];DWORD n=GetFinalPathNameByHandleW(file,actual,_countof(actual),FILE_NAME_NORMALIZED|VOLUME_NAME_DOS);
