@@ -25,7 +25,7 @@
 #include "native_refresh_interval.h"
 #include "native_auto_refresh.h"
 
-#define APP_VERSION L"0.9.53"
+#define APP_VERSION L"0.9.58"
 #define APP_TITLE TASK_MANAGER_TITLE
 #define WM_TRAYICON (WM_APP + 1)
 
@@ -282,7 +282,7 @@ static BOOL g_show_done_tab = TRUE;
 static BOOL g_desktop_widget_enabled;
 static BOOL g_reported_scope;
 static ULONGLONG g_filter_masks[6] = { ~0ull, ~0ull, ~0ull, ~0ull, ~0ull, ~0ull };
-static ULONGLONG g_workday_started;
+static ULONGLONG g_workday_started,g_workday_elapsed_seconds;
 static BOOL g_allow_close;
 static NativeLifecycle g_lifecycle;
 static const wchar_t *g_shutdown_reason=L"normal";
@@ -845,6 +845,7 @@ static void UpdateTimer(void)
         }
     }
     ULONGLONG elapsed_seconds = WorkdayElapsedSeconds(g_workday_started/10000000ULL,now/10000000ULL);
+    g_workday_elapsed_seconds=elapsed_seconds;
     g_timer_bar_amount=elapsed_seconds>=WORKDAY_DURATION_SECONDS?1000:(int)(elapsed_seconds*1000/WORKDAY_DURATION_SECONDS);
     unsigned long long hours = elapsed_seconds / 3600ULL;
     unsigned long long minutes = (elapsed_seconds / 60ULL) % 60ULL;

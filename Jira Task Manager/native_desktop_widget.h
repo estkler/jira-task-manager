@@ -2,15 +2,21 @@
 static HWND g_desktop_widget,g_widget_tooltip;
 static BOOL g_desktop_widget_main_shown;
 static UINT g_desktop_widget_dpi = 96;
-static HFONT g_desktop_widget_font;
+static HFONT g_desktop_widget_font,g_desktop_widget_task_font,g_desktop_widget_status_font;
 static BOOL g_widget_position_saved,g_widget_editing,g_widget_moved;
 static POINT g_widget_position,g_widget_press,g_widget_offset;
 static HWND g_widget_drag_source;
 static ULONGLONG g_widget_fade_started;
 
-enum { WIDGET_OPEN = 1, WIDGET_HIDE, WIDGET_TIMER, WIDGET_EDIT, WIDGET_HEIGHT = 38,
+enum { WIDGET_OPEN = 1, WIDGET_HIDE, WIDGET_TIMER, WIDGET_EDIT, WIDGET_TASK,
+    WIDGET_TOP_HEIGHT = 38, WIDGET_TASK_HEIGHT = 30, WIDGET_TASK_WIDTH = 246,
+    WIDGET_CORNER_DIAMETER = 24,
     WIDGET_FADE_TIMER = 1, WIDGET_FADE_MS = 150,
-    WIDGET_CLOSE_SPACE = 27, WIDGET_IDLE_OPEN_SPACE = 32, WIDGET_TIMER_PADDING = 7 };
+    WIDGET_CLOSE_SPACE = 30, WIDGET_OPEN_SPACE = 32, WIDGET_TIMER_PADDING = 7,
+    WIDGET_PROGRESS_MIN_WIDTH = 34, WIDGET_PROGRESS_GAP = 9 };
+enum { WIDGET_CLOCK_DIGITAL, WIDGET_CLOCK_WORDS, WIDGET_CLOCK_BAR };
+static int g_widget_clock_format=WIDGET_CLOCK_WORDS;
+static const wchar_t widget_active_status[]=L"In Progress";
 
 #include "native_widget_transition.h"
 
@@ -21,12 +27,12 @@ static int WidgetScale(int value)
 
 static COLORREF WidgetBackground(void)
 {
-    return g_dark?RGB(35,39,45):RGB(248,250,252);
+    return g_dark?RGB(38,42,49):RGB(246,248,252);
 }
 
 static COLORREF WidgetBorder(void)
 {
-    return g_dark?RGB(108,119,134):RGB(126,137,151);
+    return g_dark?RGB(70,80,97):RGB(203,212,225);
 }
 
 static const TaskItem *DesktopWidgetActiveTask(void)
@@ -37,15 +43,30 @@ static const TaskItem *DesktopWidgetActiveTask(void)
     return NULL;
 }
 
+static const wchar_t *DesktopWidgetTaskLabel(void)
+{
+    static wchar_t label[_countof(((JiraItem*)0)->key)+_countof(((JiraItem*)0)->summary)+
+        _countof(widget_active_status)+4];
+    const TaskItem *task=DesktopWidgetActiveTask();
+    if(task)swprintf(label,_countof(label),L"%ls · %ls · %ls",task->key,task->summary,widget_active_status);
+    else label[0]=0;
+    return label;
+}
+
+static int DesktopWidgetTimerTextWidth(HDC dc,const wchar_t *label)
+{
+    SIZE text={0};
+    GetTextExtentPoint32W(dc,label,(int)wcslen(label),&text);
+    return text.cx;
+}
+
 static int DesktopWidgetTimerWidth(HWND window)
 {
-    const wchar_t *sample=g_russian?L"88ч 88м 88с":L"88h 88m 88s";
-    SIZE text={0};
     HDC dc=GetDC(window);
     HGDIOBJ font=SelectObject(dc,g_desktop_widget_font?g_desktop_widget_font:g_font);
-    GetTextExtentPoint32W(dc,sample,(int)wcslen(sample),&text);
+    int width=DesktopWidgetTimerTextWidth(dc,g_russian?L"88ч 88мин":L"88 h 88 min");
     SelectObject(dc,font);ReleaseDC(window,dc);
-    return text.cx+2*WidgetScale(WIDGET_TIMER_PADDING);
+    return width+2*WidgetScale(WIDGET_TIMER_PADDING)+WidgetScale(WIDGET_PROGRESS_MIN_WIDTH)+WidgetScale(WIDGET_PROGRESS_GAP);
 }
 
 static RECT DesktopWidgetTimerRect(HWND window)
@@ -53,9 +74,9 @@ static RECT DesktopWidgetTimerRect(HWND window)
     RECT bounds;
     GetClientRect(window,&bounds);
     bounds.right-=WidgetScale(WIDGET_CLOSE_SPACE);
-    bounds.left=max(0,bounds.right-DesktopWidgetTimerWidth(window));
+    bounds.left=WidgetScale(WIDGET_OPEN_SPACE);
     bounds.top=WidgetScale(3);
-    bounds.bottom-=WidgetScale(3);
+    bounds.bottom=WidgetScale(WIDGET_TOP_HEIGHT)-bounds.top;
     return bounds;
 }
 
@@ -69,7 +90,34 @@ static void LayoutDesktopWidget(HWND window)
     SetWindowPos(GetDlgItem(window,WIDGET_TIMER),NULL,timer.left,timer.top,timer.right-timer.left,height,flags);
     SetWindowPos(GetDlgItem(window,WIDGET_EDIT),NULL,timer.left+WidgetScale(3),WidgetScale(7),
         timer.right-timer.left-WidgetScale(6),WidgetScale(24),flags);
-    SetWindowPos(GetDlgItem(window,WIDGET_HIDE),NULL,client.right-WidgetScale(26),inset,WidgetScale(23),height,flags);
+    SetWindowPos(GetDlgItem(window,WIDGET_HIDE),NULL,client.right-WidgetScale(WIDGET_CLOSE_SPACE),inset,WidgetScale(23),height,flags);
+    int task_height=client.bottom-WidgetScale(WIDGET_TOP_HEIGHT);
+    HWND task=GetDlgItem(window,WIDGET_TASK);
+    if(task_height>1){
+        SetWindowPos(task,NULL,1,WidgetScale(WIDGET_TOP_HEIGHT),client.right-2,task_height-1,flags|SWP_SHOWWINDOW);
+    }else ShowWindow(task,SW_HIDE);
+}
+
+static void DesktopWidgetClockText(wchar_t *text,size_t capacity)
+{
+    unsigned long long hours=g_workday_elapsed_seconds/3600ULL;
+    unsigned long long minutes=g_workday_elapsed_seconds/60ULL%60ULL;
+    if(g_widget_clock_format==WIDGET_CLOCK_BAR)
+        swprintf(text,capacity,L"%d%%",g_timer_bar_amount/10);
+    else if(g_widget_clock_format==WIDGET_CLOCK_DIGITAL)
+        swprintf(text,capacity,L"%02llu:%02llu:%02llu",hours,minutes,g_workday_elapsed_seconds%60ULL);
+    else
+        swprintf(text,capacity,g_russian?L"%lluч %02lluмин":L"%llu h %02llu min",hours,minutes);
+}
+
+static const wchar_t *DesktopWidgetTimerTooltip(void)
+{
+    static wchar_t tooltip[160];
+    wchar_t time[32];DesktopWidgetClockText(time,_countof(time));
+    swprintf(tooltip,_countof(tooltip),
+        g_russian?L"Рабочий день · %ls\nЛКМ — меню таймера\nПКМ — цифры / слова / бар":
+            L"Workday · %ls\nLeft-click — timer menu\nRight-click — digital / text / bar",time);
+    return tooltip;
 }
 
 static void UpdateDesktopWidgetTime(void)
@@ -77,13 +125,16 @@ static void UpdateDesktopWidgetTime(void)
     HWND widget=g_desktop_widget;
     if(!widget||!IsWindowVisible(widget))return;
     HWND clock=GetDlgItem(widget,WIDGET_TIMER);
-    wchar_t time[80],previous[80];
-    if(g_bar_time)swprintf(time,_countof(time),g_russian?L"%d%% рабочего дня":L"%d%% of the workday",g_timer_bar_amount/10);
-    else wcscpy_s(time,_countof(time),g_timer_numbers);
+    wchar_t time[32],previous[32];
+    DesktopWidgetClockText(time,_countof(time));
     GetWindowTextW(clock,previous,_countof(previous));
     if(wcscmp(previous,time))SetWindowTextW(clock,time);
     InvalidateRect(clock,NULL,FALSE);
-    if(g_widget_tooltip&&IsWindowVisible(g_widget_tooltip))SendMessageW(g_widget_tooltip,TTM_UPDATE,0,0);
+    if(g_widget_tooltip&&IsWindowVisible(g_widget_tooltip)){
+        TOOLINFOW tool={.cbSize=sizeof(tool)-sizeof(void*)};
+        if(SendMessageW(g_widget_tooltip,TTM_GETCURRENTTOOLW,0,(LPARAM)&tool)&&tool.uId==(UINT_PTR)clock)
+            SendMessageW(g_widget_tooltip,TTM_UPDATE,0,0);
+    }
 }
 
 static void EndWidgetStartEdit(void)
@@ -107,10 +158,15 @@ static void HideDesktopWidget(void)
     ShowWindow(g_desktop_widget,SW_HIDE);
 }
 
-static int DesktopWidgetWidth(HWND window,int work_width)
+static int DesktopWidgetHeight(BOOL has_task)
 {
-    int preferred=DesktopWidgetActiveTask()?WidgetScale(398):
-        WidgetScale(WIDGET_IDLE_OPEN_SPACE)+DesktopWidgetTimerWidth(window)+WidgetScale(WIDGET_CLOSE_SPACE);
+    return WidgetScale(WIDGET_TOP_HEIGHT+(has_task?WIDGET_TASK_HEIGHT:0));
+}
+
+static int DesktopWidgetWidth(HWND window,int work_width,BOOL has_task)
+{
+    int compact=WidgetScale(WIDGET_OPEN_SPACE)+DesktopWidgetTimerWidth(window)+WidgetScale(WIDGET_CLOSE_SPACE);
+    int preferred=has_task?max(compact,WidgetScale(WIDGET_TASK_WIDTH)):compact;
     return min(preferred,work_width-WidgetScale(10)*2);
 }
 
@@ -125,11 +181,18 @@ static void PositionDesktopWidget(HWND window,HMONITOR monitor,UINT dpi,const PO
     g_desktop_widget_dpi=dpi;
     if(dpi_changed||!g_desktop_widget_font){
         if(g_desktop_widget_font)DeleteObject(g_desktop_widget_font);
+        if(g_desktop_widget_task_font)DeleteObject(g_desktop_widget_task_font);
+        if(g_desktop_widget_status_font)DeleteObject(g_desktop_widget_status_font);
         g_desktop_widget_font=CreateFontW(-WidgetScale(14),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,
             DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Segoe UI");
+        g_desktop_widget_task_font=CreateFontW(-WidgetScale(13),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,
+            DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Segoe UI");
+        g_desktop_widget_status_font=CreateFontW(-WidgetScale(11),0,0,0,FW_MEDIUM,FALSE,FALSE,FALSE,
+            DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Segoe UI");
     }
-    int inset=WidgetScale(10),height=WidgetScale(WIDGET_HEIGHT);
-    int width=DesktopWidgetWidth(window,work_width);
+    BOOL has_task=DesktopWidgetActiveTask()!=NULL;
+    int inset=WidgetScale(10),height=DesktopWidgetHeight(has_task);
+    int width=DesktopWidgetWidth(window,work_width,has_task);
     int x=info.rcWork.right-inset-width,y=info.rcWork.bottom-inset-height;
     if(origin){
         x=max(info.rcWork.left,min(info.rcWork.right-width,origin->x));
@@ -141,7 +204,8 @@ static void PositionDesktopWidget(HWND window,HMONITOR monitor,UINT dpi,const PO
     width=client.right;height=client.bottom; /* A nested WM_DPICHANGED may have resized it again. */
     SendMessageW(GetDlgItem(window,WIDGET_EDIT),WM_SETFONT,(WPARAM)g_desktop_widget_font,TRUE);
     LayoutDesktopWidget(window);
-    HRGN corners=CreateRoundRectRgn(0,0,width+1,height+1,WidgetScale(16),WidgetScale(16));
+    int corner=WidgetScale(WIDGET_CORNER_DIAMETER);
+    HRGN corners=CreateRoundRectRgn(0,0,width+1,height+1,corner,corner);
     if(corners&&!SetWindowRgn(window,corners,TRUE))DeleteObject(corners);
 }
 
@@ -151,8 +215,10 @@ static void RefreshDesktopWidgetLayout(HWND window)
     HMONITOR monitor=MonitorFromWindow(window,MONITOR_DEFAULTTONEAREST);
     MONITORINFO info={sizeof(info)};
     RECT bounds;
+    BOOL has_task=DesktopWidgetActiveTask()!=NULL;
     if(GetMonitorInfoW(monitor,&info)&&GetClientRect(window,&bounds)&&
-       bounds.right!=DesktopWidgetWidth(window,info.rcWork.right-info.rcWork.left)){
+       (bounds.right!=DesktopWidgetWidth(window,info.rcWork.right-info.rcWork.left,has_task)||
+        bounds.bottom!=DesktopWidgetHeight(has_task))){
         CompleteDesktopWidgetTransition();
         PositionDesktopWidget(window,monitor,GetDpiForWindow(window),g_widget_position_saved?&g_widget_position:NULL);
         InvalidateRect(window,NULL,TRUE);
@@ -162,12 +228,9 @@ static void RefreshDesktopWidgetLayout(HWND window)
 static void RefreshDesktopWidgetTask(void)
 {
     if(!g_desktop_widget||!IsWindowVisible(g_desktop_widget))return;
-    HWND button=GetDlgItem(g_desktop_widget,WIDGET_OPEN);
-    const TaskItem *task=DesktopWidgetActiveTask();
-    wchar_t label[_countof(((JiraItem*)0)->key)+_countof(((JiraItem*)0)->summary)+1];
-    if(task)swprintf(label,_countof(label),L"%ls  %ls",task->key,task->summary);
-    else wcscpy_s(label,_countof(label),g_russian?L"Открыть Jira Tasklet":L"Open Jira Tasklet");
-    SetWindowTextW(button,label);
+    HWND button=GetDlgItem(g_desktop_widget,WIDGET_TASK);
+    SetWindowTextW(button,DesktopWidgetTaskLabel());
+    SetWindowTextW(GetDlgItem(g_desktop_widget,WIDGET_OPEN),g_russian?L"Открыть Jira Tasklet":L"Open Jira Tasklet");
     RefreshDesktopWidgetLayout(g_desktop_widget);
     InvalidateRect(button,NULL,FALSE);
     InvalidateRect(GetDlgItem(g_desktop_widget,WIDGET_TIMER),NULL,FALSE);
@@ -175,23 +238,54 @@ static void RefreshDesktopWidgetTask(void)
 
 static void PaintWidgetOpen(HDC dc,RECT bounds)
 {
-    int icon_size=WidgetScale(16);
-    DrawIconEx(dc,bounds.left+WidgetScale(6),(bounds.top+bounds.bottom-icon_size)/2,
-        LoadAppIcon(TRUE),icon_size,icon_size,0,NULL,DI_NORMAL);
+    int size=WidgetScale(18);
+    int x=(bounds.left+bounds.right-size)/2,y=(bounds.top+bounds.bottom-size)/2;
+    COLORREF ink=g_dark?RGB(174,185,202):RGB(82,97,116);
+    HPEN pen=CreatePen(PS_SOLID,max(1,WidgetScale(1)),ink);
+    HGDIOBJ old_pen=SelectObject(dc,pen),old_brush=SelectObject(dc,GetStockObject(NULL_BRUSH));
+    POINT lanyard[]={
+        {x+WidgetScale(6),y+WidgetScale(1)}, {x+WidgetScale(9),y+WidgetScale(5)},
+        {x+WidgetScale(12),y+WidgetScale(1)}
+    };
+    Polyline(dc,lanyard,_countof(lanyard));
+    RoundRect(dc,x+WidgetScale(4),y+WidgetScale(5),x+WidgetScale(15),y+WidgetScale(18),
+        WidgetScale(3),WidgetScale(3));
+    Ellipse(dc,x+WidgetScale(8),y+WidgetScale(8),x+WidgetScale(11),y+WidgetScale(11));
+    POINT shoulders[]={
+        {x+WidgetScale(6),y+WidgetScale(15)}, {x+WidgetScale(7),y+WidgetScale(13)},
+        {x+WidgetScale(11),y+WidgetScale(13)}, {x+WidgetScale(12),y+WidgetScale(15)}
+    };
+    Polyline(dc,shoulders,_countof(shoulders));
+    SelectObject(dc,old_brush);SelectObject(dc,old_pen);DeleteObject(pen);
+}
+
+static void PaintWidgetTask(HDC dc,RECT bounds)
+{
     const TaskItem *task=DesktopWidgetActiveTask();
     if(!task)return;
-    bounds.left+=WidgetScale(30);
-    bounds.right-=WidgetScale(4);
-    const UINT text_flags=DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX;
-    SIZE key={0};
-    GetTextExtentPoint32W(dc,task->key,(int)wcslen(task->key),&key);
-    RECT key_bounds=bounds;
-    key_bounds.right=min(bounds.right,bounds.left+min(key.cx,WidgetScale(108)));
-    SetTextColor(dc,AccentColor());
-    DrawTextW(dc,task->key,-1,&key_bounds,text_flags);
-    bounds.left=key_bounds.right+WidgetScale(9);
+    HBRUSH divider=CreateSolidBrush(WidgetBorder());
+    RECT line={bounds.left,bounds.top,bounds.right,bounds.top+1};
+    FillRect(dc,&line,divider);DeleteObject(divider);
+    bounds.left+=WidgetScale(10);
+    bounds.right-=WidgetScale(10);
+    const UINT text_flags=DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX;
+    HGDIOBJ font=SelectObject(dc,g_desktop_widget_status_font?g_desktop_widget_status_font:g_small_font);
+    SIZE status={0};
+    GetTextExtentPoint32W(dc,widget_active_status,_countof(widget_active_status)-1,&status);
+    int height=WidgetScale(17),top=(bounds.top+bounds.bottom-height)/2;
+    RECT pill={max(bounds.left,bounds.right-status.cx-WidgetScale(12)),top,bounds.right,top+height};
+    if(pill.left<pill.right){
+        HBRUSH fill=CreateSolidBrush(g_dark?RGB(80,64,39):RGB(255,235,191));
+        HGDIOBJ brush=SelectObject(dc,fill),pen=SelectObject(dc,GetStockObject(NULL_PEN));
+        RoundRect(dc,pill.left,pill.top,pill.right,pill.bottom,height,height);
+        SelectObject(dc,pen);SelectObject(dc,brush);DeleteObject(fill);
+        SetTextColor(dc,g_dark?RGB(243,203,129):RGB(133,91,16));
+        DrawTextW(dc,widget_active_status,-1,&pill,DT_CENTER|text_flags);
+    }
+    SelectObject(dc,font);
+    bounds.right=pill.left-WidgetScale(7);
     SetTextColor(dc,TextColor());
-    if(bounds.left<bounds.right)DrawTextW(dc,task->summary,-1,&bounds,text_flags);
+    if(bounds.left<bounds.right)DrawTextW(dc,task->summary,-1,&bounds,DT_END_ELLIPSIS|text_flags);
 }
 
 static COLORREF WidgetHoverColor(void)
@@ -199,7 +293,7 @@ static COLORREF WidgetHoverColor(void)
     return g_dark?RGB(52,59,68):RGB(232,237,243);
 }
 
-static void PaintWidgetTime(HDC dc,RECT bounds,BOOL highlighted);
+static void PaintWidgetTime(HDC dc,RECT bounds);
 
 static void PaintWidgetButton(const DRAWITEMSTRUCT *draw)
 {
@@ -214,21 +308,27 @@ static void PaintWidgetButton(const DRAWITEMSTRUCT *draw)
     POINT cursor;
     BOOL hover=GetCursorPos(&cursor)&&ScreenToClient(draw->hwndItem,&cursor)&&PtInRect(&bounds,cursor);
     BOOL highlighted=hover||(draw->itemState&ODS_SELECTED);
-    HBRUSH base=CreateSolidBrush(WidgetBackground());
+    COLORREF background=WidgetBackground();
+    if(draw->CtlID==WIDGET_TASK)
+        background=highlighted?WidgetHoverColor():g_dark?RGB(45,51,61):RGB(237,242,248);
+    HBRUSH base=CreateSolidBrush(background);
     FillRect(dc,&bounds,base);DeleteObject(base);
-    if(highlighted&&!(draw->CtlID==WIDGET_TIMER&&g_bar_time)){
+    if(highlighted&&draw->CtlID!=WIDGET_TASK){
         HBRUSH fill=CreateSolidBrush(WidgetHoverColor());
         HGDIOBJ old_brush=SelectObject(dc,fill),old_pen=SelectObject(dc,GetStockObject(NULL_PEN));
         RoundRect(dc,0,0,bounds.right,bounds.bottom,WidgetScale(12),WidgetScale(12));
         SelectObject(dc,old_pen);SelectObject(dc,old_brush);DeleteObject(fill);
     }
-    if(draw->CtlID==WIDGET_OPEN){
+    if(draw->CtlID==WIDGET_OPEN||draw->CtlID==WIDGET_TASK){
         SetBkMode(dc,TRANSPARENT);
-        HGDIOBJ font=SelectObject(dc,g_desktop_widget_font?g_desktop_widget_font:g_font);
-        PaintWidgetOpen(dc,bounds);
-        SelectObject(dc,font);
+        if(draw->CtlID==WIDGET_OPEN)PaintWidgetOpen(dc,bounds);
+        else{
+            HGDIOBJ font=SelectObject(dc,g_desktop_widget_task_font?g_desktop_widget_task_font:g_font);
+            PaintWidgetTask(dc,bounds);
+            SelectObject(dc,font);
+        }
     }else if(draw->CtlID==WIDGET_TIMER){
-        PaintWidgetTime(dc,bounds,highlighted);
+        PaintWidgetTime(dc,bounds);
     }else{
         int cx=bounds.right/2,cy=bounds.bottom/2,arm=WidgetScale(4);
         HPEN pen=CreatePen(PS_SOLID,max(1,WidgetScale(1)),MutedColor());
@@ -244,24 +344,41 @@ static void PaintWidgetButton(const DRAWITEMSTRUCT *draw)
     if(buffer)DeleteDC(buffer);
 }
 
-static void PaintWidgetTime(HDC dc,RECT bounds,BOOL highlighted)
+static void PaintWidgetTime(HDC dc,RECT bounds)
 {
     HGDIOBJ font=SelectObject(dc,g_desktop_widget_font?g_desktop_widget_font:g_font);
-    if(g_bar_time){
-        DrawWorkdayProgressSurface(dc,bounds,WidgetScale(12),
-            highlighted?WidgetHoverColor():WorkdayProgressTrackColor());
-        SelectObject(dc,font);
-        return;
-    }
-    int middle=(bounds.top+bounds.bottom)/2;
-    HBRUSH separator=CreateSolidBrush(g_dark?RGB(66,72,82):RGB(210,218,228));
-    RECT line={bounds.left,middle-WidgetScale(9),bounds.left+1,middle+WidgetScale(9)};
-    FillRect(dc,&line,separator);DeleteObject(separator);
+    wchar_t text[32];DesktopWidgetClockText(text,_countof(text));
     SetBkMode(dc,TRANSPARENT);
     SetTextColor(dc,g_timer_overrun?(g_dark?RGB(255,111,116):RGB(190,30,40)):TextColor());
-    bounds.left+=WidgetScale(WIDGET_TIMER_PADDING);bounds.right-=WidgetScale(WIDGET_TIMER_PADDING);
-    DrawTextW(dc,g_timer_numbers,-1,&bounds,DT_CENTER|DT_SINGLELINE|DT_VCENTER|DT_NOPREFIX);
+    bounds.left+=WidgetScale(WIDGET_TIMER_PADDING);
+    bounds.right-=WidgetScale(WIDGET_TIMER_PADDING);
+    RECT text_bounds=bounds;
+    text_bounds.right=min(bounds.right,bounds.left+DesktopWidgetTimerTextWidth(dc,text));
+    DrawTextW(dc,text,-1,&text_bounds,DT_SINGLELINE|DT_VCENTER|DT_NOPREFIX);
     SelectObject(dc,font);
+
+    int track_left=text_bounds.right+WidgetScale(WIDGET_PROGRESS_GAP);
+    if(track_left>=bounds.right)return;
+    int track_height=max(1,WidgetScale(3));
+    int track_top=(bounds.top+bounds.bottom-track_height)/2;
+    RECT track={track_left,track_top,bounds.right,track_top+track_height};
+    HRGN shape=CreateRoundRectRgn(track.left,track.top,track.right,track.bottom,track_height,track_height);
+    if(!shape)return;
+    HBRUSH background=CreateSolidBrush(g_dark?RGB(65,75,88):RGB(220,228,239));
+    FillRgn(dc,shape,background);DeleteObject(background);
+    COLORREF fill_color=g_timer_overrun?(g_dark?RGB(228,120,125):RGB(211,103,112)):
+        (g_dark?RGB(112,171,223):RGB(38,128,214));
+    if(g_timer_bar_amount>0){
+        int saved=SaveDC(dc);
+        if(saved){
+            int fill_right=track.left+MulDiv(track.right-track.left,g_timer_bar_amount,1000);
+            IntersectClipRect(dc,track.left,track.top,fill_right,track.bottom);
+            HBRUSH fill=CreateSolidBrush(fill_color);
+            FillRgn(dc,shape,fill);DeleteObject(fill);
+            RestoreDC(dc,saved);
+        }
+    }
+    DeleteObject(shape);
 }
 
 static void RememberDesktopWidgetPosition(HWND widget)
@@ -378,7 +495,7 @@ static LRESULT CALLBACK DesktopWidgetButtonProcedure(HWND window,UINT message,WP
 {
     int control=GetDlgCtrlID(window);
     if(message==WM_LBUTTONDOWN||message==WM_RBUTTONDOWN)CompleteDesktopWidgetTransition();
-    BOOL draggable=control==WIDGET_OPEN||control==WIDGET_TIMER;
+    BOOL draggable=control==WIDGET_OPEN||control==WIDGET_TIMER||control==WIDGET_TASK;
     if(draggable&&HandleWidgetDrag(window,message,lp))return 0;
     if(draggable&&message==BM_CLICK){
         SendMessageW(GetParent(window),WM_COMMAND,MAKEWPARAM(control,BN_CLICKED),(LPARAM)window);
@@ -386,7 +503,10 @@ static LRESULT CALLBACK DesktopWidgetButtonProcedure(HWND window,UINT message,WP
     }
     if(draggable&&(message==WM_RBUTTONUP||message==WM_CONTEXTMENU)){
         if(message==WM_RBUTTONUP||(LPARAM)-1==lp){
-            ToggleTimerFormat();
+            g_widget_clock_format=(g_widget_clock_format+1)%3;
+            wchar_t value[2];swprintf(value,_countof(value),L"%d",g_widget_clock_format);
+            WritePrivateProfileStringW(L"DesktopWidget",L"TimerFormat",value,g_settings_path);
+            UpdateDesktopWidgetTime();
         }
         return 0;
     }
@@ -416,12 +536,15 @@ static LRESULT CALLBACK DesktopWidgetProcedure(HWND window,UINT message,WPARAM w
             0,0,0,0,window,(HMENU)WIDGET_HIDE,g_instance,NULL);
         HWND clock=CreateWindowW(L"BUTTON",L"",WS_CHILD|WS_VISIBLE|BS_OWNERDRAW,
             0,0,0,0,window,(HMENU)WIDGET_TIMER,g_instance,NULL);
+        HWND task=CreateWindowW(L"BUTTON",L"",WS_CHILD|BS_OWNERDRAW,
+            0,0,0,0,window,(HMENU)WIDGET_TASK,g_instance,NULL);
         HWND edit=CreateWindowExW(0,L"EDIT",L"",WS_CHILD|WS_BORDER|ES_CENTER|ES_AUTOHSCROLL,
             0,0,0,0,window,(HMENU)WIDGET_EDIT,g_instance,NULL);
-        if(!open||!hide||!clock||!edit)return -1;
+        if(!open||!hide||!clock||!task||!edit)return -1;
         SetWindowSubclass(open,DesktopWidgetButtonProcedure,1,0);
         SetWindowSubclass(hide,DesktopWidgetButtonProcedure,1,0);
         SetWindowSubclass(clock,DesktopWidgetButtonProcedure,1,0);
+        SetWindowSubclass(task,DesktopWidgetButtonProcedure,1,0);
         SetWindowSubclass(edit,WidgetStartEditProcedure,1,0);
         SendMessageW(edit,EM_SETLIMITTEXT,8,0);
         HWND tip=CreateWindowExW(WS_EX_TOPMOST,TOOLTIPS_CLASSW,NULL,WS_POPUP|TTS_NOPREFIX,
@@ -432,6 +555,8 @@ static LRESULT CALLBACK DesktopWidgetProcedure(HWND window,UINT message,WPARAM w
                 .hwnd=window,.uId=(UINT_PTR)clock,.lpszText=LPSTR_TEXTCALLBACKW};
             SendMessageW(tip,TTM_SETMAXTIPWIDTH,0,WidgetScale(320));
             SendMessageW(tip,TTM_ADDTOOLW,0,(LPARAM)&tool);
+            tool.uId=(UINT_PTR)task;SendMessageW(tip,TTM_ADDTOOLW,0,(LPARAM)&tool);
+            tool.uId=(UINT_PTR)open;SendMessageW(tip,TTM_ADDTOOLW,0,(LPARAM)&tool);
         }
         return 0;
     }
@@ -445,7 +570,8 @@ static LRESULT CALLBACK DesktopWidgetProcedure(HWND window,UINT message,WPARAM w
         HBRUSH fill=CreateSolidBrush(WidgetBackground());
         HPEN outline=CreatePen(PS_SOLID,1,WidgetBorder());
         HGDIOBJ brush=SelectObject(dc,fill),pen=SelectObject(dc,outline);
-        RoundRect(dc,0,0,bounds.right,bounds.bottom,WidgetScale(16),WidgetScale(16));
+        int corner=WidgetScale(WIDGET_CORNER_DIAMETER);
+        RoundRect(dc,0,0,bounds.right,bounds.bottom,corner,corner);
         SelectObject(dc,pen);SelectObject(dc,brush);DeleteObject(outline);DeleteObject(fill);
         EndPaint(window,&paint);return 0;
     }
@@ -466,12 +592,17 @@ static LRESULT CALLBACK DesktopWidgetProcedure(HWND window,UINT message,WPARAM w
     case WM_MEASUREITEM:
         if(MeasureNativeMenuItem(window,(MEASUREITEMSTRUCT*)lp))return TRUE;
         break;
-    case WM_NOTIFY:
-        if(((NMHDR*)lp)->code==TTN_GETDISPINFOW){
-            ((NMTTDISPINFOW*)lp)->lpszText=(wchar_t*)TimerTooltipText();
+    case WM_NOTIFY:{
+        NMTTDISPINFOW *tip=(NMTTDISPINFOW*)lp;
+        if(tip->hdr.hwndFrom==g_widget_tooltip&&tip->hdr.code==TTN_GETDISPINFOW){
+            int control=GetDlgCtrlID((HWND)tip->hdr.idFrom);
+            const wchar_t *text=control==WIDGET_TASK?DesktopWidgetTaskLabel():control==WIDGET_OPEN?
+                (g_russian?L"Открыть Jira Tasklet":L"Open Jira Tasklet"):DesktopWidgetTimerTooltip();
+            tip->lpszText=(wchar_t*)text;
             return 0;
         }
         break;
+    }
     case WM_CTLCOLOREDIT:
         SetTextColor((HDC)wp,TextColor());SetBkColor((HDC)wp,PanelColor());
         return (LRESULT)g_panel_brush;
@@ -479,7 +610,7 @@ static LRESULT CALLBACK DesktopWidgetProcedure(HWND window,UINT message,WPARAM w
         if(HIWORD(wp)==BN_CLICKED){
             if(LOWORD(wp)==WIDGET_HIDE)HideDesktopWidget();
             if(LOWORD(wp)==WIDGET_TIMER)ShowWidgetTimerMenu(window);
-            if(LOWORD(wp)==WIDGET_OPEN){
+            if(LOWORD(wp)==WIDGET_OPEN||LOWORD(wp)==WIDGET_TASK){
                 HideDesktopWidget();
                 ShowWindow(g_window,SW_RESTORE);SetForegroundWindow(g_window);
             }
@@ -504,7 +635,11 @@ static LRESULT CALLBACK DesktopWidgetProcedure(HWND window,UINT message,WPARAM w
     case WM_DESTROY:
         CancelDesktopWidgetTransition();
         if(g_desktop_widget_font)DeleteObject(g_desktop_widget_font);
+        if(g_desktop_widget_task_font)DeleteObject(g_desktop_widget_task_font);
+        if(g_desktop_widget_status_font)DeleteObject(g_desktop_widget_status_font);
         g_desktop_widget_font=NULL;
+        g_desktop_widget_task_font=NULL;
+        g_desktop_widget_status_font=NULL;
         g_widget_tooltip=NULL;
         g_desktop_widget=NULL;
         return 0;
@@ -526,6 +661,8 @@ static void ShowDesktopWidget(void)
             cls.lpszClassName,APP_TITLE L" · Widget",WS_POPUP|WS_CLIPCHILDREN,
             0,0,0,0,NULL,NULL,g_instance,NULL);
         if(!g_desktop_widget){CancelDesktopWidgetTransition();return;}
+        UINT format=GetPrivateProfileIntW(L"DesktopWidget",L"TimerFormat",WIDGET_CLOCK_WORDS,g_settings_path);
+        g_widget_clock_format=format<=WIDGET_CLOCK_BAR?(int)format:WIDGET_CLOCK_WORDS;
         wchar_t position[64],extra;
         GetPrivateProfileStringW(L"DesktopWidget",L"Position",L"",position,_countof(position),g_settings_path);
         g_widget_position_saved=swscanf(position,L"%ld,%ld%lc",&g_widget_position.x,&g_widget_position.y,&extra)==2;

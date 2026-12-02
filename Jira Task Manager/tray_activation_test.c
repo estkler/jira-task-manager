@@ -43,7 +43,7 @@ static LRESULT CALLBACK TrayTestMainSubclass(HWND window,UINT message,WPARAM wp,
         return WindowProcedure(window,message,wp,lp);
     return DefSubclassProc(window,message,wp,lp);
 }
-static void assert_tasklet_icon_painted(HWND button){
+static void assert_badge_icon_painted(HWND button){
     RECT bounds;
     assert(GetClientRect(button,&bounds));
     HDC screen=GetDC(button),canvas=CreateCompatibleDC(screen);
@@ -52,17 +52,35 @@ static void assert_tasklet_icon_painted(HWND button){
     HGDIOBJ previous=SelectObject(canvas,bitmap);
     DRAWITEMSTRUCT draw={.CtlID=WIDGET_OPEN,.hwndItem=button,.hDC=canvas,.rcItem=bounds};
     PaintWidgetButton(&draw);
-    BOOL has_blue=FALSE;
-    for(int y=0;y<bounds.bottom&&!has_blue;y++){
-        for(int x=0;x<bounds.right;x++){
-            COLORREF pixel=GetPixel(canvas,x,y);
-            if(GetBValue(pixel)>GetRValue(pixel)+48&&GetBValue(pixel)>120){has_blue=TRUE;break;}
-        }
-    }
-    assert(has_blue&&"The compact open button must paint the Tasklet icon");
+    int x=(bounds.right-WidgetScale(18))/2,y=(bounds.bottom-WidgetScale(18))/2;
+    COLORREF ink=RGB(82,97,116);
+    assert(GetPixel(canvas,x+WidgetScale(6),y+WidgetScale(1))==ink&&"The lanyard starts above the pass");
+    assert(GetPixel(canvas,x+WidgetScale(9),y+WidgetScale(5))==ink&&"The lanyard must join the badge");
+    assert(GetPixel(canvas,x+WidgetScale(4),y+WidgetScale(10))==ink&&"The pass must have a visible outline");
     SelectObject(canvas,previous);DeleteObject(bitmap);DeleteDC(canvas);ReleaseDC(button,screen);
 }
-static void assert_progress_fills_timer_button(HWND button){
+static void assert_active_status_painted(HWND button){
+    RECT bounds;
+    assert(GetClientRect(button,&bounds));
+    HDC screen=GetDC(button),canvas=CreateCompatibleDC(screen);
+    HBITMAP bitmap=CreateCompatibleBitmap(screen,bounds.right,bounds.bottom);
+    assert(canvas&&bitmap);
+    HGDIOBJ previous=SelectObject(canvas,bitmap);
+    DRAWITEMSTRUCT draw={.CtlID=WIDGET_TASK,.hwndItem=button,.hDC=canvas,.rcItem=bounds};
+    BOOL was_dark=g_dark;
+    for(int dark=0;dark<2;dark++){
+        g_dark=dark;
+        PaintWidgetButton(&draw);
+        int right=bounds.right-WidgetScale(10);
+        int y=(bounds.bottom-WidgetScale(17))/2+WidgetScale(3);
+        COLORREF amber=dark?RGB(80,64,39):RGB(255,235,191);
+        assert(GetPixel(canvas,right-WidgetScale(20),y)==amber&&"The status stays visible beside a long title");
+        assert(GetPixel(canvas,WidgetScale(6),y)!=amber&&"The fill belongs to the status pill only");
+    }
+    g_dark=was_dark;
+    SelectObject(canvas,previous);DeleteObject(bitmap);DeleteDC(canvas);ReleaseDC(button,screen);
+}
+static void assert_thin_workday_progress(HWND button){
     RECT bounds;
     assert(GetClientRect(button,&bounds));
     HDC screen=GetDC(button),canvas=CreateCompatibleDC(screen);
@@ -73,10 +91,17 @@ static void assert_progress_fills_timer_button(HWND button){
     g_timer_bar_amount=500;
     DRAWITEMSTRUCT draw={.CtlID=WIDGET_TIMER,.hwndItem=button,.hDC=canvas,.rcItem=bounds};
     PaintWidgetButton(&draw);
-    int left=bounds.right/5,right=bounds.right*4/5,top=WidgetScale(2),middle=bounds.bottom/2;
-    COLORREF fill=GetPixel(canvas,left,top),track=GetPixel(canvas,right,top);
-    assert(fill!=track&&"Progress must reach the top of the timer field");
-    assert(fill==GetPixel(canvas,left,middle)&&track==GetPixel(canvas,right,middle));
+    HGDIOBJ font=SelectObject(canvas,g_desktop_widget_font);
+    wchar_t time[32];DesktopWidgetClockText(time,_countof(time));
+    int start=DesktopWidgetTimerTextWidth(canvas,time)+WidgetScale(7)+WidgetScale(9);
+    SelectObject(canvas,font);
+    int width=bounds.right-WidgetScale(WIDGET_TIMER_PADDING)-start;
+    assert(width>=WidgetScale(WIDGET_PROGRESS_MIN_WIDTH));
+    int left=start+width/4,right=start+width*3/4,top=WidgetScale(2);
+    int middle=(bounds.bottom-WidgetScale(3))/2+WidgetScale(3)/2;
+    COLORREF fill=GetPixel(canvas,left,middle),track=GetPixel(canvas,right,middle);
+    assert(fill!=track&&track==RGB(220,228,239)&&"The scale must follow the displayed time with a short gap");
+    assert(GetPixel(canvas,left,top)==GetPixel(canvas,right,top)&&"Progress stays within the thin track");
     g_timer_bar_amount=amount;
     SelectObject(canvas,previous);DeleteObject(bitmap);DeleteDC(canvas);ReleaseDC(button,screen);
 }
@@ -95,30 +120,49 @@ static void desktop_widget_contract(void){
     HWND widget=g_desktop_widget;assert(widget&&IsWindowVisible(widget));
     assert(!GetWindow(widget,GW_OWNER)&&(GetWindowLongPtrW(widget,GWL_EXSTYLE)&WS_EX_NOACTIVATE));
     assert(IsIconic(g_window)&&GetForegroundWindow()!=widget);
-    HWND task=GetDlgItem(widget,WIDGET_OPEN),hide=GetDlgItem(widget,WIDGET_HIDE);
+    RECT active_client;
+    assert(GetClientRect(widget,&active_client));
+    assert(active_client.right==WidgetScale(246)&&active_client.bottom==WidgetScale(68));
+    assert(active_client.bottom>DesktopWidgetTimerRect(widget).bottom+WidgetScale(20)&&
+        "Active tasks must have their own row below the workday timer");
+    HWND open=GetDlgItem(widget,WIDGET_OPEN),task=GetDlgItem(widget,WIDGET_TASK),hide=GetDlgItem(widget,WIDGET_HIDE);
+    assert(open&&task&&IsWindowVisible(task));
     wchar_t label[64];GetWindowTextW(task,label,_countof(label));assert(wcsstr(label,L"DEMO-104"));
+    assert(wcsstr(label,L"In Progress")&&"The widget must identify the active task's status");
     wchar_t long_summary[_countof(((JiraItem*)0)->summary)];
     wmemset(long_summary,L'W',_countof(long_summary)-1);long_summary[_countof(long_summary)-1]=0;
     tasks[1].summary=long_summary;RefreshDesktopWidgetTask();
-    assert(GetWindowTextLengthW(task)==wcslen(tasks[1].key)+2+wcslen(long_summary));
+    assert(GetWindowTextLengthW(task)==wcslen(tasks[1].key)+wcslen(long_summary)+wcslen(L"In Progress")+6);
+    assert_active_status_painted(task);
+    NMTTDISPINFOW task_tip={.hdr={.hwndFrom=g_widget_tooltip,.idFrom=(UINT_PTR)task,.code=TTN_GETDISPINFOW}};
+    SendMessageW(widget,WM_NOTIFY,0,(LPARAM)&task_tip);
+    assert(task_tip.lpszText&&wcsstr(task_tip.lpszText,L"DEMO-104")&&wcsstr(task_tip.lpszText,long_summary));
     RECT task_bounds,timer=DesktopWidgetTimerRect(widget);
     GetWindowRect(task,&task_bounds);MapWindowPoints(NULL,widget,(POINT*)&task_bounds,2);
-    assert(task_bounds.right<=timer.left&&"Long titles must not displace the timer");
+    assert(task_bounds.top>timer.bottom&&"Long titles must remain below the timer");
     HWND clock=GetDlgItem(widget,WIDGET_TIMER);
     assert(clock&&"The widget clock must be an interactive control");
+    GetWindowTextW(clock,label,_countof(label));
+    assert(wcsstr(label,L"ч ")&&wcsstr(label,L"мин")&&!wcschr(label,L':')&&
+        "A widget with no format preference must use the compact workday label from the mockup");
+    g_workday_elapsed_seconds=4*3600+15*60+32;
+    UpdateDesktopWidgetTime();GetWindowTextW(clock,label,_countof(label));
+    assert(!wcscmp(label,L"4ч 15мин"));
+    assert_thin_workday_progress(clock);
+    assert(wcsstr(DesktopWidgetTimerTooltip(),L"Рабочий день")&&!wcsstr(DesktopWidgetTimerTooltip(),L"из 9 часов"));
     if(CommentAnimationEnabled()){
         assert(g_widget_fade_started);
         g_widget_fade_started=GetTickCount64()-WIDGET_FADE_MS;
         SendMessageW(widget,WM_TIMER,WIDGET_FADE_TIMER,0);
         BYTE alpha;assert(!g_widget_fade_started&&GetLayeredWindowAttributes(widget,NULL,&alpha,NULL)&&alpha==255);
     }
-    SendMessageW(clock,WM_RBUTTONUP,0,0);assert(g_text_time&&!g_bar_time);
+    SendMessageW(clock,WM_RBUTTONUP,0,0);assert(g_widget_clock_format==WIDGET_CLOCK_BAR);
     RECT mode_timer=DesktopWidgetTimerRect(widget);
-    assert(EqualRect(&timer,&mode_timer)&&"Timer modes must keep the same space beside an active task");
-    GetWindowTextW(clock,label,_countof(label));assert(wcsstr(label,L"ч"));
-    SendMessageW(clock,WM_RBUTTONUP,0,0);assert(!g_text_time&&g_bar_time);
+    assert(EqualRect(&timer,&mode_timer)&&"Timer modes must keep the same space above an active task");
     GetWindowTextW(clock,label,_countof(label));assert(wcschr(label,L'%'));
-    SendMessageW(clock,WM_RBUTTONUP,0,0);assert(!g_text_time&&!g_bar_time);
+    SendMessageW(clock,WM_RBUTTONUP,0,0);assert(g_widget_clock_format==WIDGET_CLOCK_DIGITAL);
+    GetWindowTextW(clock,label,_countof(label));assert(!wcscmp(label,L"04:15:32"));
+    assert(!g_text_time&&!g_bar_time&&"Widget preferences must not change the main footer");
     ULONGLONG old_start=g_workday_started;
     tray_test_menu_result=IDM_TIMER_RESET;
     SendMessageW(widget,WM_COMMAND,MAKEWPARAM(WIDGET_TIMER,BN_CLICKED),(LPARAM)clock);
@@ -146,28 +190,30 @@ static void desktop_widget_contract(void){
     wchar_t position[64];
     GetPrivateProfileStringW(L"DesktopWidget",L"Position",L"",position,_countof(position),g_settings_path);
     assert(wcschr(position,L',')&&g_widget_position_saved);
-    wcscpy_s(g_timer_numbers,_countof(g_timer_numbers),L"01:01:01");UpdateDesktopWidgetTime();
+    g_workday_elapsed_seconds=3661;UpdateDesktopWidgetTime();
     GetWindowTextW(clock,label,_countof(label));assert(!wcscmp(label,L"01:01:01"));
-    wcscpy_s(g_timer_numbers,_countof(g_timer_numbers),L"01:01:02");UpdateDesktopWidgetTime();
+    g_workday_elapsed_seconds=3662;UpdateDesktopWidgetTime();
     GetWindowTextW(clock,label,_countof(label));assert(!wcscmp(label,L"01:01:02"));
     RECT expanded,compact,words;
     GetWindowRect(widget,&expanded);
     tasks[1].active=FALSE;
-    RefreshDesktopWidgetTask();GetWindowTextW(task,label,_countof(label));assert(!wcscmp(label,L"Открыть Jira Tasklet"));
+    RefreshDesktopWidgetTask();GetWindowTextW(open,label,_countof(label));assert(!wcscmp(label,L"Открыть Jira Tasklet"));
+    assert(!IsWindowVisible(task));
     GetWindowRect(widget,&compact);
     assert(compact.left==expanded.left&&compact.top==expanded.top&&"Keep the saved widget position");
-    assert(compact.bottom==expanded.bottom&&compact.right<expanded.right);
-    GetWindowRect(task,&task_bounds);assert(task_bounds.right-task_bounds.left>=WidgetScale(24)&&"Leave a visible target to open Tasklet");
-    assert_tasklet_icon_painted(task);
+    assert(compact.bottom<expanded.bottom&&compact.right<expanded.right);
+    GetWindowRect(open,&task_bounds);assert(task_bounds.right-task_bounds.left>=WidgetScale(24)&&"Leave a visible target to open Tasklet");
+    assert_badge_icon_painted(open);
     SendMessageW(clock,WM_RBUTTONUP,0,0);
     GetWindowRect(widget,&words);
-    assert(g_text_time&&EqualRect(&words,&compact)&&"Words must not resize or move the compact widget");
+    assert(g_widget_clock_format==WIDGET_CLOCK_WORDS&&EqualRect(&words,&compact)&&"Words must not resize or move the compact widget");
+    assert(GetPrivateProfileIntW(L"DesktopWidget",L"TimerFormat",99,g_settings_path)==WIDGET_CLOCK_WORDS);
     SendMessageW(clock,WM_RBUTTONUP,0,0);
-    assert(g_bar_time);
+    assert(g_widget_clock_format==WIDGET_CLOCK_BAR);
     GetWindowRect(widget,&after);assert(EqualRect(&after,&compact));
-    assert_progress_fills_timer_button(clock);
+    assert_thin_workday_progress(clock);
     SendMessageW(clock,WM_RBUTTONUP,0,0);
-    assert(!g_text_time&&!g_bar_time);
+    assert(g_widget_clock_format==WIDGET_CLOCK_DIGITAL);
     GetWindowRect(widget,&after);assert(EqualRect(&after,&compact));
     tasks[1].active=TRUE;
     RefreshDesktopWidgetTask();
@@ -185,11 +231,11 @@ static void desktop_widget_contract(void){
     SendMessageW(clock,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(14,14));
     SendMessageW(clock,WM_LBUTTONUP,0,MAKELPARAM(14,14));
     assert(tray_test_menus==menus+1&&tray_test_restores==restore_count&&IsWindowVisible(widget));
-    SendMessageW(task,WM_RBUTTONUP,0,0);
-    assert(g_text_time&&tray_test_menus==menus+1&&tray_test_restores==restore_count);
+    SendMessageW(open,WM_RBUTTONUP,0,0);
+    assert(g_widget_clock_format==WIDGET_CLOCK_WORDS&&tray_test_menus==menus+1&&tray_test_restores==restore_count);
     SendMessageW(clock,WM_RBUTTONUP,0,0);
     SendMessageW(clock,WM_RBUTTONUP,0,0);
-    assert(!g_text_time&&!g_bar_time);
+    assert(g_widget_clock_format==WIDGET_CLOCK_DIGITAL&&!g_text_time&&!g_bar_time);
     SendMessageW(hide,BM_CLICK,0,0);
     assert(!IsWindowVisible(widget)&&IsIconic(g_window));
     WindowProcedure(g_window,WM_SIZE,SIZE_MINIMIZED,0);
@@ -197,8 +243,8 @@ static void desktop_widget_contract(void){
     WindowProcedure(g_window,WM_CLOSE,0,0);
     assert(IsWindowVisible(widget)&&!IsWindowVisible(g_window));
     GetWindowRect(widget,&after);assert(after.right-after.left==compact.right-compact.left);
-    SendMessageW(task,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(14,14));
-    SendMessageW(task,WM_LBUTTONUP,0,MAKELPARAM(14,14));
+    SendMessageW(open,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(14,14));
+    SendMessageW(open,WM_LBUTTONUP,0,MAKELPARAM(14,14));
     assert(!IsWindowVisible(widget)&&IsWindowVisible(g_window)&&tray_test_menus==menus+1);
     WindowProcedure(g_window,WM_CLOSE,0,0);
     assert(IsWindowVisible(widget)&&!IsWindowVisible(g_window));
