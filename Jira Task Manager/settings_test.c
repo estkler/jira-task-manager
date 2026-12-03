@@ -160,7 +160,7 @@ static void test_install_blocks_drafts(HWND settings){
     wchar_t reason[256];test_install_clean();g_jira_busy=TRUE;assert(!UpdateInstallAllowed(reason,256));g_jira_busy=FALSE;
     s_busy=TRUE;assert(!UpdateInstallAllowed(reason,256));s_busy=FALSE;
     g_completion_active_count=1;assert(!UpdateInstallAllowed(reason,256));g_completion_active_count=0;
-    g_editing_start=TRUE;assert(!UpdateInstallAllowed(reason,256));g_editing_start=FALSE;g_editing_note=TRUE;assert(!UpdateInstallAllowed(reason,256));g_editing_note=FALSE;
+    g_workday_edit=WORKDAY_EDIT_START;assert(!UpdateInstallAllowed(reason,256));g_workday_edit=WORKDAY_EDIT_NONE;g_editing_note=TRUE;assert(!UpdateInstallAllowed(reason,256));g_editing_note=FALSE;
     HWND panel=CreateWindowExW(0,L"STATIC",L"",WS_POPUP,0,0,100,100,NULL,NULL,g_instance,NULL);
     HWND input=CreateWindowExW(0,L"EDIT",L" ",WS_CHILD,0,0,80,20,panel,NULL,g_instance,NULL);assert(panel&&input);
     g_attached_popover.window=panel;g_attached_popover.input=input;g_attached_popover.kind=1;assert(!UpdateInstallAllowed(reason,256));

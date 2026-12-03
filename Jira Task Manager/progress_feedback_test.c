@@ -202,6 +202,10 @@ int main(void)
         int row=RowForKey(L"B-2");RECT due;assert(ListView_GetSubItemRect(g_list,row,DUE_COLUMN,LVIR_BOUNDS,&due)&&due.right>due.left);
         POINT point={(due.left+due.right)/2,(due.top+due.bottom)/2};
         NMITEMACTIVATE click={.hdr={.hwndFrom=g_list,.idFrom=IDC_TASKS,.code=NM_DBLCLK},.iItem=row,.iSubItem=DUE_COLUMN,.ptAction=point};
+        g_task_click_pending=TRUE;g_task_click_time=(DWORD)GetMessageTime()-TASK_ACTIVATION_DOUBLE_CLICK_MS-1;
+        WindowProcedure(g_window,WM_NOTIFY,IDC_TASKS,(LPARAM)&click);
+        assert(!fixture_job&&"A late second click must not send a Jira write");
+        g_task_click_pending=TRUE;g_task_click_time=(DWORD)GetMessageTime()-TASK_ACTIVATION_DOUBLE_CLICK_MS;
         WindowProcedure(g_window,WM_NOTIFY,IDC_TASKS,(LPARAM)&click);
         assert(fixture_job&&!wcscmp(((JiraJob*)fixture_job)->key,L"B-2")&&"Double-clicking due cell must activate its own issue");
         CompleteWorker();assert(fixture_posts==1&&fixture_searches==0&&g_tasks[TaskByKey(L"B-2")].active);

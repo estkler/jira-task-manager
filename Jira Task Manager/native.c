@@ -25,7 +25,7 @@
 #include "native_refresh_interval.h"
 #include "native_auto_refresh.h"
 
-#define APP_VERSION L"0.9.58"
+#define APP_VERSION L"0.9.60"
 #define APP_TITLE TASK_MANAGER_TITLE
 #define WM_TRAYICON (WM_APP + 1)
 
@@ -72,6 +72,7 @@
 #define IDM_FILTER_BASE  2100
 #define IDM_TIMER_RESET  2202
 #define IDM_TIMER_PORTAL 2203
+#define IDM_TIMER_DURATION 2204
 #define IDM_TRAY_OPEN    2301
 #define IDM_TRAY_EXIT    2302
 #define IDM_TASK_NOTE    2350
@@ -182,7 +183,11 @@ static BOOL g_editing_note;
 static wchar_t g_note_key[80];
 static wchar_t g_note_mode_anchor_key[80];
 static int g_note_return_mode;
-static BOOL g_editing_start;
+typedef enum { WORKDAY_EDIT_NONE, WORKDAY_EDIT_START, WORKDAY_EDIT_DURATION } WorkdayEdit;
+static WorkdayEdit g_workday_edit,g_widget_edit;
+static BOOL g_first_login_pending,g_task_click_pending;
+static DWORD g_task_click_time;
+enum { TASK_ACTIVATION_DOUBLE_CLICK_MS = 300 };
 static HWND g_keyboard_button;
 static HWND g_updated;
 static HWND g_refresh;
@@ -283,6 +288,7 @@ static BOOL g_desktop_widget_enabled;
 static BOOL g_reported_scope;
 static ULONGLONG g_filter_masks[6] = { ~0ull, ~0ull, ~0ull, ~0ull, ~0ull, ~0ull };
 static ULONGLONG g_workday_started,g_workday_elapsed_seconds;
+static unsigned g_workday_duration_date,g_workday_duration_minutes;
 static BOOL g_allow_close;
 static NativeLifecycle g_lifecycle;
 static const wchar_t *g_shutdown_reason=L"normal";
@@ -375,7 +381,8 @@ static void RefreshDesktopWidgetTask(void);
 static void UpdateDesktopWidgetTime(void);
 static void UpdateSettingsLanguage(void);
 static void RefreshSettingsAccountInfo(void);
-static void BeginStartEdit(void);
+static void BeginWorkdayEdit(WorkdayEdit mode);
+static void ShowTimerMenu(void);
 static void ToggleTimerFormat(void);
 static BOOL StartJiraJob(int action,const wchar_t *key,const wchar_t *transition,POINT anchor);
 static BOOL StartJiraJobWithInput(int action,const wchar_t *key,const wchar_t *transition,
@@ -494,6 +501,27 @@ static void InitializeSettingsPath(void)
         TaskManagerMigrateSettingsAtRoot(local_app_data,g_settings_path,MAX_PATH);
 }
 
+static BOOL FirstLaunchNeedsLogin(void)
+{
+    if(!g_settings_path[0])return FALSE;
+    if(GetFileAttributesW(g_settings_path)==INVALID_FILE_ATTRIBUTES&&GetLastError()==ERROR_FILE_NOT_FOUND){
+        WritePrivateProfileStringW(L"Jira",L"FirstLoginPending",L"1",g_settings_path);
+        return TRUE;
+    }
+    return GetPrivateProfileIntW(L"Jira",L"FirstLoginPending",0,g_settings_path)==1;
+}
+
+static unsigned WorkdayDateKey(const SYSTEMTIME *date)
+{
+    return date->wYear*10000u+date->wMonth*100u+date->wDay;
+}
+
+static unsigned WorkdayDurationMinutes(void)
+{
+    SYSTEMTIME now;GetLocalTime(&now);
+    return g_workday_duration_date==WorkdayDateKey(&now)?g_workday_duration_minutes:WORKDAY_DEFAULT_MINUTES;
+}
+
 static BOOL SaveSettings(void)
 {
     wchar_t value[64];
@@ -541,6 +569,13 @@ static void LoadSettings(void)
     GetPrivateProfileStringW(L"Timer", L"Started", L"0", value, 64, g_settings_path);
     g_workday_started = _wcstoui64(value, NULL, 10);
     SYSTEMTIME now_local,start_local;GetLocalTime(&now_local);
+    g_workday_duration_date=g_workday_duration_minutes=0;
+    unsigned date,minutes;wchar_t extra;
+    GetPrivateProfileStringW(L"Timer",L"DurationToday",L"",value,_countof(value),g_settings_path);
+    if(swscanf(value,L"%u:%u%lc",&date,&minutes,&extra)==2&&date==WorkdayDateKey(&now_local)&&
+       minutes>0&&minutes<=WORKDAY_DEFAULT_MINUTES){
+        g_workday_duration_date=date;g_workday_duration_minutes=minutes;
+    }
     BOOL valid=g_workday_started&&g_workday_started<=CurrentFileTime()&&FileTimeToLocalSystem(g_workday_started,&start_local)&&
         WorkdayNormalizeStart(&now_local,&start_local,TRUE);
     if (!valid) {
@@ -819,10 +854,15 @@ static void SelectTaskScope(BOOL reported)
 static const wchar_t *TimerTooltipText(void)
 {
     static wchar_t text[256];
+    unsigned minutes=WorkdayDurationMinutes();
+    wchar_t duration[32];
+    if(minutes==WORKDAY_DEFAULT_MINUTES)
+        wcscpy_s(duration,_countof(duration),g_russian?L"9 часов":L"9 hours");
+    else swprintf(duration,_countof(duration),g_russian?L"%02u:%02u ч":L"%02u:%02u h",minutes/60,minutes%60);
     if(g_bar_time)
-        swprintf(text,_countof(text),g_russian?L"%d%% рабочего дня\nЛКМ — меню таймера\nПКМ — цифры / слова / бар":L"%d%% of the workday\nLeft-click — timer menu\nRight-click — digital / text / bar",g_timer_bar_amount/10);
+        swprintf(text,_countof(text),g_russian?L"%d%% рабочего дня\nЛКМ — цифры / слова / бар\nПКМ — меню таймера":L"%d%% of the workday\nLeft-click — digital / text / bar\nRight-click — timer menu",g_timer_bar_amount/10);
     else
-        swprintf(text,_countof(text),g_russian?L"Прошло %ls из 9 часов\nЛКМ — меню таймера\nПКМ — цифры / слова / бар":L"Elapsed %ls of 9 hours\nLeft-click — timer menu\nRight-click — digital / text / bar",g_timer_numbers);
+        swprintf(text,_countof(text),g_russian?L"Прошло %ls из %ls\nЛКМ — цифры / слова / бар\nПКМ — меню таймера":L"Elapsed %ls of %ls\nLeft-click — digital / text / bar\nRight-click — timer menu",g_timer_numbers,duration);
     return text;
 }
 
@@ -845,8 +885,9 @@ static void UpdateTimer(void)
         }
     }
     ULONGLONG elapsed_seconds = WorkdayElapsedSeconds(g_workday_started/10000000ULL,now/10000000ULL);
+    ULONGLONG duration_seconds=WorkdayDurationMinutes()*60ULL;
     g_workday_elapsed_seconds=elapsed_seconds;
-    g_timer_bar_amount=elapsed_seconds>=WORKDAY_DURATION_SECONDS?1000:(int)(elapsed_seconds*1000/WORKDAY_DURATION_SECONDS);
+    g_timer_bar_amount=elapsed_seconds>=duration_seconds?1000:(int)(elapsed_seconds*1000/duration_seconds);
     unsigned long long hours = elapsed_seconds / 3600ULL;
     unsigned long long minutes = (elapsed_seconds / 60ULL) % 60ULL;
     unsigned long long seconds = elapsed_seconds % 60ULL;
@@ -857,7 +898,7 @@ static void UpdateTimer(void)
         swprintf(text, 96, L"%02llu:%02llu:%02llu", hours, minutes, seconds);
     }
     wcscpy_s(g_timer_numbers,_countof(g_timer_numbers),text);
-    g_timer_overrun=g_workday_started&&elapsed_seconds>=WORKDAY_DURATION_SECONDS;
+    g_timer_overrun=g_workday_started&&elapsed_seconds>=duration_seconds;
     if(g_timer_overrun)
         wcscat_s(text,_countof(text),g_russian?L" · Пора домой \xD83E\xDD17":L" · Time to go home \xD83E\xDD17");
     SetWindowTextW(g_timer, text);
@@ -1521,7 +1562,8 @@ static LRESULT CALLBACK ButtonProcedure(HWND window, UINT message, WPARAM wp, LP
 {
     (void)id; (void)data;
     if(GetDlgCtrlID(window)==IDC_TIMER&&(message==WM_RBUTTONUP||message==WM_CONTEXTMENU)){
-        ToggleTimerFormat();return 0; /* Consume the release so Windows cannot also generate a context menu. */
+        if(message==WM_RBUTTONUP||((DWORD)lp==MAXDWORD))ShowTimerMenu();
+        return 0;
     }
     if(message==WM_LBUTTONDBLCLK){
         int control=GetDlgCtrlID(window);
@@ -2186,6 +2228,9 @@ mouse_press_done:;
     }
     /* Keep the list's selection for navigation, but show it only for keyboard input.
        Clearing LVIS_SELECTED on mouse-up would interfere with double-clicks. */
+    if(message==WM_LBUTTONDOWN){
+        g_task_click_time=(DWORD)GetMessageTime();g_task_click_pending=TRUE;
+    }else if(message==WM_RBUTTONDOWN||message==WM_KILLFOCUS||message==WM_CANCELMODE)g_task_click_pending=FALSE;
     if(message==WM_LBUTTONDOWN || message==WM_RBUTTONDOWN || message==WM_LBUTTONDBLCLK){
         g_list_keyboard_focus=FALSE;
         InvalidateRect(window,NULL,FALSE);
@@ -4457,16 +4502,21 @@ static int TrackWorkdayMenu(HWND owner,POINT anchor,UINT alignment)
     HMENU menu = CreateNativeMenu();
     AddNativeMenuItem(menu, MF_STRING, IDM_TIMER_RESET,
         g_russian ? L"Изменить начало дня…" : L"Change start time…");
+    unsigned minutes=WorkdayDurationMinutes();wchar_t duration[80];
+    swprintf(duration,_countof(duration),g_russian?L"Длительность рабочего дня (%02u:%02u)…":
+        L"Workday length (%02u:%02u)…",minutes/60,minutes%60);
+    AddNativeMenuItem(menu,MF_STRING,IDM_TIMER_DURATION,duration);
     AddNativeMenuItem(menu, MF_STRING, IDM_TIMER_PORTAL,
         g_russian ? L"Анализ рабочего времени ↗" : L"Work time analysis ↗");
     MarkNativeMenuPlain(menu);
-    int command=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_LEFTALIGN|alignment,anchor.x,anchor.y,0,owner,NULL);
+    int command=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON|TPM_LEFTALIGN|alignment,anchor.x,anchor.y,0,owner,NULL);
     DestroyNativeMenu(menu);
     return command;
 }
 
 static void ShowTimerMenu(void)
 {
+    if(g_update_handoff)return;
     RECT timer_rect;
     GetWindowRect(g_timer,&timer_rect);
     RECT visible_frame;
@@ -4474,8 +4524,8 @@ static void ShowTimerMenu(void)
         GetWindowRect(g_window,&visible_frame);
     POINT anchor=TimerMenuAnchor(timer_rect,visible_frame);
     int command=TrackWorkdayMenu(g_window,anchor,TPM_TOPALIGN);
-    if (command == IDM_TIMER_RESET) {
-        BeginStartEdit();
+    if (command == IDM_TIMER_RESET || command == IDM_TIMER_DURATION) {
+        BeginWorkdayEdit(command==IDM_TIMER_RESET?WORKDAY_EDIT_START:WORKDAY_EDIT_DURATION);
     } else if (command == IDM_TIMER_PORTAL) {
         OpenPortal();
     }
@@ -4527,37 +4577,51 @@ static void ShowJiraActivityNotification(int task_count,const JiraItem *first_ta
     if(Shell_NotifyIconW(NIM_MODIFY,&notice))g_update_notice=FALSE;
 }
 
-static void EndStartEdit(void)
+static void EndWorkdayEdit(void)
 {
-    g_editing_start=FALSE;
+    g_workday_edit=WORKDAY_EDIT_NONE;
     ShowWindow(g_start_edit,SW_HIDE);ShowWindow(g_timer,SW_SHOWNA);
     UpdateTimer();
 }
 
-static void PrefillStartEdit(HWND edit)
+static void PrefillWorkdayEdit(HWND edit,WorkdayEdit mode)
 {
-    FILETIME utc,local;ULARGE_INTEGER value;value.QuadPart=g_workday_started?g_workday_started:CurrentFileTime();
-    utc.dwLowDateTime=value.LowPart;utc.dwHighDateTime=value.HighPart;
-    SYSTEMTIME time;FileTimeToLocalFileTime(&utc,&local);FileTimeToSystemTime(&local,&time);
-    wchar_t text[16];swprintf(text,16,L"%02u:%02u",time.wHour,time.wMinute);
+    unsigned hour,minute;
+    if(mode==WORKDAY_EDIT_DURATION){
+        unsigned minutes=WorkdayDurationMinutes();hour=minutes/60;minute=minutes%60;
+    }else{
+        SYSTEMTIME time;
+        if(!g_workday_started||!FileTimeToLocalSystem(g_workday_started,&time))GetLocalTime(&time);
+        hour=time.wHour;minute=time.wMinute;
+    }
+    wchar_t text[16];swprintf(text,16,L"%02u:%02u",hour,minute);
     SetWindowTextW(edit,text);
 }
 
-static void BeginStartEdit(void)
+static void BeginWorkdayEdit(WorkdayEdit mode)
 {
-    PrefillStartEdit(g_start_edit);g_editing_start=TRUE;
+    PrefillWorkdayEdit(g_start_edit,mode);g_workday_edit=mode;
     ShowWindow(g_timer,SW_HIDE);ShowWindow(g_start_edit,SW_SHOWNA);
     SetFocus(g_start_edit);SendMessageW(g_start_edit,EM_SETSEL,0,-1);
 }
 
-static BOOL SaveWorkdayStartFromEdit(HWND edit)
+static BOOL SaveWorkdayEdit(HWND edit,WorkdayEdit mode)
 {
-    if(g_update_handoff)return FALSE;
+    if(g_update_handoff||mode==WORKDAY_EDIT_NONE)return FALSE;
     wchar_t text[16];int hour,minute;
     GetWindowTextW(edit,text,_countof(text));
     SYSTEMTIME local,utc;FILETIME file;ULARGE_INTEGER value;
     GetLocalTime(&local);
-    if(ParseStartTime(text,&hour,&minute)){
+    BOOL valid=ParseStartTime(text,&hour,&minute);
+    if(valid&&mode==WORKDAY_EDIT_DURATION){
+        unsigned minutes=hour*60+minute,date=WorkdayDateKey(&local);
+        if(minutes>0&&minutes<=WORKDAY_DEFAULT_MINUTES){
+            wchar_t duration[32];swprintf(duration,_countof(duration),L"%u:%u",date,minutes);
+            if(WritePrivateProfileStringW(L"Timer",L"DurationToday",duration,g_settings_path)){
+                g_workday_duration_date=date;g_workday_duration_minutes=minutes;return TRUE;
+            }
+        }
+    }else if(valid){
         local.wHour=(WORD)hour;local.wMinute=(WORD)minute;local.wSecond=local.wMilliseconds=0;
         if(TzSpecificLocalTimeToSystemTime(NULL,&local,&utc)&&SystemTimeToFileTime(&utc,&file)){
             value.LowPart=file.dwLowDateTime;value.HighPart=file.dwHighDateTime;
@@ -4579,12 +4643,13 @@ static LRESULT CALLBACK StartEditProcedure(HWND window,UINT message,WPARAM wp,LP
 {
     (void)id;(void)data;
     if(message==WM_GETDLGCODE)return DLGC_WANTALLKEYS;
-    if(message==WM_KILLFOCUS && g_editing_start)EndStartEdit();
-    if(message==WM_KEYDOWN && wp==VK_ESCAPE){EndStartEdit();SetFocus(g_timer);return 0;}
+    if(message==WM_KILLFOCUS && g_workday_edit)EndWorkdayEdit();
+    if(message==WM_KEYDOWN && wp==VK_ESCAPE){EndWorkdayEdit();SetFocus(g_timer);return 0;}
     if(message==WM_KEYDOWN && wp==VK_RETURN){
-        if(SaveWorkdayStartFromEdit(window)){EndStartEdit();SetFocus(g_timer);}
+        if(SaveWorkdayEdit(window,g_workday_edit)){EndWorkdayEdit();SetFocus(g_timer);}
         return 0;
     }
+    if(message==WM_CHAR&&(wp==VK_RETURN||wp==VK_ESCAPE))return 0;
     return DefSubclassProc(window,message,wp,lp);
 }
 
@@ -4874,7 +4939,21 @@ static LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM w_para
             KillTimer(g_list,7);g_comment_attention_visible=g_comment_attention_animating=FALSE;
         }
         break;
-    case WM_INITIAL_LOAD:TryInitialRefresh();LayoutInitialView();return 0;
+    case WM_INITIAL_LOAD:
+        TryInitialRefresh();LayoutInitialView();
+        if(g_first_login_pending&&IsWindowVisible(window)&&!IsIconic(window)){
+            if(g_initial_view==INITIAL_SIGNED_OUT){
+                OpenSettingsWindow();
+                if(s_window)
+                    SetWindowTextW(s_window,g_russian?APP_TITLE L" · Подключение к Jira":APP_TITLE L" · Connect to Jira");
+            }
+            if(g_initial_view!=INITIAL_SIGNED_OUT||s_window){
+                g_first_login_pending=FALSE;
+                if(GetPrivateProfileIntW(L"Jira",L"FirstLoginPending",0,g_settings_path)==1)
+                    WritePrivateProfileStringW(L"Jira",L"FirstLoginPending",NULL,g_settings_path);
+            }
+        }
+        return 0;
 
     case WM_MOVE:
         CloseStatusMark();
@@ -4959,7 +5038,7 @@ static LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM w_para
             InvalidateRect(g_tab_done, NULL, TRUE);
             InvalidateRect(g_tab_reported, NULL, TRUE);
             if(code==BN_DOUBLECLICKED)JumpToNextTaskActivity();
-        } else if (id == IDC_TIMER) ShowTimerMenu();
+        } else if (id == IDC_TIMER) ToggleTimerFormat();
         else if (id == IDC_REFRESH){if(StartJiraJob(0,NULL,NULL,(POINT){0})){
             g_auto_was_allowed=NativeAutoRefreshAllowed(g_pause_when_locked,&g_refresh_presence);ResetAutomaticRefresh(FALSE);
         }}
@@ -5017,7 +5096,9 @@ static LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM w_para
         if (header->idFrom == IDC_TASKS && header->code == NM_CUSTOMDRAW)
             return DrawListCustom((NMLVCUSTOMDRAW *)l_param);
         if (header->idFrom == IDC_TASKS && header->code == NM_DBLCLK) {
-            if(g_bookmarks.editing)return 0;
+            BOOL quick=g_task_click_pending&&(DWORD)GetMessageTime()-g_task_click_time<=TASK_ACTIVATION_DOUBLE_CLICK_MS;
+            g_task_click_pending=FALSE;
+            if(!quick||g_bookmarks.editing)return 0;
             NMITEMACTIVATE *activate = (NMITEMACTIVATE *)l_param;
             BOOL status_pill=StatusTaskAtPoint(activate->ptAction)>=0,note_indicator=NoteIndicatorTaskAtPoint(activate->ptAction)>=0,
                 comment_indicator=CommentIndicatorTaskAtPoint(activate->ptAction)>=0;
@@ -5123,11 +5204,9 @@ static LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM w_para
             }
         }
         if (!g_allow_close) {
-            BOOL was_visible=IsWindowVisible(window);
-            if(was_visible)CaptureDesktopWidgetTransition(window);
+            HideDesktopWidget();
             NativeLifecycleEvent(&g_lifecycle,L"window_hidden",L"reason=close_button; application_remains_in_tray");
             ShowWindow(window, SW_HIDE);
-            if(was_visible)ShowDesktopWidget();
             return 0;
         }
         break;
@@ -5214,6 +5293,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR command_line, 
     g_dpi=GetDpiForSystem();
     g_instance = instance;
     InitializeSettingsPath();
+    g_first_login_pending=FirstLaunchNeedsLogin();
     if(!TaskManagerMigrateShellLinks())NativeLifecycleEvent(&g_lifecycle,L"migration_warning",L"reason=shell_display_name_migration_failed");
     if(!TaskManagerMigrateCredential())NativeLifecycleEvent(&g_lifecycle,L"migration_warning",L"reason=credential_migration_failed");
     LoadSettings();

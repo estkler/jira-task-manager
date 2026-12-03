@@ -4,6 +4,7 @@
 int main(void) {
     int h=-1,m=-1;
     assert(ParseStartTime(L"09:30",&h,&m) && h==9 && m==30);
+    assert(ParseStartTime(L"9:30",&h,&m) && h==9 && m==30);
     assert(ParseStartTime(L"930",&h,&m) && h==9 && m==30);
     assert(ParseStartTime(L"9",&h,&m) && h==9 && m==0);
     assert(ParseStartTime(L"2359",&h,&m) && h==23 && m==59);

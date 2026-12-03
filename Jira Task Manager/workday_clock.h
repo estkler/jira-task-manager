@@ -4,7 +4,7 @@
 #include <windows.h>
 
 #define WORKDAY_ACTIVATION_HOUR 6
-#define WORKDAY_DURATION_SECONDS (9ULL * 60ULL * 60ULL)
+#define WORKDAY_DEFAULT_MINUTES (9u * 60u)
 
 static inline BOOL WorkdaySameLocalDate(const SYSTEMTIME *a,const SYSTEMTIME *b)
 {

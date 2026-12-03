@@ -3,7 +3,7 @@ static HWND g_desktop_widget,g_widget_tooltip;
 static BOOL g_desktop_widget_main_shown;
 static UINT g_desktop_widget_dpi = 96;
 static HFONT g_desktop_widget_font,g_desktop_widget_task_font,g_desktop_widget_status_font;
-static BOOL g_widget_position_saved,g_widget_editing,g_widget_moved;
+static BOOL g_widget_position_saved,g_widget_moved;
 static POINT g_widget_position,g_widget_press,g_widget_offset;
 static HWND g_widget_drag_source;
 static ULONGLONG g_widget_fade_started;
@@ -115,8 +115,8 @@ static const wchar_t *DesktopWidgetTimerTooltip(void)
     static wchar_t tooltip[160];
     wchar_t time[32];DesktopWidgetClockText(time,_countof(time));
     swprintf(tooltip,_countof(tooltip),
-        g_russian?L"Рабочий день · %ls\nЛКМ — меню таймера\nПКМ — цифры / слова / бар":
-            L"Workday · %ls\nLeft-click — timer menu\nRight-click — digital / text / bar",time);
+        g_russian?L"Рабочий день · %ls\nЛКМ — цифры / слова / бар\nПКМ — меню таймера":
+            L"Workday · %ls\nLeft-click — digital / text / bar\nRight-click — timer menu",time);
     return tooltip;
 }
 
@@ -139,8 +139,8 @@ static void UpdateDesktopWidgetTime(void)
 
 static void EndWidgetStartEdit(void)
 {
-    if(!g_widget_editing)return;
-    g_widget_editing=FALSE;
+    if(!g_widget_edit)return;
+    g_widget_edit=WORKDAY_EDIT_NONE;
     ShowWindow(GetDlgItem(g_desktop_widget,WIDGET_EDIT),SW_HIDE);
     ShowWindow(GetDlgItem(g_desktop_widget,WIDGET_TIMER),SW_SHOWNA);
     UpdateDesktopWidgetTime();
@@ -461,13 +461,14 @@ static void ShowWidgetTimerMenu(HWND widget)
     RECT bounds;GetWindowRect(GetDlgItem(widget,WIDGET_TIMER),&bounds);
     MONITORINFO monitor={sizeof(monitor)};
     BOOL below=GetMonitorInfoW(MonitorFromWindow(widget,MONITOR_DEFAULTTONEAREST),&monitor)&&
-        monitor.rcWork.bottom-bounds.bottom>=WidgetScale(64);
+        monitor.rcWork.bottom-bounds.bottom>=WidgetScale(90);
     SetForegroundWindow(widget);
     int command=TrackWorkdayMenu(widget,(POINT){bounds.left,below?bounds.bottom:bounds.top},below?TPM_TOPALIGN:TPM_BOTTOMALIGN);
     PostMessageW(widget,WM_NULL,0,0);
-    if(command==IDM_TIMER_RESET&&IsWindowVisible(widget)){
+    if((command==IDM_TIMER_RESET||command==IDM_TIMER_DURATION)&&IsWindowVisible(widget)){
         HWND edit=GetDlgItem(widget,WIDGET_EDIT);
-        PrefillStartEdit(edit);g_widget_editing=TRUE;
+        g_widget_edit=command==IDM_TIMER_RESET?WORKDAY_EDIT_START:WORKDAY_EDIT_DURATION;
+        PrefillWorkdayEdit(edit,g_widget_edit);
         ShowWindow(GetDlgItem(widget,WIDGET_TIMER),SW_HIDE);
         ShowWindow(edit,SW_SHOWNA);
         SetFocus(edit);
@@ -483,7 +484,7 @@ static LRESULT CALLBACK WidgetStartEditProcedure(HWND window,UINT message,WPARAM
     if(message==WM_KILLFOCUS)EndWidgetStartEdit();
     if(message==WM_KEYDOWN&&wp==VK_ESCAPE){EndWidgetStartEdit();return 0;}
     if(message==WM_KEYDOWN&&wp==VK_RETURN){
-        if(SaveWorkdayStartFromEdit(window)){EndWidgetStartEdit();UpdateTimer();}
+        if(SaveWorkdayEdit(window,g_widget_edit))EndWidgetStartEdit();
         return 0;
     }
     if(message==WM_CHAR&&(wp==VK_RETURN||wp==VK_ESCAPE))return 0;
@@ -502,12 +503,7 @@ static LRESULT CALLBACK DesktopWidgetButtonProcedure(HWND window,UINT message,WP
         return 0;
     }
     if(draggable&&(message==WM_RBUTTONUP||message==WM_CONTEXTMENU)){
-        if(message==WM_RBUTTONUP||(LPARAM)-1==lp){
-            g_widget_clock_format=(g_widget_clock_format+1)%3;
-            wchar_t value[2];swprintf(value,_countof(value),L"%d",g_widget_clock_format);
-            WritePrivateProfileStringW(L"DesktopWidget",L"TimerFormat",value,g_settings_path);
-            UpdateDesktopWidgetTime();
-        }
+        if(message==WM_RBUTTONUP||((DWORD)lp==MAXDWORD))ShowWidgetTimerMenu(GetParent(window));
         return 0;
     }
     switch(message){
@@ -609,7 +605,12 @@ static LRESULT CALLBACK DesktopWidgetProcedure(HWND window,UINT message,WPARAM w
     case WM_COMMAND:
         if(HIWORD(wp)==BN_CLICKED){
             if(LOWORD(wp)==WIDGET_HIDE)HideDesktopWidget();
-            if(LOWORD(wp)==WIDGET_TIMER)ShowWidgetTimerMenu(window);
+            if(LOWORD(wp)==WIDGET_TIMER&&!g_update_handoff){
+                g_widget_clock_format=(g_widget_clock_format+1)%3;
+                wchar_t value[2];swprintf(value,_countof(value),L"%d",g_widget_clock_format);
+                WritePrivateProfileStringW(L"DesktopWidget",L"TimerFormat",value,g_settings_path);
+                UpdateDesktopWidgetTime();
+            }
             if(LOWORD(wp)==WIDGET_OPEN||LOWORD(wp)==WIDGET_TASK){
                 HideDesktopWidget();
                 ShowWindow(g_window,SW_RESTORE);SetForegroundWindow(g_window);

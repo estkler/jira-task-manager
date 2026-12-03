@@ -8,7 +8,7 @@ static void WINAPI InputLocal(LPSYSTEMTIME value){*value=input_local;}
 static BOOL InputNoAccount(void){return FALSE;}
 static BOOL InputNoUrl(wchar_t *url,size_t count){if(count)url[0]=0;return FALSE;}
 static BOOL WINAPI InputMenu(HMENU,UINT,int,int,int,HWND,const RECT*);
-static int menu_count;
+static int menu_count,menu_result;
 static int stamp_moves,stamp_texts;static BOOL stamp_copies;
 static BOOL stamp_probe;
 static HWND stamp_window;static BOOL stamp_invalidated;
@@ -25,14 +25,20 @@ static BOOL WINAPI InputInvalidate(HWND window,const RECT *rect,BOOL erase){
 #include "native.c"
 static BOOL WINAPI InputMenu(HMENU menu,UINT flags,int x,int y,int reserved,HWND owner,const RECT *rect){
     (void)x;(void)y;(void)reserved;(void)rect;assert(owner==g_window&&(flags&TPM_RETURNCMD));menu_count++;
-    assert(GetMenuItemCount(menu)==2&&"Left-click timer menu must contain only start-time editing and work-time analysis");
-    const UINT ids[]={2202,2203};
-    for(int i=0;i<2;i++){
+    assert(GetMenuItemCount(menu)==3);
+    const UINT ids[]={IDM_TIMER_RESET,IDM_TIMER_DURATION,IDM_TIMER_PORTAL};
+    for(int i=0;i<3;i++){
         MENUITEMINFOW item={.cbSize=sizeof(item),.fMask=MIIM_DATA};assert(GetMenuItemID(menu,i)==ids[i]&&GetMenuItemInfoW(menu,i,TRUE,&item));
         PopupItem *data=(PopupItem*)item.dwItemData;assert(data&&data->plain);
-        const wchar_t *label=i?(g_russian?L"Анализ рабочего времени ↗":L"Work time analysis ↗"):(g_russian?L"Изменить начало дня…":L"Change start time…");
-        assert(!wcscmp(data->text,label));
-    }return 0; /* Cancel at the external popup boundary; never open a browser or edit real data. */
+        const wchar_t *label=i==2?(g_russian?L"Анализ рабочего времени ↗":L"Work time analysis ↗"):
+            i==1?(g_russian?L"Длительность рабочего дня":L"Workday length"):
+            (g_russian?L"Изменить начало дня…":L"Change start time…");
+        if(i==1){
+            wchar_t expected[80];unsigned minutes=WorkdayDurationMinutes();
+            swprintf(expected,_countof(expected),L"%ls (%02u:%02u)…",label,minutes/60,minutes%60);
+            assert(!wcscmp(data->text,expected));
+        }else assert(!wcscmp(data->text,label));
+    }return menu_result;
 }
 static LRESULT CALLBACK InputProcedure(HWND window,UINT message,WPARAM wp,LPARAM lp){
     if(message==WM_CREATE){g_window=window;CreateControls();return 0;}
@@ -95,20 +101,53 @@ static void timer_input(void){
         g_russian=language;g_text_time=g_bar_time=FALSE;g_workday_started=input_now-(ULONGLONG)3723*10000000;ULONGLONG start=g_workday_started;UpdateTimer();
         wchar_t text[128];GetWindowTextW(g_timer,text,128);assert(!wcscmp(text,L"01:02:03"));
         int menus=menu_count;SendMessageW(g_timer,WM_RBUTTONDOWN,MK_RBUTTON,MAKELPARAM(3,3));SendMessageW(g_timer,WM_RBUTTONUP,0,MAKELPARAM(3,3));
-        assert(g_text_time&&"A real right-click on the timer must directly toggle its format");
+        assert(!g_text_time&&!g_bar_time&&menu_count==menus+1);
+        SendMessageW(g_timer,WM_CONTEXTMENU,(WPARAM)g_timer,MAKELPARAM(3,3));assert(menu_count==menus+1);
+        SendMessageW(g_timer,WM_CONTEXTMENU,(WPARAM)g_timer,MAKELPARAM(-1,-1));assert(menu_count==menus+2);
+        menus=menu_count;
+        SendMessageW(g_window,WM_COMMAND,MAKEWPARAM(IDC_TIMER,BN_CLICKED),(LPARAM)g_timer);
+        assert(g_text_time&&"Left click must directly toggle the timer format");
         assert(menu_count==menus&&g_workday_started==start&&GetPrivateProfileIntW(L"Timer",L"Text",0,g_settings_path)==1);
         GetWindowTextW(g_timer,text,128);assert(!wcscmp(text,language?L"1ч 2м 3с":L"1h 2m 3s"));
         g_text_time=FALSE;LoadSettings();assert(g_text_time&&g_workday_started==start);
-        SendMessageW(g_timer,WM_RBUTTONDOWN,MK_RBUTTON,MAKELPARAM(3,3));SendMessageW(g_timer,WM_RBUTTONUP,0,MAKELPARAM(3,3));
+        SendMessageW(g_window,WM_COMMAND,MAKEWPARAM(IDC_TIMER,BN_CLICKED),(LPARAM)g_timer);
         assert(!g_text_time&&g_bar_time&&g_workday_started==start&&GetPrivateProfileIntW(L"Timer",L"Text",1,g_settings_path)==0);
         GetWindowTextW(g_timer,text,128);assert(!wcscmp(text,L"01:02:03"));
-        SendMessageW(g_timer,WM_CONTEXTMENU,(WPARAM)g_timer,MAKELPARAM(-1,-1));assert(!g_text_time&&!g_bar_time&&"Keyboard context gesture cycles bar back to numeric");
-        SendMessageW(g_timer,WM_CONTEXTMENU,(WPARAM)g_timer,MAKELPARAM(-1,-1));assert(g_text_time);
+        SendMessageW(g_window,WM_COMMAND,MAKEWPARAM(IDC_TIMER,BN_CLICKED),(LPARAM)g_timer);assert(!g_text_time&&!g_bar_time);
+        SendMessageW(g_window,WM_COMMAND,MAKEWPARAM(IDC_TIMER,BN_CLICKED),(LPARAM)g_timer);assert(g_text_time);
         SendMessageW(g_language,WM_RBUTTONUP,0,MAKELPARAM(3,3));assert(g_text_time);
-        menus=menu_count;SendMessageW(g_window,WM_COMMAND,MAKEWPARAM(IDC_TIMER,BN_CLICKED),(LPARAM)g_timer);
+        menus=menu_count;SendMessageW(g_timer,WM_RBUTTONUP,0,MAKELPARAM(3,3));
         assert(menu_count==menus+1&&g_text_time&&g_workday_started==start);
         g_workday_started=0;SendMessageW(g_timer,WM_RBUTTONUP,0,MAKELPARAM(3,3));assert(!g_workday_started);
     }
+}
+static void timer_duration(void){
+    g_russian=TRUE;g_text_time=g_bar_time=FALSE;
+    g_workday_started=input_now-6ULL*60*60*10000000;
+    ULONGLONG start=g_workday_started;
+    SaveSettings();
+    UpdateTimer();assert(WorkdayDurationMinutes()==540&&g_timer_bar_amount==666&&!g_timer_overrun);
+    menu_result=IDM_TIMER_DURATION;
+    SendMessageW(g_timer,WM_RBUTTONUP,0,MAKELPARAM(3,3));
+    wchar_t text[16];GetWindowTextW(g_start_edit,text,_countof(text));
+    assert(g_workday_edit==WORKDAY_EDIT_DURATION&&!wcscmp(text,L"09:00"));
+    SetWindowTextW(g_start_edit,L"9:01");SendMessageW(g_start_edit,WM_KEYDOWN,VK_RETURN,0);
+    assert(g_workday_edit==WORKDAY_EDIT_DURATION&&WorkdayDurationMinutes()==540);
+    SetWindowTextW(g_start_edit,L"6:30");SendMessageW(g_start_edit,WM_KEYDOWN,VK_RETURN,0);
+    assert(!g_workday_edit&&WorkdayDurationMinutes()==390&&g_workday_started==start&&g_timer_bar_amount==923);
+    assert(wcsstr(TimerTooltipText(),L"06:30"));
+    LoadSettings();assert(WorkdayDurationMinutes()==390&&g_workday_started==start);
+    SendMessageW(g_timer,WM_RBUTTONUP,0,MAKELPARAM(3,3));
+    SetWindowTextW(g_start_edit,L"05:00");SendMessageW(g_start_edit,WM_KEYDOWN,VK_RETURN,0);
+    assert(g_timer_overrun&&g_timer_bar_amount==1000&&g_workday_started==start);
+    SendMessageW(g_timer,WM_RBUTTONUP,0,MAKELPARAM(3,3));
+    SetWindowTextW(g_start_edit,L"04:00");SendMessageW(g_start_edit,WM_KEYDOWN,VK_ESCAPE,0);
+    assert(WorkdayDurationMinutes()==300);
+    input_local.wDay++;input_now+=24ULL*60*60*10000000;
+    UpdateTimer();assert(!g_workday_started&&WorkdayDurationMinutes()==540&&!g_timer_overrun);
+    LoadSettings();assert(WorkdayDurationMinutes()==540);
+    input_local.wDay--;input_now-=24ULL*60*60*10000000;
+    g_workday_duration_date=0;menu_result=0;
 }
 static void footer_timestamp_fit(void)
 {
@@ -182,7 +221,7 @@ int main(int argc,char **argv){
     wchar_t temp[MAX_PATH];assert(GetTempPathW(MAX_PATH,temp)&&GetTempFileNameW(temp,L"tri",0,g_settings_path));
     WNDCLASSW cls={.lpfnWndProc=InputProcedure,.hInstance=g_instance,.lpszClassName=L"TimerRowInputFixture"};assert(RegisterClassW(&cls));
     HWND window=CreateWindowW(cls.lpszClassName,L"",WS_POPUP,30000,30000,740,550,NULL,NULL,g_instance,NULL);assert(window);
-    if(argc<2||!strcmp(argv[1],"timer")){timer_input();footer_stability();footer_timestamp_fit();}
+    if(argc<2||!strcmp(argv[1],"timer")){timer_input();timer_duration();footer_stability();footer_timestamp_fit();}
     if(argc<2||!strcmp(argv[1],"row"))row_input();
-    DestroyWindow(window);assert(DeleteFileW(g_settings_path));puts("Timer direct right-click and full-width row hover passed");return 0;
+    DestroyWindow(window);assert(DeleteFileW(g_settings_path));puts("Timer clicks, daily duration and full-width row hover passed");return 0;
 }
