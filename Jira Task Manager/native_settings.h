@@ -4,7 +4,11 @@
 #define WM_ADVANCED_REPOSITION (WM_APP+43)
 #define SETTINGS_WIDTH_DIP 430
 #define IDC_SETTINGS_DESKTOP_WIDGET 275
-#define SETTINGS_HEIGHT_DIP 417 /* Client height, excluding the native caption/frame. */
+#define IDC_SETTINGS_WORKDAY_LABEL 276
+#define IDC_SETTINGS_WORKDAY 277
+#define IDC_SETTINGS_WORKDAY_SECTION 278
+#define IDC_SETTINGS_WORKDAY_HINT 279
+#define SETTINGS_HEIGHT_DIP 445 /* Client height, excluding the native caption/frame. */
 typedef struct AccountCheck {
     HWND window; wchar_t url[768],token[1201],account[256],error[256]; BOOL ok,replace;
 } AccountCheck;
@@ -15,11 +19,14 @@ static const wchar_t *SettingsRefreshGuidance(void){return g_russian?
     L"По умолчанию — 30 минут. Чем меньше интервал, тем чаще приложение проверяет изменения в Jira.":
     L"The default is 30 minutes. A shorter interval checks Jira for changes more often.";}
 static int SettingsTrayCount(void){return (int)SendMessageW(GetDlgItem(s_window,213),TBM_GETPOS,0,0);}
+static const wchar_t *SettingsTrayLabel(void){return g_russian?L"Задач в меню значка рядом с часами":L"Tasks in the notification area menu";}
+static const wchar_t *SettingsWorkdayHint(void){return g_russian?
+    L"На сегодня длительность можно изменить в меню таймера.":L"For today only, use the timer menu.";}
 static void UpdateSettingsTrayReadout(void)
 {
     wchar_t value[16];swprintf(value,_countof(value),L"%d",SettingsTrayCount());
     SetWindowTextW(GetDlgItem(s_window,263),value);
-    SetWindowTextW(GetDlgItem(s_window,213),g_russian?L"Задач в меню трея":L"Tasks in tray menu");
+    SetWindowTextW(GetDlgItem(s_window,213),SettingsTrayLabel());
 }
 static int SettingsRefreshMinutes(void){return NativeRefreshIntervalNormalize((int)SendMessageW(s_interval,TBM_GETPOS,0,0));}
 static void UpdateSettingsRefreshReadout(void)
@@ -93,6 +100,7 @@ static BOOL UpdateSettingsDirty(void){
     GetWindowTextW(s_url,url,768);
     wchar_t exclusions[NATIVE_EXCLUDED_EMAILS_CAPACITY],avatar_days[16];GetWindowTextW(SettingsItem(252),exclusions,_countof(exclusions));GetWindowTextW(SettingsItem(259),avatar_days,_countof(avatar_days));
     return (SendMessageW(SettingsItem(270),BM_GETCHECK,0,0)==BST_CHECKED)!=g_pause_when_locked||
+        ReadWorkdayDuration(SettingsItem(IDC_SETTINGS_WORKDAY))!=g_workday_default_minutes||
         (SendMessageW(SettingsItem(IDC_SETTINGS_DESKTOP_WIDGET),BM_GETCHECK,0,0)==BST_CHECKED)!=g_desktop_widget_enabled||
         JiraParseInterval(avatar_days)!=(int)s_original_avatar_days||wcscmp(exclusions,g_notifications.excluded)||
         (SendMessageW(SettingsItem(250),BM_GETCHECK,0,0)==BST_CHECKED)!=s_original_task_alerts||
@@ -105,7 +113,7 @@ static BOOL UpdateSettingsDirty(void){
         (SendMessageW(GetDlgItem(s_window,214),BM_GETCHECK,0,0)==BST_CHECKED)!=s_original_startup;
 }
 static HFONT s_font,s_small,s_bold,s_title,s_link_underline;
-static int s_about_divider_y;
+static int s_about_support_divider_y;
 static HWND s_hover;
 static HANDLE s_thread;
 static int S(int value){return MulDiv(value,g_dpi,96);}
@@ -209,13 +217,14 @@ static void UpdateExclusionScrollBar(void)
     if(SendMessageW(edit,EM_GETLINECOUNT,0,0)>visible)ShowScrollBar(edit,SB_VERT,TRUE);
     updating=FALSE;
 }
+static BOOL IsSettingsLink(int id){return id==234||id==238||id==257||id==274;}
 static LRESULT CALLBACK SettingsButtonProcedure(HWND w,UINT m,WPARAM wp,LPARAM lp,UINT_PTR id,DWORD_PTR data)
 {
     (void)id;(void)data;
     if(m==WM_MOUSEWHEEL&&GetParent(w)==s_notifications)return SendMessageW(s_notifications,m,wp,lp);
     if(m==WM_MOUSEMOVE&&s_hover!=w){HWND previous=s_hover;s_hover=w;TRACKMOUSEEVENT track={sizeof(track),TME_LEAVE,w,0};TrackMouseEvent(&track);if(previous)InvalidateRect(previous,NULL,FALSE);InvalidateRect(w,NULL,FALSE);}
     if(m==WM_MOUSELEAVE){if(s_hover==w)s_hover=NULL;InvalidateRect(w,NULL,FALSE);}
-    BOOL link=GetDlgCtrlID(w)==234||GetDlgCtrlID(w)==238||GetDlgCtrlID(w)==274;
+    BOOL link=IsSettingsLink(GetDlgCtrlID(w));
     if(link&&m==WM_LBUTTONDOWN){SetPropW(w,L"Tasklet.Settings.MouseFocus",(HANDLE)1);SendMessageW(GetParent(w),WM_CHANGEUISTATE,MAKEWPARAM(UIS_SET,UISF_HIDEFOCUS),0);}
     if(link&&m==WM_KEYDOWN){RemovePropW(w,L"Tasklet.Settings.MouseFocus");SendMessageW(GetParent(w),WM_CHANGEUISTATE,MAKEWPARAM(UIS_CLEAR,UISF_HIDEFOCUS),0);}
     if(link&&(m==WM_KILLFOCUS||m==WM_NCDESTROY))RemovePropW(w,L"Tasklet.Settings.MouseFocus");
@@ -300,7 +309,7 @@ static BOOL CreateAdvancedSettingsWindow(void)
     cls.hIcon=LoadIconW(g_instance,MAKEINTRESOURCEW(1));RegisterClassW(&cls);
     RECT bounds={0,0,S(350),S(152)};DWORD style=WS_CAPTION|WS_SYSMENU|WS_CLIPCHILDREN;
     if(!AdjustWindowRectExForDpi(&bounds,style,FALSE,WS_EX_DLGMODALFRAME,g_dpi))AdjustWindowRectEx(&bounds,style,FALSE,WS_EX_DLGMODALFRAME);
-    HWND window=CreateWindowExW(WS_EX_DLGMODALFRAME,cls.lpszClassName,g_russian?APP_TITLE L" · Расширенные настройки":APP_TITLE L" · Advanced settings",
+    HWND window=CreateWindowExW(WS_EX_DLGMODALFRAME,cls.lpszClassName,g_russian?APP_TITLE L" · Кэш аватаров":APP_TITLE L" · Avatar cache",
         style,0,0,bounds.right-bounds.left,bounds.bottom-bounds.top,s_window,NULL,g_instance,NULL);
     if(!window)return FALSE;LayoutAdvancedSettings();return TRUE;
 }
@@ -365,23 +374,33 @@ static int SettingsTextWidthDip(int id,HFONT font)
     GetTextExtentPoint32W(dc,text,(int)wcslen(text),&size);SelectObject(dc,old);ReleaseDC(s_window,dc);
     return (size.cx*96+g_dpi-1)/g_dpi;
 }
-static void LayoutAboutSettings(int width,int height)
+static void SetAboutCaptions(void)
+{
+    SetWindowTextW(SettingsItem(268),g_russian?L"Версия " APP_VERSION:L"Version " APP_VERSION);
+    SetWindowTextW(SettingsItem(231),g_russian?L"Приложение для обработки статусов задач Jira.":L"A Jira task status management app.");
+    SetWindowTextW(SettingsItem(232),g_russian?L"Обновления":L"Updates");
+    SetWindowTextW(SettingsItem(236),g_russian?L"Поддержка":L"Support");
+    SetWindowTextW(SettingsItem(238),g_russian?L"Сообщить о проблеме ↗":L"Report a problem ↗");
+    SetWindowTextW(SettingsItem(234),g_russian?L"Открыть папку диагностики ↗":L"Open diagnostics folder ↗");
+}
+static void LayoutAboutSettings(int width)
 {
     int field_width=width-52,title_width=SettingsTextWidthDip(230,s_title);
     wchar_t status[256];GetWindowTextW(SettingsItem(235),status,_countof(status));
-    HDC dc=GetDC(s_window);HGDIOBJ old=SelectObject(dc,s_small);RECT measured={0,0,S(field_width),0};
+    HDC dc=GetDC(s_window);HGDIOBJ old=SelectObject(dc,s_font);RECT measured={0,0,S(field_width),0};
     TEXTMETRICW metrics={0};GetTextMetricsW(dc,&metrics);DrawTextW(dc,status,-1,&measured,DT_CALCRECT|DT_WORDBREAK|DT_NOPREFIX);SelectObject(dc,old);ReleaseDC(s_window,dc);
-    int status_height=max(14,(measured.bottom*96+g_dpi-1)/g_dpi),base_action_y=152+status_height+10;
-    int shift=min(0,height-(base_action_y+180)),action_y=base_action_y+shift;
-    PlaceSettings(230,26,60+shift,title_width,28);PlaceSettings(268,26+title_width+8,66+shift,field_width-title_width-8,20);
-    PlaceSettings(231,26,94+shift,field_width,22);PlaceSettings(232,26,130+shift,field_width,20);
-    PlaceSettings(235,26,152+shift,field_width,status_height);
+    /* Keep the action in place for ordinary updates, with room for longer errors. */
+    int status_height=(max(metrics.tmHeight*2,measured.bottom)*96+g_dpi-1)/g_dpi;
+    int status_y=151,action_y=status_y+status_height+8;
+    PlaceSettings(230,26,58,title_width,28);PlaceSettings(268,26+title_width+8,63,field_width-title_width-8,20);
+    PlaceSettings(231,26,87,field_width,20);PlaceSettings(232,26,127,field_width,17);
+    PlaceSettings(235,26,status_y,field_width,status_height);
     PlaceSettings(242,26,action_y,min(field_width,SettingsTextWidthDip(242,s_font)+24),28);
-    s_about_divider_y=S(action_y+28+24);
-    PlaceSettings(236,26,action_y+28+40,field_width,max(18,(metrics.tmHeight*96+g_dpi-1)/g_dpi));
+    s_about_support_divider_y=action_y+42;
+    PlaceSettings(236,26,s_about_support_divider_y+10,field_width,17);
     int contact_width=SettingsTextWidthDip(238,s_font)+4,diagnostics_width=SettingsTextWidthDip(234,s_font)+4;
-    PlaceSettings(238,26,action_y+28+64,contact_width,28);
-    PlaceSettings(234,26+contact_width+18,action_y+28+64,diagnostics_width,28);
+    PlaceSettings(238,26,s_about_support_divider_y+30,contact_width,24);
+    PlaceSettings(234,26+contact_width+18,s_about_support_divider_y+30,diagnostics_width,24);
 }
 static void LayoutSettings(void)
 {
@@ -408,22 +427,26 @@ static void LayoutSettings(void)
     SelectObject(hint_dc,hint_font);ReleaseDC(s_window,hint_dc);
     PlaceSettings(269,26,preferences+72,field_width,MulDiv(hint.bottom,96,g_dpi)+2);
     PlaceSettings(270,26,preferences+84+MulDiv(hint.bottom,96,g_dpi),field_width,26);
-    PlaceSettings(247,26,60,field_width,16);PlaceSettings(214,26,80,field_width,22);
-    PlaceSettings(IDC_SETTINGS_DESKTOP_WIDGET,26,104,field_width,22);
-    PlaceSettings(248,26,133,field_width,16);PlaceSettings(224,26,151,field_width,22);
-    PlaceSettings(225,26,174,field_width,22);PlaceSettings(246,26,197,field_width,22);
-    PlaceSettings(222,26,238,field_width-65,20);PlaceSettings(263,width-86,238,60,20);
-    PlaceSettings(213,26,260,field_width,24);SendMessageW(GetDlgItem(s_window,213),TBM_GETCHANNELRECT,0,(LPARAM)&channel);
+    PlaceSettings(IDC_SETTINGS_WORKDAY_SECTION,26,58,field_width,17);
+    PlaceSettings(IDC_SETTINGS_WORKDAY_LABEL,26,79,field_width-75,20);
+    PlaceSettings(IDC_SETTINGS_WORKDAY,width-27-60,77,60,24);
+    PlaceSettings(IDC_SETTINGS_WORKDAY_HINT,26,103,field_width,17);
+    PlaceSettings(248,26,129,field_width,17);PlaceSettings(224,26,148,field_width,22);
+    PlaceSettings(225,26,171,177,22);PlaceSettings(246,210,171,field_width-185,22);
+    PlaceSettings(247,26,204,field_width,17);PlaceSettings(214,26,223,field_width,22);
+    PlaceSettings(IDC_SETTINGS_DESKTOP_WIDGET,26,246,field_width,22);
+    PlaceSettings(222,26,272,field_width-65,20);PlaceSettings(263,width-86,272,60,20);
+    PlaceSettings(213,26,294,field_width,24);SendMessageW(GetDlgItem(s_window,213),TBM_GETCHANNELRECT,0,(LPARAM)&channel);
     const int positions[]={1,15,30};for(int i=0;i<3;i++){
         int center=S(26)+channel.left+MulDiv(channel.right-channel.left,positions[i]-1,29);
-        SetWindowPos(GetDlgItem(s_window,264+i),NULL,center-S(14),S(285),S(28),S(14),SWP_NOZORDER|SWP_NOACTIVATE);
+        SetWindowPos(GetDlgItem(s_window,264+i),NULL,center-S(14),S(319),S(28),S(14),SWP_NOZORDER|SWP_NOACTIVATE);
     }
-    PlaceSettings(257,26,305,field_width,26);
+    PlaceSettings(257,26,337,120,21);
     PlaceSettings(223,26,height-86,field_width,32);
     PlaceSettings(267,14,height-42,118,28);PlaceSettings(IDCANCEL,width-162,height-42,66,28);PlaceSettings(IDOK,width-90,height-42,76,28);
     if(s_notifications)SetWindowPos(s_notifications,NULL,S(20),S(52),S(width-40),S(max(40,height-146)),SWP_NOZORDER|SWP_NOACTIVATE);
     LayoutNotificationPage();
-    LayoutAboutSettings(width,height);
+    LayoutAboutSettings(width);
     ShowWindow(SettingsItem(267),s_tab==1?SW_HIDE:SW_SHOW);
     BOOL account=s_tab==0&&s_connected&&!s_replacing_token;
     ShowWindow(SettingsItem(271),account?SW_SHOW:SW_HIDE);
@@ -452,8 +475,8 @@ static void UpdateSettingsLanguage(void)
     SetWindowTextW(SettingsItem(261),g_russian?L"Уведомлять об изменении статуса менеджером":L"Notify about status changes by a manager");
     SetWindowTextW(SettingsItem(256),g_russian?L"Скрывать комментарии от":L"Hide comments from");
     SetWindowTextW(SettingsItem(255),g_russian?L"Почты через запятую. Комментарии скрыты, без уведомлений. Работает, если Jira передаёт почту автора.":L"Comma-separated emails. Comments are hidden, without alerts. Requires author email from Jira.");
-    SetWindowTextW(SettingsItem(257),g_russian?L"Расширенные →":L"Advanced →");
-    if(s_advanced_window)SetWindowTextW(s_advanced_window,g_russian?APP_TITLE L" · Расширенные настройки":APP_TITLE L" · Advanced settings");
+    SetWindowTextW(SettingsItem(257),g_russian?L"Кэш аватаров…":L"Avatar cache…");
+    if(s_advanced_window)SetWindowTextW(s_advanced_window,g_russian?APP_TITLE L" · Кэш аватаров":APP_TITLE L" · Avatar cache");
     SetWindowTextW(SettingsItem(258),g_russian?L"Кэш аватаров, дней":L"Avatar cache, days");
     SetWindowTextW(SettingsItem(260),g_russian?L"Аватары сохраняются локально. После срока обновляются при открытии комментариев.":L"Avatars are saved locally and refreshed after expiry when comments are opened.");
     SetWindowTextW(SettingsItem(262),g_russian?L"Изменения сохраняются кнопкой «Сохранить» в основных настройках.":L"Use Save in the main settings window to keep these changes.");
@@ -466,21 +489,20 @@ static void UpdateSettingsLanguage(void)
     UpdateSettingsConnectionCaption();
     SetWindowTextW(GetDlgItem(s_window,270),g_russian?L"Приостанавливать обновления при блокировке компьютера":L"Pause updates when the computer is locked");
     UpdateSettingsRefreshReadout();
-    SetWindowTextW(GetDlgItem(s_window,222),g_russian?L"Задач в меню трея":L"Tasks in tray menu");
+    SetWindowTextW(GetDlgItem(s_window,222),SettingsTrayLabel());
     UpdateSettingsTrayReadout();
-    SetWindowTextW(GetDlgItem(s_window,247),g_russian?L"Запуск и сворачивание":L"Startup and minimizing");
+    SetWindowTextW(GetDlgItem(s_window,247),g_russian?L"Запуск и трей":L"Startup and tray");
     SetWindowTextW(GetDlgItem(s_window,248),g_russian?L"Список задач":L"Task list");
-    SetWindowTextW(SettingsItem(IDC_SETTINGS_DESKTOP_WIDGET),g_russian?L"Показывать виджет на рабочем столе":L"Show the desktop widget");
+    SetWindowTextW(SettingsItem(IDC_SETTINGS_DESKTOP_WIDGET),g_russian?L"Показывать виджет при сворачивании":L"Show widget when minimized");
+    SetWindowTextW(SettingsItem(IDC_SETTINGS_WORKDAY_SECTION),g_russian?L"Рабочий день":L"Workday");
+    SetWindowTextW(SettingsItem(IDC_SETTINGS_WORKDAY_LABEL),g_russian?L"Длительность по умолчанию":L"Default workday length");
+    SetWindowTextW(SettingsItem(IDC_SETTINGS_WORKDAY_HINT),SettingsWorkdayHint());
     SetWindowTextW(GetDlgItem(s_window,214),g_russian?L"Запускать вместе с Windows":L"Start with Windows");
     SetWindowTextW(SettingsItem(224),g_russian?L"Показывать количество задач во вкладках":L"Show task totals in tabs");
     SetWindowTextW(SettingsItem(225),g_russian?L"Показывать вкладку «Все»":L"Show the All tab");
     SetWindowTextW(SettingsItem(246),g_russian?L"Показывать вкладку «Готово»":L"Show the Done tab");
-    SetWindowTextW(GetDlgItem(s_window,231),g_russian?L"Приложение для обработки статусов задач Jira.":L"A Jira task status management app.");
-    SetWindowTextW(GetDlgItem(s_window,232),g_russian?L"Обновления":L"Updates");
+    SetAboutCaptions();
     UpdateUiRender(s_window);
-    SetWindowTextW(GetDlgItem(s_window,234),g_russian?L"Диагностика ↗":L"Diagnostics ↗");
-    SetWindowTextW(GetDlgItem(s_window,236),g_russian?L"Помощь и обратная связь":L"Help and feedback");
-    SetWindowTextW(GetDlgItem(s_window,238),g_russian?L"Сообщить о проблеме ↗":L"Report a problem ↗");
     SetWindowTextW(SettingsItem(267),g_russian?L"По умолчанию":L"Defaults");
     SetWindowTextW(GetDlgItem(s_window,IDCANCEL),g_russian?L"Отмена":L"Cancel");
     SetWindowTextW(GetDlgItem(s_window,IDOK),g_russian?L"Сохранить":L"Save");
@@ -504,6 +526,7 @@ static void ResetSettingsDraft(void)
     for(int i=0;i<_countof(enabled);i++)SendMessageW(SettingsItem(enabled[i]),BM_SETCHECK,BST_CHECKED,0);
     for(int i=0;i<_countof(disabled);i++)SendMessageW(SettingsItem(disabled[i]),BM_SETCHECK,BST_UNCHECKED,0);
     SetWindowTextW(SettingsItem(252),NATIVE_EXCLUDED_EMAILS_DEFAULT);SetWindowTextW(SettingsItem(259),L"7");
+    SetWindowTextW(SettingsItem(IDC_SETTINGS_WORKDAY),L"09:00");
     s_initializing=initializing;s_preferences_saved=FALSE;s_defaults_staged=TRUE;
     UpdateExclusionScrollBar();UpdateSettingsLanguage();
     SetWindowTextW(s_note,g_russian?L"Значения по умолчанию. Нажмите «Сохранить» или «Отмена».":L"Default values staged. Choose Save to apply or Cancel to discard.");
@@ -511,7 +534,13 @@ static void ResetSettingsDraft(void)
 }
 static BOOL SaveNativePreferences(void)
 {
-    wchar_t interval[16],tray[16],avatar_text[16];GetWindowTextW(SettingsItem(259),avatar_text,16);
+    wchar_t interval[16],tray[16],avatar_text[16],workday[16];GetWindowTextW(SettingsItem(259),avatar_text,16);
+    unsigned workday_minutes=ReadWorkdayDuration(SettingsItem(IDC_SETTINGS_WORKDAY));
+    if(!workday_minutes){
+        SettingsTab(3);SetWindowTextW(s_note,g_russian?L"Введите длительность от 00:01 до 09:00.":L"Enter a workday length from 00:01 to 09:00.");
+        HWND edit=SettingsItem(IDC_SETTINGS_WORKDAY);SetFocus(edit);SendMessageW(edit,EM_SETSEL,0,-1);return FALSE;
+    }
+    swprintf(workday,_countof(workday),L"%u",workday_minutes);
     int minutes=SettingsRefreshMinutes(),count=SettingsTrayCount();swprintf(interval,_countof(interval),L"%d",minutes);swprintf(tray,_countof(tray),L"%d",count);
     int avatar_days=JiraParseInterval(avatar_text);
     if(avatar_days<1||avatar_days>365){OpenAdvancedSettingsWindow();SetWindowTextW(SettingsItem(260),g_russian?L"Срок кэша: целое число от 1 до 365 дней.":L"Cache lifetime must be 1–365 whole days.");SetFocus(SettingsItem(259));return FALSE;}
@@ -534,7 +563,8 @@ static BOOL SaveNativePreferences(void)
         !WritePrivateProfileStringW(L"Interface",L"ShowTabTaskCounts",SendMessageW(SettingsItem(224),BM_GETCHECK,0,0)==BST_CHECKED?L"1":L"0",g_settings_path)||
         !WritePrivateProfileStringW(L"Interface",L"ShowAllTab",SendMessageW(SettingsItem(225),BM_GETCHECK,0,0)==BST_CHECKED?L"1":L"0",g_settings_path)||
         !WritePrivateProfileStringW(L"Interface",L"ShowDoneTab",SendMessageW(SettingsItem(246),BM_GETCHECK,0,0)==BST_CHECKED?L"1":L"0",g_settings_path)||
-        !WritePrivateProfileStringW(L"Interface",L"DesktopWidget",desktop_widget?L"1":L"0",g_settings_path)){
+        !WritePrivateProfileStringW(L"Interface",L"DesktopWidget",desktop_widget?L"1":L"0",g_settings_path)||
+        !WritePrivateProfileStringW(L"Timer",L"WorkdayMinutes",workday,g_settings_path)){
         SettingsTab(0);SetWindowTextW(s_note,g_russian?L"Не удалось сохранить настройки. Проверьте доступ к папке.":L"Could not save settings. Check folder access.");return FALSE;
     }
     if(wcscmp(g_notifications.excluded,preferences.excluded)&&g_image_viewer&&IsWindow(g_image_viewer))DestroyWindow(g_image_viewer);
@@ -544,6 +574,7 @@ static BOOL SaveNativePreferences(void)
     g_show_all_tab=SendMessageW(SettingsItem(225),BM_GETCHECK,0,0)==BST_CHECKED;
     g_show_done_tab=SendMessageW(SettingsItem(246),BM_GETCHECK,0,0)==BST_CHECKED;
     g_desktop_widget_enabled=desktop_widget;
+    if(g_workday_default_minutes!=workday_minutes){g_workday_default_minutes=workday_minutes;UpdateTimer();}
     if(!desktop_widget)HideDesktopWidget();
     s_original_all_tab=g_show_all_tab;s_original_done_tab=g_show_done_tab;s_hidden_tab_fallback=-1;
     s_original_task_alerts=g_notifications.tasks;s_original_comment_alerts=g_notifications.comments;s_original_status_alerts=g_notifications.statuses;s_original_tab_counts=g_show_tab_task_counts;s_preferences_saved=TRUE;
@@ -564,7 +595,7 @@ static BOOL SaveNativePreferences(void)
 }
 static void FreezeSettings(BOOL freeze)
 {
-    int ids[]={IDOK,210,211,212,213,214,215,224,225,246,267,270,274,IDC_SETTINGS_DESKTOP_WIDGET};for(int i=0;i<_countof(ids);i++)EnableWindow(GetDlgItem(s_window,ids[i]),!freeze);
+    int ids[]={IDOK,210,211,212,213,214,215,224,225,246,267,270,274,IDC_SETTINGS_DESKTOP_WIDGET,IDC_SETTINGS_WORKDAY};for(int i=0;i<_countof(ids);i++)EnableWindow(GetDlgItem(s_window,ids[i]),!freeze);
     for(int id=250;id<=252;id++)EnableWindow(SettingsItem(id),!freeze);
     EnableWindow(SettingsItem(261),!freeze);
     EnableWindow(SettingsItem(257),!freeze);EnableWindow(SettingsItem(259),!freeze);
@@ -669,45 +700,54 @@ static LRESULT CALLBACK SettingsProcedure(HWND window,UINT message,WPARAM wp,LPA
         SettingsControl(L"BUTTON",g_russian?L"Приостанавливать обновления при блокировке компьютера":L"Pause updates when the computer is locked",WS_TABSTOP|BS_AUTOCHECKBOX,26,300,378,26,270,0);
         SendMessageW(SettingsItem(270),BM_SETCHECK,g_pause_when_locked?BST_CHECKED:BST_UNCHECKED,0);
         UpdateSettingsRefreshReadout();
-        SettingsControl(L"STATIC",g_russian?L"Запуск и сворачивание":L"Startup and minimizing",0,26,60,378,16,247,3);
-        SettingsControl(L"STATIC",g_russian?L"Список задач":L"Task list",0,26,120,378,16,248,3);
-        SettingsControl(L"BUTTON",g_russian?L"Запускать вместе с Windows":L"Start with Windows",WS_TABSTOP|BS_AUTOCHECKBOX,26,80,378,22,214,3);
-        s_original_startup=NativeStartupEnabled();SendMessageW(GetDlgItem(window,214),BM_SETCHECK,s_original_startup?BST_CHECKED:BST_UNCHECKED,0);
-        SettingsControl(L"BUTTON",g_russian?L"Показывать виджет на рабочем столе":L"Show the desktop widget",
-            WS_TABSTOP|BS_AUTOCHECKBOX,26,104,378,22,IDC_SETTINGS_DESKTOP_WIDGET,3);
-        SendMessageW(SettingsItem(IDC_SETTINGS_DESKTOP_WIDGET),BM_SETCHECK,g_desktop_widget_enabled?BST_CHECKED:BST_UNCHECKED,0);
-        SettingsControl(L"BUTTON",g_russian?L"Показывать количество задач во вкладках":L"Show task totals in tabs",WS_TABSTOP|BS_AUTOCHECKBOX,26,140,378,22,224,3);
+        /* LayoutSettings positions these controls. Creation order sets keyboard order. */
+        SettingsControl(L"STATIC",g_russian?L"Рабочий день":L"Workday",SS_CENTERIMAGE,0,0,0,0,IDC_SETTINGS_WORKDAY_SECTION,3);
+        SettingsControl(L"STATIC",g_russian?L"Длительность по умолчанию":L"Default workday length",SS_CENTERIMAGE,0,0,0,0,IDC_SETTINGS_WORKDAY_LABEL,3);
+        wchar_t workday_text[16];swprintf(workday_text,_countof(workday_text),L"%02u:%02u",g_workday_default_minutes/60,g_workday_default_minutes%60);
+        HWND workday_edit=SettingsControl(L"EDIT",workday_text,WS_TABSTOP|WS_BORDER|ES_CENTER|ES_AUTOHSCROLL,0,0,0,0,IDC_SETTINGS_WORKDAY,3);
+        SendMessageW(workday_edit,EM_SETLIMITTEXT,5,0);
+        SettingsControl(L"STATIC",SettingsWorkdayHint(),SS_CENTERIMAGE,0,0,0,0,IDC_SETTINGS_WORKDAY_HINT,3);
+        SettingsControl(L"STATIC",g_russian?L"Список задач":L"Task list",SS_CENTERIMAGE,0,0,0,0,248,3);
+        SettingsControl(L"BUTTON",g_russian?L"Показывать количество задач во вкладках":L"Show task totals in tabs",WS_TABSTOP|BS_AUTOCHECKBOX,0,0,0,0,224,3);
         SendMessageW(SettingsItem(224),BM_SETCHECK,g_show_tab_task_counts?BST_CHECKED:BST_UNCHECKED,0);
-        SettingsControl(L"BUTTON",g_russian?L"Показывать вкладку «Все»":L"Show the All tab",WS_TABSTOP|BS_AUTOCHECKBOX,26,164,378,22,225,3);
+        SettingsControl(L"BUTTON",g_russian?L"Показывать вкладку «Все»":L"Show the All tab",WS_TABSTOP|BS_AUTOCHECKBOX,0,0,0,0,225,3);
         SendMessageW(SettingsItem(225),BM_SETCHECK,g_show_all_tab?BST_CHECKED:BST_UNCHECKED,0);
-        SettingsControl(L"BUTTON",g_russian?L"Показывать вкладку «Готово»":L"Show the Done tab",WS_TABSTOP|BS_AUTOCHECKBOX,26,188,378,22,246,3);
+        SettingsControl(L"BUTTON",g_russian?L"Показывать вкладку «Готово»":L"Show the Done tab",WS_TABSTOP|BS_AUTOCHECKBOX,0,0,0,0,246,3);
         SendMessageW(SettingsItem(246),BM_SETCHECK,g_show_done_tab?BST_CHECKED:BST_UNCHECKED,0);
-        SettingsControl(L"STATIC",g_russian?L"Задач в меню трея":L"Tasks in tray menu",SS_CENTERIMAGE,26,232,300,20,222,3);
-        HWND tray_slider=SettingsControl(TRACKBAR_CLASSW,L"",WS_TABSTOP|TBS_HORZ|TBS_NOTICKS,26,256,378,24,213,3);
+        SettingsControl(L"STATIC",g_russian?L"Запуск и трей":L"Startup and tray",SS_CENTERIMAGE,0,0,0,0,247,3);
+        SettingsControl(L"BUTTON",g_russian?L"Запускать вместе с Windows":L"Start with Windows",WS_TABSTOP|BS_AUTOCHECKBOX,0,0,0,0,214,3);
+        s_original_startup=NativeStartupEnabled();SendMessageW(GetDlgItem(window,214),BM_SETCHECK,s_original_startup?BST_CHECKED:BST_UNCHECKED,0);
+        SettingsControl(L"BUTTON",g_russian?L"Показывать виджет при сворачивании":L"Show widget when minimized",
+            WS_TABSTOP|BS_AUTOCHECKBOX,0,0,0,0,IDC_SETTINGS_DESKTOP_WIDGET,3);
+        SendMessageW(SettingsItem(IDC_SETTINGS_DESKTOP_WIDGET),BM_SETCHECK,g_desktop_widget_enabled?BST_CHECKED:BST_UNCHECKED,0);
+        SettingsControl(L"STATIC",SettingsTrayLabel(),SS_CENTERIMAGE,0,0,0,0,222,3);
+        HWND tray_slider=SettingsControl(TRACKBAR_CLASSW,L"",WS_TABSTOP|TBS_HORZ|TBS_NOTICKS,0,0,0,0,213,3);
         SendMessageW(tray_slider,TBM_SETRANGE,TRUE,MAKELPARAM(1,30));SendMessageW(tray_slider,TBM_SETLINESIZE,0,1);SendMessageW(tray_slider,TBM_SETPAGESIZE,0,5);
         SendMessageW(tray_slider,TBM_SETPOS,TRUE,max(1,min(30,g_tray_task_count)));
         SetWindowSubclass(tray_slider,SettingsSliderProcedure,1,0);
-        SettingsControl(L"STATIC",L"",SS_CENTERIMAGE|SS_RIGHT,344,232,60,20,263,3);
-        SettingsControl(L"STATIC",L"1",SS_CENTER,26,281,28,14,264,3);
-        SettingsControl(L"STATIC",L"15",SS_CENTER,202,281,28,14,265,3);
-        SettingsControl(L"STATIC",L"30",SS_CENTER,378,281,28,14,266,3);UpdateSettingsTrayReadout();
-        SettingsControl(L"BUTTON",g_russian?L"Расширенные →":L"Advanced →",WS_TABSTOP|BS_OWNERDRAW,26,302,378,26,257,3);
+        SettingsControl(L"STATIC",L"",SS_CENTERIMAGE|SS_RIGHT,0,0,0,0,263,3);
+        SettingsControl(L"STATIC",L"1",SS_CENTER,0,0,0,0,264,3);
+        SettingsControl(L"STATIC",L"15",SS_CENTER,0,0,0,0,265,3);
+        SettingsControl(L"STATIC",L"30",SS_CENTER,0,0,0,0,266,3);UpdateSettingsTrayReadout();
+        SettingsControl(L"BUTTON",g_russian?L"Кэш аватаров…":L"Avatar cache…",WS_TABSTOP|BS_OWNERDRAW,0,0,0,0,257,3);
         s_note=SettingsControl(L"STATIC",L"",0,26,343,378,20,223,-1);
-        SettingsControl(L"STATIC",APP_TITLE,0,26,60,116,28,230,1);
-        SettingsControl(L"STATIC",APP_VERSION,SS_CENTERIMAGE,150,66,200,20,268,1);
-        SettingsControl(L"STATIC",g_russian?L"Приложение для обработки статусов задач Jira.":L"A Jira task status management app.",0,26,90,360,22,231,1);
-        SettingsControl(L"STATIC",g_russian?L"Обновления":L"Updates",0,26,121,360,20,232,1);
-        SettingsControl(L"STATIC",L"",0,26,143,360,28,235,1);
-        SettingsControl(L"BUTTON",L"",WS_TABSTOP|BS_OWNERDRAW,26,172,260,28,242,1);
-        SettingsControl(L"STATIC",g_russian?L"Помощь и обратная связь":L"Help and feedback",0,26,250,360,18,236,1);
-        SettingsControl(L"BUTTON",g_russian?L"Сообщить о проблеме ↗":L"Report a problem ↗",WS_TABSTOP|BS_OWNERDRAW,26,274,192,28,238,1);
-        SettingsControl(L"BUTTON",g_russian?L"Диагностика ↗":L"Diagnostics ↗",WS_TABSTOP|BS_OWNERDRAW,238,274,166,28,234,1);
+        SettingsControl(L"STATIC",APP_TITLE,0,0,0,0,0,230,1);
+        SettingsControl(L"STATIC",L"",SS_CENTERIMAGE,0,0,0,0,268,1);
+        SettingsControl(L"STATIC",L"",SS_CENTERIMAGE,0,0,0,0,231,1);
+        SettingsControl(L"STATIC",L"",SS_CENTERIMAGE,0,0,0,0,232,1);
+        SettingsControl(L"STATIC",L"",0,0,0,0,0,235,1);
+        SettingsControl(L"BUTTON",L"",WS_TABSTOP|BS_OWNERDRAW,0,0,0,0,242,1);
+        SettingsControl(L"STATIC",L"",SS_CENTERIMAGE,0,0,0,0,236,1);
+        SettingsControl(L"BUTTON",L"",WS_TABSTOP|BS_OWNERDRAW,0,0,0,0,238,1);
+        SettingsControl(L"BUTTON",L"",WS_TABSTOP|BS_OWNERDRAW,0,0,0,0,234,1);
+        SetAboutCaptions();
         SettingsControl(L"BUTTON",g_russian?L"По умолчанию":L"Defaults",WS_TABSTOP|BS_OWNERDRAW,14,392,118,28,267,-1);
         SettingsControl(L"BUTTON",g_russian?L"Отмена":L"Cancel",WS_TABSTOP|BS_OWNERDRAW,265,392,76,28,IDCANCEL,-1);
         SettingsControl(L"BUTTON",g_russian?L"Сохранить":L"Save",WS_TABSTOP|BS_OWNERDRAW,349,392,85,28,IDOK,-1);
-        int small_ids[]={216,219,223,227,228,229,235,236,247,248,264,265,266,268,269,271};for(int i=0;i<_countof(small_ids);i++)SendMessageW(GetDlgItem(window,small_ids[i]),WM_SETFONT,(WPARAM)s_small,TRUE);
+        int small_ids[]={216,219,223,227,228,229,231,264,265,266,268,269,271,IDC_SETTINGS_WORKDAY_HINT};for(int i=0;i<_countof(small_ids);i++)SendMessageW(GetDlgItem(window,small_ids[i]),WM_SETFONT,(WPARAM)s_small,TRUE);
         SendMessageW(GetDlgItem(window,230),WM_SETFONT,(WPARAM)s_title,TRUE);
-        SendMessageW(GetDlgItem(window,232),WM_SETFONT,(WPARAM)s_bold,TRUE);
+        int section_ids[]={232,236,IDC_SETTINGS_WORKDAY_SECTION,248,247};
+        for(int i=0;i<_countof(section_ids);i++)SendMessageW(SettingsItem(section_ids[i]),WM_SETFONT,(WPARAM)s_bold,TRUE);
         for(HWND child=GetWindow(window,GW_CHILD);child;child=GetWindow(child,GW_HWNDNEXT)){
             wchar_t name[32];GetClassNameW(child,name,32);
             if(!wcscmp(name,L"EDIT"))SetWindowSubclass(child,SettingsEditProcedure,1,0);
@@ -823,7 +863,7 @@ static LRESULT CALLBACK SettingsProcedure(HWND window,UINT message,WPARAM wp,LPA
         if(s_reload_tasks&&!InterlockedCompareExchange(&g_jira_closing,0,0)){g_jira_stale=TRUE;PostMessageW(g_window,WM_COMMAND,IDC_REFRESH,0);}
         return 0;
     case WM_CTLCOLORSTATIC:case WM_CTLCOLOREDIT:{
-        HDC dc=(HDC)wp;int id=GetDlgCtrlID((HWND)lp);BOOL muted=id==209||id==216||id==219||id==223||(id>=227&&id<=229)||id==235||id==236||id==239||id==241||id==247||id==248||id==255||id==260||id==262||(id>=264&&id<=266)||id==268||id==269||id==271;
+        HDC dc=(HDC)wp;int id=GetDlgCtrlID((HWND)lp);BOOL muted=id==209||id==216||id==219||id==223||(id>=227&&id<=229)||id==231||id==239||id==241||id==255||id==260||id==262||(id>=264&&id<=266)||id==268||id==269||id==271||id==IDC_SETTINGS_WORKDAY_HINT;
         BOOL input=message==WM_CTLCOLOREDIT;SetTextColor(dc,muted?MutedColor():TextColor());SetBkColor(dc,input?PanelColor():WindowColor());return (LRESULT)(input?g_panel_brush:g_window_brush);
     }
     case WM_ERASEBKGND:{RECT r;GetClientRect(window,&r);FillRect((HDC)wp,&r,g_window_brush);return 1;}
@@ -836,11 +876,17 @@ static LRESULT CALLBACK SettingsProcedure(HWND window,UINT message,WPARAM wp,LPA
                 RECT box;GetWindowRect(edit,&box);MapWindowPoints(NULL,window,(POINT*)&box,2);InflateRect(&box,S(6),S(3));
                 FillRect(dc,&box,g_panel_brush);HBRUSH edge=CreateSolidBrush(GetFocus()==edit?AccentColor():(g_dark?RGB(85,85,90):RGB(175,175,175)));FrameRect(dc,&box,edge);DeleteObject(edge);
             }
-        }else if(s_tab==3){RECT divider={S(26),S(229),client.right-S(26),S(229)+1};FillRect(dc,&divider,b);}
-        else if(s_tab==1){RECT divider={S(26),s_about_divider_y,client.right-S(26),s_about_divider_y+1};FillRect(dc,&divider,b);}
+        }else if(s_tab==3||s_tab==1){
+            const int general_dividers[]={123,197,334},about_dividers[]={116,s_about_support_divider_y};
+            const int *dividers=s_tab==1?about_dividers:general_dividers;
+            int divider_count=s_tab==1?_countof(about_dividers):_countof(general_dividers);
+            for(int i=0;i<divider_count;i++){
+                int y=S(dividers[i]);RECT divider={S(26),y,client.right-S(26),y+1};FillRect(dc,&divider,b);
+            }
+        }
         DeleteObject(b);if(!wp)EndPaint(window,&paint);return 0;}
     case WM_DRAWITEM:{
-        DRAWITEMSTRUCT *draw=(DRAWITEMSTRUCT*)lp;RECT r=draw->rcItem;BOOL tab=draw->CtlID>=200&&draw->CtlID<=203,link=draw->CtlID==234||draw->CtlID==238||draw->CtlID==274;
+        DRAWITEMSTRUCT *draw=(DRAWITEMSTRUCT*)lp;RECT r=draw->rcItem;BOOL tab=draw->CtlID>=200&&draw->CtlID<=203,link=IsSettingsLink(draw->CtlID);
         COLORREF background=!tab&&!link&&(s_hover==draw->hwndItem||(draw->itemState&ODS_SELECTED))?(g_dark?RGB(52,57,64):RGB(231,235,240)):WindowColor();HBRUSH fill=CreateSolidBrush(background);FillRect(draw->hDC,&r,fill);DeleteObject(fill);
         BOOL link_emphasis=link&&!(draw->itemState&ODS_DISABLED)&&(s_hover==draw->hwndItem||((draw->itemState&ODS_FOCUS)&&!(draw->itemState&ODS_NOFOCUSRECT)&&!GetPropW(draw->hwndItem,L"Tasklet.Settings.MouseFocus")));
         COLORREF color=draw->itemState&ODS_DISABLED?MutedColor():link?((draw->itemState&ODS_SELECTED)?(g_dark?RGB(150,220,255):RGB(0,85,150)):AccentColor()):TextColor();

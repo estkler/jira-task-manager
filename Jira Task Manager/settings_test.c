@@ -19,6 +19,13 @@ BOOL CaptureJiraHasAccount(void){return FALSE;}
 #define JiraHasAccount CaptureJiraHasAccount
 static BOOL WINAPI CaptureTaskMenu(HMENU,UINT,int,int,int,HWND,const RECT*);
 #define TrackPopupMenu CaptureTaskMenu
+static BOOL fixture_cursor_override;
+static POINT fixture_cursor;
+static BOOL WINAPI FixtureCursorPos(POINT *point){
+    if(!fixture_cursor_override)return GetCursorPos(point);
+    *point=fixture_cursor;return TRUE;
+}
+#define GetCursorPos FixtureCursorPos
 #include "native_update.h"
 static HANDLE update_fixture_gate;
 static UpdateRelease update_fixture_release;
@@ -72,7 +79,9 @@ static void test_update_about_controls(HWND settings){
     assert(!u_work&&u_state==UPDATE_UI_IDLE);SettingsTab(1);wchar_t text[256];
     for(int language=0;language<2;language++){
         g_russian=language;UpdateSettingsLanguage();GetWindowTextW(GetDlgItem(settings,242),text,256);
-        assert(!wcscmp(text,language?L"Обновить":L"Update"));GetWindowTextW(GetDlgItem(settings,235),text,256);assert(wcsstr(text,L"GitHub Releases")&&!wcsstr(text,L"Native"));
+        assert(!wcscmp(text,language?L"Обновить":L"Update"));
+        GetWindowTextW(GetDlgItem(settings,235),text,256);
+        assert(!wcscmp(text,language?L"Обновления проверяются при запуске и раз в сутки.":L"Updates are checked on startup and once a day."));
     }
     update_fixture_gate=CreateEventW(NULL,TRUE,FALSE,NULL);assert(update_fixture_gate);
     UpdateUiBeginCheck(settings);assert(u_state==UPDATE_UI_CHECKING&&u_work);UpdateWork *first=u_work;
@@ -86,8 +95,10 @@ static void test_update_about_controls(HWND settings){
     wchar_t fixture[MAX_PATH];GetModuleFileNameW(NULL,fixture,MAX_PATH);*wcsrchr(fixture,L'\\')=0;wcscat_s(fixture,MAX_PATH,L"\\update_test_fixture.exe");
     HANDLE file=CreateFileW(fixture,GENERIC_READ,FILE_SHARE_READ,NULL,OPEN_EXISTING,0,NULL);assert(file!=INVALID_HANDLE_VALUE);assert(UpdateInspectFile(file,&u_release)==UPDATE_OK);CloseHandle(file);
     u_state=UPDATE_UI_AVAILABLE;update_fixture_download=UPDATE_OK;UpdateUiBeginDownload(settings);drain_update();assert(u_state==UPDATE_UI_READY);assert(UpdatePathSafe(u_stage.executable,FALSE));UpdateUiCancel();UpdateUiAttach(settings);update_fixture_download=UPDATE_NETWORK;
-    for(int dpi=96;dpi<=192;dpi+=48)for(int theme=0;theme<2;theme++)for(int language=0;language<2;language++){
-        g_dpi=dpi;g_dark=theme;g_russian=language;RecreateBrushes();SetWindowPos(settings,NULL,0,0,S(430),S(348),SWP_NOMOVE|SWP_NOZORDER);LayoutSettings();
+    /* about_settings_test creates fresh windows and fonts for each DPI. */
+    SetWindowPos(settings,NULL,0,0,S(SETTINGS_WIDTH_DIP),S(SETTINGS_HEIGHT_DIP),SWP_NOMOVE|SWP_NOZORDER);
+    for(int theme=0;theme<2;theme++)for(int language=0;language<2;language++){
+        g_dark=theme;g_russian=language;RecreateBrushes();UpdateSettingsLanguage();
         for(int state=UPDATE_UI_IDLE;state<=UPDATE_UI_ERROR;state++){
             u_state=state;UpdateUiRender(settings);RECT client;GetClientRect(settings,&client);
             int ids[]={235,242,234,236,238};for(int i=0;i<5;i++){RECT bounds;GetWindowRect(GetDlgItem(settings,ids[i]),&bounds);MapWindowPoints(NULL,settings,(POINT*)&bounds,2);assert(bounds.left>=0&&bounds.right<=client.right&&bounds.top>=0&&bounds.bottom<=client.bottom-S(52));}
@@ -98,7 +109,7 @@ static void test_update_about_controls(HWND settings){
                 HFONT actual_font=(HFONT)SendMessageW(control,WM_GETFONT,0,0);
                 HGDIOBJ old=SelectObject(dc,actual_font);wchar_t caption[256];GetWindowTextW(control,caption,256);
                 if(ids[i]==242||ids[i]==234||ids[i]==238){SIZE size;GetTextExtentPoint32W(dc,caption,(int)wcslen(caption),&size);assert(size.cx<=bounds.right-(ids[i]==242?S(20):0));assert(size.cy<=bounds.bottom);}
-                else{RECT text={0,0,bounds.right,0};DrawTextW(dc,caption,-1,&text,DT_CALCRECT|DT_WORDBREAK|DT_NOPREFIX);if(text.bottom>bounds.bottom)fprintf(stderr,"About control %d state%d dpi%d textheight%ld controlheight%ld\n",ids[i],state,dpi,text.bottom,bounds.bottom);assert(text.bottom<=bounds.bottom);}
+                else{RECT text={0,0,bounds.right,0};DrawTextW(dc,caption,-1,&text,DT_CALCRECT|DT_WORDBREAK|DT_NOPREFIX);if(text.bottom>bounds.bottom)fprintf(stderr,"About control %d state%d dpi%u textheight%ld controlheight%ld\n",ids[i],state,g_dpi,text.bottom,bounds.bottom);assert(text.bottom<=bounds.bottom);}
                 SelectObject(dc,old);
             }
             ReleaseDC(settings,dc);

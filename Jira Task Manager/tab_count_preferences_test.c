@@ -117,7 +117,8 @@ int main(void){
         settings=CreateWindowExW(0,wc.lpszClassName,L"",WS_POPUP,30000,30000,S(SETTINGS_WIDTH_DIP),S(SETTINGS_HEIGHT_DIP),g_window,NULL,g_instance,NULL);
         s_connected=connected;LayoutSettings();RECT check,done_check,note,save;
         GetWindowRect(GetDlgItem(settings,225),&check);GetWindowRect(GetDlgItem(settings,246),&done_check);GetWindowRect(s_note,&note);GetWindowRect(GetDlgItem(settings,IDOK),&save);
-        assert(check.bottom<=done_check.top&&done_check.bottom<=note.top&&note.bottom<=save.top);
+        assert(check.right<=done_check.left&&check.top==done_check.top&&check.bottom==done_check.bottom);
+        assert(done_check.bottom<=note.top&&note.bottom<=save.top);
         DestroyWindow(settings);
     }
     g_tasks=NULL;g_task_count=0;DestroyWindow(g_window);assert(DeleteFileW(g_settings_path));

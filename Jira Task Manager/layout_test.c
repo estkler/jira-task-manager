@@ -168,6 +168,9 @@ static void unread_comment_activation_regression(void)
     task.assigned_to_me=TRUE;task.unread_comment=TRUE;task.comment_pulse_started=1000;
     g_tasks=&task;g_task_count=1;g_reported_scope=FALSE;g_tab=0;g_dpi=96;
     wcscpy_s(g_snapshot.account,_countof(g_snapshot.account),L"offline-fixture");
+    wcscpy_s(g_snapshot.server,_countof(g_snapshot.server),L"jira.example.test");
+    wcscpy_s(g_snapshot.identity.account_id,_countof(g_snapshot.identity.account_id),L"offline-fixture");
+    JiraItem source={.key=L"TEST-COMMENT"};g_snapshot.items=&source;g_snapshot.count=1;
     UpdateFonts();LayoutControls(740,550);RefreshTaskList();
     RECT icon;assert(CommentIndicatorRectForRow(0,&icon));
     LPARAM point=MAKELPARAM((icon.left+icon.right)/2,(icon.top+icon.bottom)/2);
@@ -183,6 +186,7 @@ static void unread_comment_activation_regression(void)
     assert(task.unread_comment); /* Failed loading must not discard unread activity. */
     JiraJob *loaded=calloc(1,sizeof(*loaded));assert(loaded);
     loaded->action=4;loaded->success=loaded->loaded=TRUE;
+    loaded->status_writes.scope=g_snapshot;loaded->status_writes.scope.items=NULL;
     wcscpy_s(loaded->key,_countof(loaded->key),task.key);
     loaded->comments.items=calloc(1,sizeof(JiraComment));assert(loaded->comments.items);
     loaded->comments.count=1;
@@ -192,7 +196,7 @@ static void unread_comment_activation_regression(void)
     assert(!task.unread_comment&&!task.comment_pulse_started&&!ScopeActivity(FALSE));
     BOOL unread=TRUE;assert(NativeCommentObserve(g_settings_path,g_snapshot.account,task.key,L"100",FALSE,&unread)&&!unread);
     CloseTaskPopover();g_jira_busy=FALSE;g_tasks=NULL;g_task_count=0;
-    assert(DeleteFileW(g_settings_path));g_settings_path[0]=0;g_snapshot.account[0]=0;
+    assert(DeleteFileW(g_settings_path));g_settings_path[0]=0;g_snapshot=(JiraSnapshot){0};
     puts("Hover preserves unread state; icon activation plus successful loading clears it, failed loading preserves it");
 }
 
@@ -323,6 +327,27 @@ static void about_regression(BOOL check_alignment)
     }
     puts("About update action and compact support row fit inside the real captioned window's panel");
 }
+static void task_list_tooltips(void)
+{
+    TaskItem task={.key=L"TEST-123",.summary=L"Short task",.status=STATUS_TODO,.assigned_to_me=TRUE};
+    g_tasks=&task;g_task_count=1;g_tab=1;g_reported_scope=FALSE;g_status_count=STATUS_COUNT;
+    g_russian=TRUE;RefreshTaskList();
+    wchar_t text[128];assert(TaskSummaryInfoTip(0,text,_countof(text))&&!wcscmp(text,task.summary));
+    NMTTDISPINFOW tip={.hdr={g_tooltips,(UINT_PTR)g_list,TTN_GETDISPINFOW}};
+    for(int col=1;col<=2;col++){
+        RECT cell;assert(ListView_GetSubItemRect(g_list,0,col,LVIR_BOUNDS,&cell));
+        fixture_cursor=(POINT){cell.left+D(8),(cell.top+cell.bottom)/2};
+        SendMessageW(g_list,WM_MOUSEMOVE,0,MAKELPARAM(fixture_cursor.x,fixture_cursor.y));
+        assert(g_task_list_tip.row==0&&g_task_list_tip.kind==(col==1?TASK_TIP_KEY:TASK_TIP_TITLE));
+        ClientToScreen(g_list,&fixture_cursor);fixture_cursor_override=TRUE;
+        WindowProcedure(g_window,WM_NOTIFY,0,(LPARAM)&tip);
+        assert(!wcscmp(tip.lpszText,col==1?L"Открыть в Jira":task.summary));
+    }
+    SendMessageW(g_list,WM_MOUSELEAVE,0,0);
+    assert(g_task_list_tip.kind==TASK_TIP_NONE&&!g_task_list_tip.active);
+    fixture_cursor_override=FALSE;g_tasks=NULL;g_task_count=0;RefreshTaskList();
+}
+
 int main(int argc,char **argv)
 {
     g_show_all_tab=TRUE; /* Explicit opt-in for the three-tab layout matrix. */
@@ -330,7 +355,7 @@ int main(int argc,char **argv)
     g_instance=GetModuleHandleW(NULL);
     INITCOMMONCONTROLSEX common={sizeof(common),ICC_LISTVIEW_CLASSES|ICC_WIN95_CLASSES};InitCommonControlsEx(&common);
     g_window=CreateWindowExW(0,L"STATIC",L"",WS_POPUP,0,0,740,550,NULL,NULL,g_instance,NULL);assert(g_window);CreateControls();
-    if(argc<2||!strcmp(argv[1],"tooltip"))scope_tooltip_regression();
+    if(argc<2||!strcmp(argv[1],"tooltip")){scope_tooltip_regression();task_list_tooltips();}
     if(argc<2||!strcmp(argv[1],"toolbar")){toolbar_regression();scope_selection_regression();}
     if(argc<2||!strcmp(argv[1],"about"))about_regression(TRUE);
     if(argc>2&&!strcmp(argv[1],"comment-header"))header_snapshot_prefix=argv[2];

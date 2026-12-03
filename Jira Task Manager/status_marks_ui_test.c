@@ -44,8 +44,9 @@ int main(int argc,char **argv)
         statuses(L"review",L"In Review",L"progress",FALSE);statuses(L"upload",L"Upload project",L"progress",FALSE);int row=MarkRow();RECT mark,pill;assert(StatusMarkRectForRow(row,&mark)&&StatusPillRectForRow(row,&pill));
         assert(mark.right<=pill.left&&"Unread marker must never overlap the status pill");
         HDC measure=GetDC(g_list);HGDIOBJ font=SelectObject(measure,g_font);SIZE label;GetTextExtentPoint32W(measure,L"Upload project",14,&label);SelectObject(measure,font);ReleaseDC(g_list,measure);
-        if(pill.right-pill.left-D(35)<label.cx)fprintf(stderr,"Status label: dpi=%d density=%d available=%ld measured=%ld\n",dpi,density,pill.right-pill.left-D(35),label.cx);
-        assert(pill.right-pill.left-D(35)>=label.cx&&"The marker must not truncate a normally fitting status label");
+        int text_width=pill.right-pill.left-StatusPillLeading(FALSE)-StatusPillTrailing();
+        if(text_width<label.cx)fprintf(stderr,"Status label: dpi=%d density=%d available=%d measured=%ld\n",dpi,density,text_width,label.cx);
+        assert(text_width>=label.cx&&"The marker must not truncate a normally fitting status label");
         POINT p={(mark.left+mark.right)/2,(mark.top+mark.bottom)/2};assert(StatusMarkAtPoint(p)>=0&&StatusTaskAtPoint(p)<0);
         g_jira_busy=FALSE;NMITEMACTIVATE click={.hdr={g_list,IDC_TASKS,NM_CLICK},.iItem=row,.iSubItem=STATUS_COLUMN,.ptAction=p};
         WindowProcedure(g_window,WM_NOTIFY,IDC_TASKS,(LPARAM)&click);assert(g_status_mark_window&&!g_jira_busy);

@@ -50,8 +50,8 @@ int main(void)
     RECT final_frame;assert(VisibleWindowFrame(advanced,&final_frame));assert(final_frame.left>=work.left&&final_frame.right<=work.right&&final_frame.top>=work.top&&final_frame.bottom<=work.bottom);
     GetWindowTextW(SettingsItem(259),text,80);assert(!wcscmp(text,L"14"));
     SendMessageW(advanced,WM_DPICHANGED,MAKEWPARAM(96,96),(LPARAM)&suggested);
-    g_russian=FALSE;UpdateSettingsLanguage();GetWindowTextW(SettingsItem(257),text,80);assert(wcsstr(text,L"Advanced"));
-    g_russian=TRUE;UpdateSettingsLanguage();GetWindowTextW(SettingsItem(257),text,80);assert(wcsstr(text,L"Расширенные"));
+    g_russian=FALSE;UpdateSettingsLanguage();GetWindowTextW(SettingsItem(257),text,80);assert(!wcscmp(text,L"Avatar cache…"));
+    g_russian=TRUE;UpdateSettingsLanguage();GetWindowTextW(SettingsItem(257),text,80);assert(!wcscmp(text,L"Кэш аватаров…"));
     DestroyWindow(settings);DestroyWindow(g_window);assert(DeleteFileW(g_settings_path));
     puts("Avatar settings: owned Advanced window, preserved drafts, shared Save/Cancel, validation and unchanged parent layout passed");return 0;
 }

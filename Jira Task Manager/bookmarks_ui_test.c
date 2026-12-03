@@ -13,6 +13,9 @@ static BOOL WINAPI FixtureTrackPopupMenu(HMENU menu,UINT flags,int x,int y,int r
 static const wchar_t *fixture_url=L"https://jira.example.test/jira/";
 static BOOL FixtureUrl(wchar_t *url,size_t capacity){wcscpy_s(url,capacity,fixture_url);return TRUE;}
 #define JiraGetUrl FixtureUrl
+static HWND fixture_focus;
+static HWND WINAPI FixtureGetFocus(void){return fixture_focus?fixture_focus:GetFocus();}
+#define GetFocus FixtureGetFocus
 #include "native.c"
 #include "native_bookmarks.h"
 /* Uses only its own hidden window: no tray, account, clock or network startup. */
@@ -77,7 +80,7 @@ static BookmarkRowPixels bookmark_row_pixels(int row){
     HBITMAP bitmap=CreateDIBSection(screen,&info,DIB_RGB_COLORS,&bits,NULL,0);assert(bitmap&&bits);
     HGDIOBJ old=SelectObject(memory,bitmap);NMLVCUSTOMDRAW draw={0};draw.nmcd.hdc=memory;
     draw.nmcd.dwDrawStage=CDDS_ITEMPREPAINT;draw.nmcd.dwItemSpec=row;DrawListCustom(&draw);GdiFlush();
-    BookmarkRowPixels result={.width=ListView_GetColumnWidth(g_list,0)+ListView_GetColumnWidth(g_list,1),.height=cell.bottom-cell.top};
+    BookmarkRowPixels result={.width=width,.height=cell.bottom-cell.top};
     result.pixels=malloc((size_t)result.width*result.height*sizeof(COLORREF));assert(result.pixels);
     for(int y=0;y<result.height;y++)for(int x=0;x<result.width;x++){
         DWORD pixel=((DWORD*)bits)[(cell.top+y)*width+x];
@@ -85,23 +88,22 @@ static BookmarkRowPixels bookmark_row_pixels(int row){
     }
     SelectObject(memory,old);DeleteObject(bitmap);DeleteDC(memory);ReleaseDC(g_list,screen);return result;
 }
-static void assert_quiet_key_marker(BookmarkRowPixels before,BookmarkRowPixels after){
+static void assert_favorite_star(BookmarkRowPixels before,BookmarkRowPixels after){
     assert(before.width==after.width&&before.height==after.height);
-    HDC dc=GetDC(g_list);HGDIOBJ font=SelectObject(dc,g_font);SIZE key_size;
-    GetTextExtentPoint32W(dc,L"PDES-6507",9,&key_size);SelectObject(dc,font);ReleaseDC(g_list,dc);
-    int gutter=ListView_GetColumnWidth(g_list,0),key_end=gutter+D(7)+key_size.cx;
+    NameIndicatorLayout layout;assert(NameIndicatorsForRow(0,&layout)&&layout.quick_marks==1);
+    RECT favorite=layout.favorite;
     RECT changed={after.width,after.height,0,0};int count=0;
     for(int y=0;y<after.height;y++)for(int x=0;x<after.width;x++){
         COLORREF old=before.pixels[y*before.width+x],now=after.pixels[y*after.width+x];
         if(old==now)continue;
-        assert(x>=key_end+D(3)&&"Bookmarking must preserve the number and the full issue key");
-        assert(now!=AccentColor()&&"The passive marker must not look like the blue bookmark-selection mode");
+        assert(x>=favorite.left&&x<favorite.right&&"The star must not change the other columns or title");
+        assert(now==AccentColor());
         changed.left=min(changed.left,x);changed.right=max(changed.right,x+1);changed.top=min(changed.top,y);changed.bottom=max(changed.bottom,y+1);count++;
     }
-    assert(count>0&&"A saved bookmark must paint a small contour beside its issue key");
-    assert(changed.right-changed.left<=D(10)&&changed.bottom-changed.top<=D(13));
+    assert(count>0&&"A favorite paints a filled star beside the title");
+    assert(changed.right-changed.left<=D(15)+1&&changed.bottom-changed.top<=D(14)+1);
     int cx=(changed.left+changed.right)/2,cy=(changed.top+changed.bottom)/2;
-    assert(after.pixels[cy*after.width+cx]==before.pixels[cy*before.width+cx]&&"Bookmark contour must remain hollow");
+    assert(after.pixels[cy*after.width+cx]==AccentColor());
     free(before.pixels);free(after.pixels);
 }
 static void saved_bookmark_row_markers(void){
@@ -113,9 +115,9 @@ static void saved_bookmark_row_markers(void){
         BookmarkRowPixels before_pixels=bookmark_row_pixels(0);
         BookmarkToggleTask(L"PDES-6507");
         assert(!g_bookmarks.editing&&!g_bookmarks.showing&&g_bookmarks.saved.count==1);
-        assert_quiet_key_marker(before_pixels,bookmark_row_pixels(0));
+        assert_favorite_star(before_pixels,bookmark_row_pixels(0));
         wchar_t accessible[64];ListView_GetItemText(g_list,0,0,accessible,64);
-        assert(accessible[0]==L'1'&&wcsstr(accessible,g_russian?L"В закладках":L"Bookmarked"));
+        assert(accessible[0]==L'1'&&wcsstr(accessible,g_russian?L"В избранном":L"In favorites"));
         assert(gutter_pixel(1)!=AccentColor());
         assert(width==ListView_GetColumnWidth(g_list,0)&&EqualRect(&before,&g_search_frame));
         /* Membership is real persisted state; restarting the model keeps the marker. */
@@ -127,6 +129,43 @@ static void saved_bookmark_row_markers(void){
         g_bookmark_notice_until=0;KillTimer(g_window,785);
     }
     g_dark=FALSE;g_density=1;g_dpi=96;g_russian=TRUE;g_tab=0;RecreateBrushes();UpdateFonts();BookmarkRefresh();
+}
+static void selected_row_focus_uses_only_the_tint(void){
+    ListView_SetItemState(g_list,1,LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);
+    g_list_keyboard_focus=FALSE;
+    fixture_focus=g_window;BookmarkRowPixels without_focus=bookmark_row_pixels(1);
+    fixture_focus=g_list;BookmarkRowPixels with_focus=bookmark_row_pixels(1);
+    fixture_focus=NULL;
+    assert(without_focus.width==with_focus.width&&without_focus.height==with_focus.height);
+    assert(!memcmp(without_focus.pixels,with_focus.pixels,(size_t)with_focus.width*with_focus.height*sizeof(COLORREF))&&
+        "A selected row retains its soft tint without a system focus rectangle");
+    free(without_focus.pixels);free(with_focus.pixels);
+    ListView_SetItemState(g_list,1,0,LVIS_SELECTED|LVIS_FOCUSED);
+}
+static void quick_marks_follow_the_title(void){
+    for(int dpi=96;dpi<=192;dpi+=48)for(int density=0;density<2;density++){
+        g_dpi=dpi;g_density=density;UpdateFonts();LayoutControls(D(740),D(550));
+        RECT cell;NameIndicatorLayout plain,selected,wide;
+        assert(ListView_GetSubItemRect(g_list,1,2,LVIR_BOUNDS,&cell));
+        assert(NameIndicatorsForRow(1,&plain)&&plain.text_right==cell.right-D(5));
+        assert(!plain.quick_marks);
+        ListView_SetItemState(g_list,1,LVIS_SELECTED,LVIS_SELECTED);
+        assert(NameIndicatorsForRow(1,&selected)&&selected.quick_marks==3);
+        RECT favorite=selected.favorite,pin=selected.pin;
+        assert(favorite.left-selected.title_end==D(6)&&favorite.right==pin.left);
+        int row=-1;assert(TaskQuickMarkAtPoint((POINT){(favorite.left+favorite.right)/2,(favorite.top+favorite.bottom)/2},&row)==TASK_MARK_BOOKMARKS&&row==1);
+        ListView_SetItemState(g_list,2,LVIS_SELECTED,LVIS_SELECTED);
+        NameIndicatorLayout longer;assert(NameIndicatorsForRow(2,&longer)&&longer.quick_marks==3);
+        assert(NameIndicatorsForRow(1,&selected)&&selected.favorite.left==longer.favorite.left&&selected.pin.left==longer.pin.left);
+        assert(longer.favorite.left-longer.title_end==D(6));
+        favorite=selected.favorite;pin=selected.pin;
+        LayoutControls(D(1100),D(550));
+        assert(NameIndicatorsForRow(1,&wide)&&EqualRect(&favorite,&wide.favorite)&&EqualRect(&pin,&wide.pin));
+        ListView_SetItemState(g_list,2,0,LVIS_SELECTED);
+        assert(NameIndicatorsForRow(1,&selected)&&selected.favorite.left<favorite.left);
+        ListView_SetItemState(g_list,1,0,LVIS_SELECTED);
+    }
+    g_dpi=96;g_density=0;UpdateFonts();LayoutControls(D(900),D(600));
 }
 static void drag_autoscroll(void){
     TaskItem *previous=g_tasks;int previous_count=g_task_count;
@@ -168,18 +207,18 @@ static void bookmark_footer_counts(void){
     for(int i=0;i<5;i++)tasks[i]=(TaskItem){.key=keys[i],.summary=i<3?L"Match":L"Other",.status=STATUS_TODO,.assigned_to_me=TRUE};
     g_tasks=tasks;g_task_count=5;
     const struct {int total,shown;BOOL russian;const wchar_t *query,*expected;} cases[]={
-        {5,5,TRUE,L"",L"Закладки: 5"},
-        {5,3,TRUE,L"Match",L"Показано 3 из 5 закладок"},
-        {5,0,TRUE,L"Missing",L"Показано 0 из 5 закладок"},
-        {1,1,TRUE,L"",L"Закладки: 1"},
-        {1,0,TRUE,L"Missing",L"Показано 0 из 1 закладки"},
-        {11,3,TRUE,L"Match",L"Показано 3 из 11 закладок"},
-        {21,3,TRUE,L"Match",L"Показано 3 из 21 закладки"},
-        {5,5,FALSE,L"",L"Bookmarks: 5"},
-        {5,3,FALSE,L"Match",L"Showing 3 of 5 bookmarks"},
-        {5,0,FALSE,L"Missing",L"Showing 0 of 5 bookmarks"},
-        {1,1,FALSE,L"",L"Bookmarks: 1"},
-        {1,0,FALSE,L"Missing",L"Showing 0 of 1 bookmark"}
+        {5,5,TRUE,L"",L"Избранное: 5"},
+        {5,3,TRUE,L"Match",L"Избранное: 3 из 5"},
+        {5,0,TRUE,L"Missing",L"Избранное: 0 из 5"},
+        {1,1,TRUE,L"",L"Избранное: 1"},
+        {1,0,TRUE,L"Missing",L"Избранное: 0 из 1"},
+        {11,3,TRUE,L"Match",L"Избранное: 3 из 11"},
+        {21,3,TRUE,L"Match",L"Избранное: 3 из 21"},
+        {5,5,FALSE,L"",L"Favorites: 5"},
+        {5,3,FALSE,L"Match",L"Favorites: 3 of 5"},
+        {5,0,FALSE,L"Missing",L"Favorites: 0 of 5"},
+        {1,1,FALSE,L"",L"Favorites: 1"},
+        {1,0,FALSE,L"Missing",L"Favorites: 0 of 1"}
     };
     for(int i=0;i<_countof(cases);i++){
         NativeBookmarksFree(&g_bookmarks);g_bookmark_notice_until=0;g_russian=cases[i].russian;
@@ -197,7 +236,7 @@ static void bookmark_footer_counts(void){
         BookmarkToggleTask(keys[1]);GetWindowTextW(g_updated,footer,256);
         assert(!wcscmp(footer,russian?L"Выбрано: 2 · \u2713 сохранить · Esc — отменить":L"Selected: 2 · \u2713 save · Esc — cancel"));
         BookmarkCancel();BookmarkShowCleared();BookmarkFooterOverride();GetWindowTextW(g_updated,footer,256);
-        assert(!wcscmp(footer,russian?L"Закладки удалены · показаны все задачи":L"Bookmarks cleared · showing all tasks"));
+        assert(!wcscmp(footer,russian?L"Избранное очищено · показаны все задачи":L"Favorites cleared · showing all tasks"));
         g_bookmark_notice_until=0;g_bookmarks.showing=FALSE;SetWindowTextW(g_updated,L"Normal footer");BookmarkFooterOverride();GetWindowTextW(g_updated,footer,256);assert(!wcscmp(footer,L"Normal footer"));
     }
     BookmarkClear();g_bookmark_notice_until=0;KillTimer(g_window,785);
@@ -220,6 +259,8 @@ int main(void){
     };
     g_tasks=tasks;g_task_count=4;wcscpy_s(g_snapshot.account,256,L"fixture-user");wcscpy_s(g_snapshot.identity.account_id,256,L"fixture-user");wcscpy_s(g_snapshot.server,800,L"jira.example.test:443/jira");g_status_count=STATUS_COUNT;g_status_categories[STATUS_PROGRESS]=1;
     RefreshTaskList();assert(ListView_GetItemCount(g_list)==4);
+    selected_row_focus_uses_only_the_tint();
+    quick_marks_follow_the_title();
     saved_bookmark_row_markers();
     bookmark_footer_counts();
     preserve_search_during_bookmark_actions();
@@ -252,7 +293,7 @@ int main(void){
     MSG key={.hwnd=g_search,.message=WM_KEYDOWN,.wParam=VK_ESCAPE};assert(HandleBookmarkKeyMessage(&key)&&!g_bookmarks.editing&&!NativeBookmarksCount(&g_bookmarks));
     BookmarkBegin();BookmarkToggleTask(L"PDES-6507");key.wParam=VK_RETURN;assert(HandleBookmarkKeyMessage(&key)&&g_bookmarks.showing);
     /* Clear feedback appears at the action and expires without a blank reserved slot. */
-    BookmarkClear();assert(ListView_GetItemCount(g_list)==4&&!g_bookmarks.showing);GetWindowTextW(g_bookmark_caption,text,256);assert(wcsstr(text,L"Закладки удалены"));
+    BookmarkClear();assert(ListView_GetItemCount(g_list)==4&&!g_bookmarks.showing);GetWindowTextW(g_bookmark_caption,text,256);assert(wcsstr(text,L"Избранное очищено"));
     assert(GetWindowLongPtrW(g_bookmark_caption,GWL_STYLE)&WS_VISIBLE);SendMessageW(g_window,WM_TIMER,785,0);
     assert(!(GetWindowLongPtrW(g_bookmark_caption,GWL_STYLE)&WS_VISIBLE));
     /* Editing cues never replace the column headings, including a language change. */

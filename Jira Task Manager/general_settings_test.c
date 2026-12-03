@@ -29,7 +29,7 @@ static void layout_contract(HWND settings){
     /* This hidden fixture creates a blank-caption window directly, bypassing OpenSettingsWindow. */
     UpdateSettingsLanguage();
     named(settings,g_russian?L"Jira Tasklet · Настройки":L"Jira Tasklet · Settings");
-    named(SettingsItem(230),L"Jira Tasklet");named(SettingsItem(268),APP_VERSION);assert(!SettingsItem(241));
+    named(SettingsItem(230),L"Jira Tasklet");named(SettingsItem(268),g_russian?L"Версия " APP_VERSION:L"Version " APP_VERSION);assert(!SettingsItem(241));
     g_reported_scope=FALSE;UpdateScopeLabels();named(g_window,g_russian?L"Jira Tasklet — Входящие":L"Jira Tasklet — Incoming");
     g_reported_scope=TRUE;UpdateScopeLabels();named(g_window,g_russian?L"Jira Tasklet — Исходящие":L"Jira Tasklet — Outgoing");g_reported_scope=FALSE;
     const int tabs[]={200,203,202,201};RECT previous={0};
@@ -46,18 +46,29 @@ static void layout_contract(HWND settings){
         assert(label.right<=value.left&&value.bottom<=refresh.top&&refresh.left==S(26)&&refresh.right==S(SETTINGS_WIDTH_DIP-26));
     }
     SettingsTab(3);assert(!visible(s_interval)&&visible(SettingsItem(214))&&visible(SettingsItem(213))&&visible(SettingsItem(257))&&!visible(s_notifications));
-    const int tab_sequence[]={201,214,275,224,225,246,213,257,267,IDCANCEL,IDOK};
+    assert(visible(SettingsItem(277))&&"The General page must expose the regular workday length");
+    const int tab_sequence[]={201,277,224,225,246,214,275,213,257,267,IDCANCEL,IDOK};
     for(int i=1;i<_countof(tab_sequence);i++){
         HWND next=GetNextDlgTabItem(settings,SettingsItem(tab_sequence[i-1]),FALSE);
         if(next!=SettingsItem(tab_sequence[i]))fprintf(stderr,"Keyboard order from %d: got %d, expected %d\n",tab_sequence[i-1],GetDlgCtrlID(next),tab_sequence[i]);
         assert(next==SettingsItem(tab_sequence[i])&&"General keyboard navigation must follow its visible top-to-bottom order");
     }
-    int ids[]={247,214,275,248,224,225,246,222,213,257};RECT prior={0};
+    int ids[]={278,277,279,248,224,225,247,214,275,222,213,264,257};RECT prior={0};
     for(int i=0;i<_countof(ids);i++){
         HWND item=SettingsItem(ids[i]);assert(item&&visible(item));RECT bounds=relative(item,settings);
-        assert(bounds.left>=S(26)&&bounds.right<=S(SETTINGS_WIDTH_DIP-26)&&bounds.top>=prior.bottom);prior=bounds;
+        int left_limit=S(ids[i]==264?14:26),right_limit=S(SETTINGS_WIDTH_DIP-26);
+        if(bounds.left<left_limit||bounds.right>right_limit||bounds.top<prior.bottom)
+            fprintf(stderr,"General control %d, DPI %u: x=%ld..%ld in %d..%d, y=%ld after %ld\n",ids[i],g_dpi,bounds.left,bounds.right,left_limit,right_limit,bounds.top,prior.bottom);
+        assert(bounds.left>=left_limit&&bounds.right<=right_limit&&bounds.top>=prior.bottom);prior=bounds;
     }
     RECT note=relative(s_note,settings),save=relative(SettingsItem(IDOK),settings);assert(prior.bottom<=note.top&&note.bottom<save.top);
+    RECT workday_label=relative(SettingsItem(276),settings),workday=relative(SettingsItem(277),settings);
+    assert(workday_label.right<=workday.left&&workday_label.top>=workday.top&&workday_label.bottom<=workday.bottom);
+    RECT all=relative(SettingsItem(225),settings),done=relative(SettingsItem(246),settings);
+    assert(all.right<=done.left&&all.top==done.top&&all.bottom==done.bottom);
+    named(SettingsItem(278),g_russian?L"Рабочий день":L"Workday");
+    named(SettingsItem(275),g_russian?L"Показывать виджет при сворачивании":L"Show widget when minimized");
+    named(SettingsItem(257),g_russian?L"Кэш аватаров…":L"Avatar cache…");
     assert(visible(s_note)&&!(GetWindowLongPtrW(settings,GWL_STYLE)&(WS_VSCROLL|WS_HSCROLL)));
     HDC dc=GetDC(s_note);HGDIOBJ font=SelectObject(dc,(HFONT)SendMessageW(s_note,WM_GETFONT,0,0));
     RECT message={0,0,note.right-note.left,0};const wchar_t *error=g_russian?
@@ -66,7 +77,7 @@ static void layout_contract(HWND settings){
     DrawTextW(dc,error,-1,&message,DT_CALCRECT|DT_WORDBREAK|DT_NOPREFIX);
     assert(message.bottom<=note.bottom-note.top&&"Shared validation messages must remain readable on every page");
     SelectObject(dc,font);ReleaseDC(s_note,dc);
-    const int captions[]={247,248,222,263,264,265,266,257};for(int i=0;i<_countof(captions);i++)readable(SettingsItem(captions[i]));
+    const int captions[]={247,248,222,263,264,265,266,257,276,278,279};for(int i=0;i<_countof(captions);i++)readable(SettingsItem(captions[i]));
     SettingsTab(2);assert(visible(s_notifications)&&visible(SettingsItem(250))&&!visible(SettingsItem(257))&&!visible(SettingsItem(214)));
     assert(!(GetWindowLongPtrW(s_notifications,GWL_STYLE)&WS_VSCROLL));
     RECT notification_bounds=relative(s_notifications,settings);
@@ -76,10 +87,10 @@ static void layout_contract(HWND settings){
     SettingsTab(3);RECT before,after;GetWindowRect(settings,&before);
     SendMessageW(settings,WM_COMMAND,MAKEWPARAM(257,BN_CLICKED),(LPARAM)SettingsItem(257));
     assert(s_advanced&&GetWindow(s_advanced_window,GW_OWNER)==settings&&GetAncestor(SettingsItem(259),GA_ROOT)==s_advanced_window);
-    named(s_advanced_window,g_russian?L"Jira Tasklet · Расширенные настройки":L"Jira Tasklet · Advanced settings");
+    named(s_advanced_window,g_russian?L"Jira Tasklet · Кэш аватаров":L"Jira Tasklet · Avatar cache");
     g_russian=!g_russian;UpdateSettingsLanguage();
     named(settings,g_russian?L"Jira Tasklet · Настройки":L"Jira Tasklet · Settings");
-    named(s_advanced_window,g_russian?L"Jira Tasklet · Расширенные настройки":L"Jira Tasklet · Advanced settings");
+    named(s_advanced_window,g_russian?L"Jira Tasklet · Кэш аватаров":L"Jira Tasklet · Avatar cache");
     g_russian=!g_russian;UpdateSettingsLanguage();
     GetWindowRect(settings,&after);assert(EqualRect(&before,&after));
     SetWindowTextW(SettingsItem(259),L"14");SendMessageW(s_advanced_window,WM_CLOSE,0,0);
@@ -115,10 +126,12 @@ static void tray_contract(HWND settings){
     SendMessageW(slider,TBM_SETPOS,TRUE,17);SendMessageW(settings,WM_HSCROLL,TB_THUMBTRACK,(LPARAM)slider);
     SettingsTab(2);SettingsTab(0);SettingsTab(3);assert(SendMessageW(slider,TBM_GETPOS,0,0)==17&&UpdateSettingsDirty());
     SendMessageW(widget,BM_SETCHECK,BST_CHECKED,0);
+    SetWindowTextW(SettingsItem(277),L"6:30");assert(ReadWorkdayDuration(SettingsItem(277))==390&&UpdateSettingsDirty());
     assert(SaveNativePreferences()&&g_tray_task_count==17&&GetPrivateProfileIntW(L"Jira",L"TrayTaskCount",0,g_settings_path)==17);
     assert(GetPrivateProfileIntW(L"Interface",L"DesktopWidget",0,g_settings_path)==1);
+    assert(GetPrivateProfileIntW(L"Timer",L"WorkdayMinutes",0,g_settings_path)==390);
     SendMessageW(slider,TBM_SETPOS,TRUE,23);HWND owned=s_advanced_window;DestroyWindow(settings);assert(!IsWindow(owned));
-    LoadSettings();assert(g_tray_task_count==17);
+    LoadSettings();assert(g_tray_task_count==17&&WorkdayDurationMinutes()==390);
 }
 int main(int argc,char **argv){
     g_instance=GetModuleHandleW(NULL);g_jira_busy=TRUE;g_dpi=96;g_russian=TRUE;
@@ -130,6 +143,7 @@ int main(int argc,char **argv){
     for(int dpi=96;dpi<=192;dpi+=48)for(int language=0;language<2;language++)for(int dark=0;dark<2;dark++)for(int density=0;density<2;density++){
         g_dpi=dpi;g_russian=language;g_dark=dark;g_density=density;RecreateBrushes();
         assert(WritePrivateProfileStringW(L"Jira",L"TrayTaskCount",L"20",g_settings_path));
+        assert(WritePrivateProfileStringW(L"Timer",L"WorkdayMinutes",NULL,g_settings_path));
         assert(WritePrivateProfileStringW(L"Interface",L"DesktopWidget",NULL,g_settings_path));LoadSettings();
         HWND settings=CreateWindowW(cls.lpszClassName,L"",WS_POPUP,30000,30000,S(SETTINGS_WIDTH_DIP),S(SETTINGS_HEIGHT_DIP),g_window,NULL,g_instance,NULL);assert(settings);
         if(argc>1&&!strcmp(argv[1],"slider"))tray_contract(settings);

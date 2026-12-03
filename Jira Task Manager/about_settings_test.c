@@ -25,8 +25,7 @@ static void compact_spacing(void){
     RECT title=bounds(230),version=bounds(268),status=bounds(235),action=bounds(242),contact=bounds(238),diagnostics=bounds(234);
     SIZE name=text_size(230),label=text_size(242);
     assert(version.left-title.left-name.cx>=S(6)&&version.left-title.left-name.cx<=S(12)&&"Version must follow the rendered title rather than a fixed empty column");
-    HWND item=SettingsItem(235);wchar_t text[512];GetWindowTextW(item,text,512);HDC dc=GetDC(item);HGDIOBJ old=SelectObject(dc,s_small);RECT measured={0,0,status.right-status.left,0};DrawTextW(dc,text,-1,&measured,DT_CALCRECT|DT_WORDBREAK|DT_NOPREFIX);SelectObject(dc,old);ReleaseDC(item,dc);
-    assert(action.top-status.top-measured.bottom>=S(8)&&action.top-status.top-measured.bottom<=S(14)&&"Update action must follow actual status text closely");
+    assert(action.top-status.bottom>=S(7)&&action.top-status.bottom<=S(10));
     assert(action.right-action.left<=label.cx+S(28)&&"Primary action must not retain an oversized fixed width");
     assert(diagnostics.left-contact.right>=S(16)&&diagnostics.left-contact.right<=S(24));
 }
@@ -83,12 +82,14 @@ int main(int argc,char **argv){
     WNDCLASSW cls={.lpfnWndProc=SettingsProcedure,.hInstance=g_instance,.lpszClassName=L"AboutSettingsFixture"};assert(RegisterClassW(&cls));
     for(int dpi=96;dpi<=192;dpi+=48)for(int ru=0;ru<2;ru++)for(int dark=0;dark<2;dark++){
         g_dpi=dpi;g_russian=ru;g_dark=dark;RecreateBrushes();
-        HWND settings=CreateWindowW(cls.lpszClassName,L"",WS_POPUP,30000,30000,S(430),S(417),g_window,NULL,g_instance,NULL);assert(settings);
+        HWND settings=CreateWindowW(cls.lpszClassName,L"",WS_POPUP,30000,30000,S(SETTINGS_WIDTH_DIP),S(SETTINGS_HEIGHT_DIP),g_window,NULL,g_instance,NULL);assert(settings);
         SettingsTab(1);UpdateSettingsLanguage();
         link_feedback(settings);compact_spacing();
         assert(!shown(267)&&!shown(241)&&"About must hide Defaults and its duplicate footer version");
         wchar_t text[256];GetWindowTextW(SettingsItem(230),text,256);assert(!wcscmp(text,L"Jira Tasklet"));
-        GetWindowTextW(SettingsItem(268),text,256);assert(!wcscmp(text,APP_VERSION));
+        GetWindowTextW(SettingsItem(268),text,256);assert(!wcscmp(text,ru?L"Версия " APP_VERSION:L"Version " APP_VERSION));
+        GetWindowTextW(SettingsItem(236),text,256);assert(!wcscmp(text,ru?L"Поддержка":L"Support"));
+        GetWindowTextW(SettingsItem(234),text,256);assert(!wcscmp(text,ru?L"Открыть папку диагностики ↗":L"Open diagnostics folder ↗"));
         GetWindowTextW(SettingsItem(238),text,256);assert(!wcscmp(text,ru?L"Сообщить о проблеме ↗":L"Report a problem ↗"));
         const int ids[]={230,268,231,232,236,238,234,IDOK,IDCANCEL};
         for(int i=0;i<_countof(ids);i++){assert(shown(ids[i]));text_fits(ids[i],FALSE);}
@@ -97,15 +98,19 @@ int main(int argc,char **argv){
         assert(bounds(230).right<bounds(268).left&&bounds(232).top>bounds(231).bottom);
         const int keyboard[]={201,242,238,234,IDCANCEL,IDOK};
         for(int i=1;i<_countof(keyboard);i++)assert(GetNextDlgTabItem(settings,SettingsItem(keyboard[i-1]),FALSE)==SettingsItem(keyboard[i]));
+        RECT action_anchor=bounds(242),support_anchor=bounds(236);
         for(int state=UPDATE_UI_IDLE;state<=UPDATE_UI_ERROR;state++){
             u_state=state;u_reason[0]=0;u_error=UPDATE_NETWORK;UpdateUiRender(settings);
             compact_spacing();
             text_fits(235,TRUE);text_fits(242,FALSE);
             assert(bounds(235).bottom<=bounds(242).top&&bounds(242).bottom<bounds(236).top);
+            RECT action=bounds(242),support=bounds(236);
+            assert(EqualRect(&action_anchor,&action)&&EqualRect(&support_anchor,&support)&&"Ordinary updater states keep About controls in place");
             assert(IsWindowEnabled(SettingsItem(242))==!UpdateUiBusy());
         }
         u_state=UPDATE_UI_ERROR;wcscpy_s(u_reason,256,ru?L"Не удалось сохранить состояние. Обновление отменено.":L"Save notes and send or clear comment drafts before installing the update.");
         UpdateUiRender(settings);text_fits(235,TRUE);
+        assert(bounds(234).bottom<bounds(223).top&&bounds(238).bottom<bounds(223).top);
         u_state=UPDATE_UI_IDLE;u_reason[0]=0;UpdateUiRender(settings);
         if(argc>1&&dpi==144&&ru==1){
             if(argc>2&&!strcmp(argv[2],"jira")){

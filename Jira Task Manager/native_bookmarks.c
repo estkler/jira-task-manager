@@ -43,12 +43,13 @@ int NativeBookmarksCount(const NativeBookmarks *m){return m?current_set(m)->coun
 static ULONGLONG hash_bytes(const void *data,size_t size){ULONGLONG hash=1469598103934665603ULL;const BYTE *bytes=data;for(size_t i=0;i<size;i++){hash^=bytes[i];hash*=1099511628211ULL;}return hash;}
 static BOOL storage_path(const wchar_t *settings,const wchar_t *server,const wchar_t *account,NativeTaskMarkStore store,wchar_t path[MAX_PATH],wchar_t directory[MAX_PATH]){
     if(!settings||!server||!*server||!account||!*account)return FALSE;
-    if(store!=TASK_MARK_BOOKMARKS&&store!=TASK_MARK_DIMMED)return FALSE;
+    const wchar_t *names[]={L"bookmarks",L"dimmed",L"pinned"};
+    if((unsigned)store>=_countof(names))return FALSE;
     const wchar_t *slash=wcsrchr(settings,L'\\'),*forward=wcsrchr(settings,L'/');if(forward&&(!slash||forward>slash))slash=forward;
     if(!slash||slash-settings>=MAX_PATH-50)return FALSE;size_t length=(size_t)(slash-settings);wmemcpy(directory,settings,length);directory[length]=0;
     ULONGLONG hash=1469598103934665603ULL;const wchar_t *parts[]={server,L"\n",account};
     for(int p=0;p<3;p++)for(const wchar_t *at=parts[p];*at;at++){hash^=(unsigned short)*at;hash*=1099511628211ULL;}
-    return swprintf(path,MAX_PATH,L"%ls\\%ls-%016llx.dat",directory,store==TASK_MARK_DIMMED?L"dimmed":L"bookmarks",(unsigned long long)hash)>0;
+    return swprintf(path,MAX_PATH,L"%ls\\%ls-%016llx.dat",directory,names[store],(unsigned long long)hash)>0;
 }
 typedef struct BookmarkFileHeader {DWORD magic,version,count,reserved;ULONGLONG checksum;} BookmarkFileHeader;
 static BOOL save_set(const BookmarkKeySet *set,const wchar_t *settings,const wchar_t *server,const wchar_t *account,NativeTaskMarkStore store){

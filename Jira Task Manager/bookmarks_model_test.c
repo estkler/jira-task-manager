@@ -19,6 +19,15 @@ int main(void){
     assert(NativeBookmarksBegin(&m));assert(NativeBookmarksSet(&m,L"PDES-6507",TRUE)&&NativeBookmarksSet(&m,L"PDES-6529",TRUE));
     assert(NativeBookmarksCommit(&m,settings,L"https://jira.example/a",L"account-a")&&!m.editing&&m.showing);
     assert(NativeBookmarksLoad(&loaded,settings,L"https://jira.example/a",L"account-a")&&NativeBookmarksCount(&loaded)==2&&!loaded.showing);
+    NativeBookmarks pins={0};
+    assert(NativeTaskMarksLoad(&pins,settings,L"https://jira.example/a",L"account-a",TASK_MARK_PINNED));
+    assert(NativeBookmarksBegin(&pins)&&NativeBookmarksSet(&pins,L"PDES-6529",TRUE));
+    assert(NativeTaskMarksCommit(&pins,settings,L"https://jira.example/a",L"account-a",TASK_MARK_PINNED));
+    NativeBookmarksFree(&pins);
+    assert(NativeTaskMarksLoad(&pins,settings,L"https://jira.example/a",L"account-a",TASK_MARK_PINNED));
+    assert(NativeBookmarksCount(&pins)==1&&NativeBookmarksContains(&pins,L"PDES-6529"));
+    assert(NativeTaskMarksLoad(&pins,settings,L"https://jira.example/a",L"account-b",TASK_MARK_PINNED)&&!NativeBookmarksCount(&pins));
+    NativeBookmarksFree(&pins);
     assert(NativeBookmarksContains(&loaded,L"PDES-6507")&&NativeBookmarksContains(&loaded,L"PDES-6529"));
     assert(NativeBookmarksLoad(&loaded,settings,L"https://jira.example/a",L"account-b")&&!NativeBookmarksCount(&loaded));
     assert(NativeBookmarksLoad(&loaded,settings,L"https://jira.example/b",L"account-a")&&!NativeBookmarksCount(&loaded));
@@ -48,5 +57,7 @@ int main(void){
     NativeBookmarksFree(&m);NativeBookmarksFree(&loaded);
     wchar_t pattern[MAX_PATH];swprintf(pattern,MAX_PATH,L"%ls\\bookmarks-*.dat",root);WIN32_FIND_DATAW found;HANDLE search=FindFirstFileW(pattern,&found);
     if(search!=INVALID_HANDLE_VALUE){do{wchar_t path[MAX_PATH];swprintf(path,MAX_PATH,L"%ls\\%ls",root,found.cFileName);DeleteFileW(path);}while(FindNextFileW(search,&found));FindClose(search);}
+    swprintf(pattern,MAX_PATH,L"%ls\\pinned-*.dat",root);search=FindFirstFileW(pattern,&found);
+    if(search!=INVALID_HANDLE_VALUE){wchar_t path[MAX_PATH];swprintf(path,MAX_PATH,L"%ls\\%ls",root,found.cFileName);DeleteFileW(path);FindClose(search);}
     RemoveDirectoryW(root);puts("Bookmark model: stable keys, transactions, restart, isolation and large sets passed");return 0;
 }

@@ -143,8 +143,8 @@ Both visibility preferences preview live, respect Save/Cancel, and apply in both
 task scopes. Current remains available even if All and Done are both hidden.
 
 Settings have four tabs in visual order: Jira, General, Notifications, About.
-General contains startup, task totals, optional All/Done tabs, and the tray-menu
-task limit. The latter is a full-width native slider with integer values 1–30,
+General groups the default workday length, task list preferences, and startup
+and tray controls. The tray-menu task limit is a full-width native slider with integer values 1–30,
 an immediate numeric readout, and the existing stored preference (default 20).
 The refresh slider has seven subtle five-minute ticks aligned to its selectable positions, with numeric labels at15/30/45. The tray slider likewise marks each integer1–30, retaining its three numeric labels. Native position changes invalidate the whole custom control, clearing the old thumb, halo and selected track during dragging and keyboard navigation. The complete slider is composed in memory and presented in one copy, avoiding cleared or half-drawn tick frames; stock synchronous position redraw is suppressed. Low-memory allocation failure keeps a complete direct-drawing fallback. Both sliders select the nearest allowed value directly where the track is clicked,
 instead of moving by one page. Pointer dragging snaps to 5-minute refresh steps or
@@ -153,35 +153,25 @@ slim tracks, round thumbs, focus cues and disabled states follow the active them
 dark mode has no light control rectangle. Hiding, disabling or canceling a drag
 releases pointer capture without committing the preference.
 Jira retains connection/account actions and its full-width 15–45-minute refresh
-slider. The shared Defaults footer button stages the factory Settings/Advanced values without changing the Jira connection, URL/token drafts, local data, timer, theme or language. Save applies; Cancel discards, including checkbox edits after reset. Defaults are refresh30/tray20, startup off, totals on, All off/Done on, all three alerts on, the standard excluded author and avatar cache7days. Busy account/Jira/update operations block resetting. Advanced now opens from General and remains a separate owned window
+slider. The shared Defaults footer button stages the factory settings without changing the Jira connection, URL/token drafts, local data, timer, theme or language. Save applies; Cancel discards, including checkbox edits after reset. Defaults are refresh30/tray20, startup off, totals on, All off/Done on, all three alerts on, the standard excluded author and avatar cache7days. Busy account/Jira/update operations block resetting. Avatar cache opens from General in a separate owned window
 with the existing shared Save/Cancel and avatar-cache draft. Notification
 preferences and all About/update/diagnostics/contact actions remain available.
 Validation/status messages are shared across all pages; busy account checks
 freeze the new controls too. Neither sliders nor tab changes save drafts.
 
-Outside bookmark view, saved tasks show a small muted outline ribbon beside the
-issue key. Every row keeps its number. A fixed 14-DIP allowance in the key column
-prevents the marker from colliding with the title or shifting columns when
-membership changes. The marker does not change task status or acknowledge
-activity. Native accessibility retains the number and adds Bookmarked.
-Bookmark view keeps its normal row numbers; selection mode retains its existing
-blue filled/outline choices.
+Click a row to show its star and pin. Ctrl-click adds rows to the selection.
+Shift-click and dragging across task titles select a range. Drag from a star or
+pin to set or clear that mark across every row you pass. Mark changes are saved
+when you release the mouse. Row actions apply to the selected tasks. Pins put
+tasks below In Progress, and dimmed tasks stay at the bottom. Right-click the
+list background to clear a category of local marks for visible tasks, or confirm
+clearing all categories.
 
-Bookmarks use the fixed icon at the right of search. An empty set opens selection:
-click or drag through rows to add/remove task bookmarks, keeping search editable.
-Enter or the icon/caption saves; Esc cancels. With a saved set, the icon switches
-between all tasks and bookmarks. Right-click it to edit or clear the set; task
-context menus also offer bookmarks alongside Jira comments and local notes.
-The left caption and blue header identify selection without moving the icon or
-renaming columns. Clearing shows a short confirmation. Existing tabs, scopes and
-status filters still apply; bookmarking never acknowledges task/comment activity.
-The footer shows only the bookmark total when all are visible, and a shown/total
-message when search or other filters hide some bookmarks.
-Membership is stored atomically as stable issue keys in adjacent
-`bookmarks-<identity-hash>.dat` files, isolated by the loaded snapshot's server and
-stable Jira user identity. A restart preserves membership but opens the full list.
-Save failures keep a retryable draft. No new library or background Jira request is
-required.
+The star beside Search opens Favorites. Existing favorites are preserved in
+`bookmarks-<identity-hash>.dat`. Pins use separate `pinned-<identity-hash>.dat`
+files. Both are scoped to the Jira server and user. Right-click the search star
+to edit or clear the entire favorites list. Search and existing filters apply
+in Favorites. Task marks use local storage without Jira requests.
 
 Comment media: Jira wiki image references and ADF attachment IDs
 (or unambiguous media alt filenames) produce image thumbnails under the comment
@@ -414,11 +404,11 @@ Jira's simple class-based SVG colors are converted to presentation attributes; a
 external resources, imports and unsupported CSS are rejected. No third-party renderer ships.
 Encoded avatars are cached under `%LOCALAPPDATA%/Task Manager/avatar-cache`, scoped to server
 and stable account identity. A valid stale avatar stays visible if refresh fails. The cache is
-bounded to 256 files and 32 MiB and excludes tokens. Settings → General → Advanced
+bounded to 256 files and 32 MiB and excludes tokens. Settings → General → Avatar cache
 contains the refresh interval, default 7 days (1–365).
 
-Advanced settings now open in a separate owned window beside Settings (with a left/onscreen
-fallback), rather than expanding a settings page. Closing Advanced retains its draft;
+The Avatar cache window opens beside Settings, with a left or onscreen fallback.
+Closing it retains its draft;
 Save in Settings persists it and Cancel discards it. Its font/layout follows monitor DPI and
 its theme follows the application. Email exclusions show a scrollbar only when wrapped text
 overflows the field. Notifications no longer contain the redundant explanatory caption.

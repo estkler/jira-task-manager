@@ -42,7 +42,7 @@ int main(void)
     wchar_t label[80];GetWindowTextW(GetDlgItem(settings,242),label,80);assert(!wcscmp(label,L"Обновить"));
     UpdateUiAutoTick();assert(auto_workers==1&&u_work&&u_work->background&&!UpdateUiBusy());
     UpdateUiCancel();DestroyWindow(settings);assert(u_work&&"Closing Settings must retain background discovery");complete_auto();
-    assert(u_state==UPDATE_UI_AVAILABLE&&auto_notices==1&&g_update_notice&&auto_checks==1);
+    assert(u_state==UPDATE_UI_AVAILABLE&&auto_notices==1&&g_update_notice&&auto_checks==1&&g_update_available);
     WindowProcedure(g_window,WM_TRAYICON,0,NIN_BALLOONUSERCLICK);assert(s_window&&s_tab==1&&!g_update_notice);SendMessageW(s_window,WM_COMMAND,IDCANCEL,0);
     g_update_notice=TRUE;JiraItem notice_task={0};wcscpy_s(notice_task.key,80,L"FIXTURE-1");ShowJiraActivityNotification(1,&notice_task,0,NULL,NULL,NULL);assert(!g_update_notice&&"Jira balloons retain their own click behavior");
     UpdateUiAutoTick();assert(auto_workers==1);auto_now+=24ULL*60*60*1000;UpdateUiAutoTick();assert(auto_workers==2);complete_auto();assert(auto_notices==1);
@@ -52,10 +52,10 @@ int main(void)
     auto_status=UPDATE_NETWORK;auto_now+=24ULL*60*60*1000;UpdateUiAutoTick();complete_auto();assert(u_state==UPDATE_UI_AVAILABLE&&auto_notices==2);
     int before=auto_workers;auto_now+=3599000;UpdateUiAutoTick();assert(auto_workers==before);auto_now+=1000;UpdateUiAutoTick();assert(auto_workers==before+1);complete_auto();
     /* A current version gets no notice, and language changes keep the compact action. */
-    auto_status=UPDATE_NONE;auto_patch=0;auto_now+=3600000;UpdateUiAutoTick();complete_auto();assert(u_state==UPDATE_UI_CURRENT&&auto_notices==2);
+    auto_status=UPDATE_NONE;auto_patch=0;auto_now+=3600000;UpdateUiAutoTick();complete_auto();assert(u_state==UPDATE_UI_CURRENT&&auto_notices==2&&!g_update_available);
     auto_status=UPDATE_NETWORK;auto_now+=24ULL*60*60*1000;UpdateUiAutoTick();complete_auto();assert(u_state==UPDATE_UI_CURRENT&&"Offline check must not offer reinstalling a release already current");
     settings=CreateWindowW(L"STATIC",L"",WS_POPUP,30000,30000,500,400,g_window,NULL,g_instance,NULL);CreateWindowW(L"BUTTON",L"",WS_CHILD,0,0,200,30,settings,(HMENU)242,g_instance,NULL);g_russian=FALSE;UpdateUiAttach(settings);GetWindowTextW(GetDlgItem(settings,242),label,80);assert(!wcscmp(label,L"Update"));
-    auto_status=UPDATE_OK;auto_patch=3;auto_notice_ok=FALSE;auto_now+=24ULL*60*60*1000;UpdateUiAutoTick();complete_auto();assert(auto_notices==2);
+    auto_status=UPDATE_OK;auto_patch=3;auto_notice_ok=FALSE;auto_now+=24ULL*60*60*1000;UpdateUiAutoTick();complete_auto();assert(auto_notices==2&&g_update_available);
     auto_notice_ok=TRUE;auto_now+=24ULL*60*60*1000;UpdateUiAutoTick();complete_auto();assert(auto_notices==3&&"Failed notice delivery must not suppress the next successful notice");
     assert(SetFileAttributesW(g_settings_path,FILE_ATTRIBUTE_READONLY));auto_patch=4;auto_now+=24ULL*60*60*1000;UpdateUiAutoTick();complete_auto();assert(auto_notices==4);
     assert(SetFileAttributesW(g_settings_path,FILE_ATTRIBUTE_NORMAL));auto_now+=24ULL*60*60*1000;UpdateUiAutoTick();complete_auto();assert(auto_notices==4&&"Notification persistence failure must not repeat the same notice within this process");

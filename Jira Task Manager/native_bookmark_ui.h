@@ -11,8 +11,8 @@ static void BookmarkSetText(HWND window,const wchar_t *text){
     if(wcscmp(current,text))SetWindowTextW(window,text);
 }
 static void BookmarkError(void){
-    MessageBoxW(g_window,g_russian?L"Не удалось прочитать или сохранить закладки. Выбор не потерян. Проверьте доступ к папке настроек.":
-        L"Unable to read or save bookmarks. Your selection is unchanged. Check access to the settings folder.",APP_TITLE,MB_OK|MB_ICONERROR);
+    MessageBoxW(g_window,g_russian?L"Не удалось прочитать или сохранить избранное. Проверьте доступ к папке настроек.":
+        L"Unable to read or save favorites. Check access to the settings folder.",APP_TITLE,MB_OK|MB_ICONERROR);
 }
 static void BookmarkStopDrag(void){
     bookmark_dragging=FALSE;if(g_list){KillTimer(g_list,780);if(GetCapture()==g_list)ReleaseCapture();}
@@ -23,20 +23,23 @@ static void BookmarkSyncIdentity(void){
     const wchar_t *server=account[0]?g_snapshot.server:L"";
     if(!wcscmp(server,g_bookmark_server)&&!wcscmp(account,g_bookmark_account))return;
     ++g_bookmark_identity_generation;
-    BookmarkStopDrag();NativeBookmarksFree(&g_bookmarks);g_bookmark_notice_until=0;
+    BookmarkStopDrag();NativeBookmarksFree(&g_bookmarks);NativeBookmarksFree(&g_pinned);g_bookmark_notice_until=0;
     wcscpy_s(g_bookmark_server,_countof(g_bookmark_server),server);
     wcscpy_s(g_bookmark_account,_countof(g_bookmark_account),account);
-    g_bookmark_ready=FALSE;g_bookmark_loading_failed=FALSE;
+    g_bookmark_ready=g_pin_ready=FALSE;g_bookmark_loading_failed=FALSE;
     if(server[0]&&g_bookmark_account[0]){
         g_bookmark_ready=NativeBookmarksLoad(&g_bookmarks,g_settings_path,server,g_bookmark_account);
+        g_pin_ready=NativeTaskMarksLoad(&g_pinned,g_settings_path,server,g_bookmark_account,TASK_MARK_PINNED);
         g_bookmark_loading_failed=!g_bookmark_ready;
     }
 }
 static void BookmarkGlyph(HDC dc,int cx,int cy,BOOL selected,COLORREF color){
     HPEN pen=CreatePen(PS_SOLID,max(1,D(1)),color);HBRUSH fill=CreateSolidBrush(color);
     HGDIOBJ old_pen=SelectObject(dc,pen),old_brush=SelectObject(dc,selected?fill:GetStockObject(HOLLOW_BRUSH));
-    POINT points[]={{cx-D(4),cy-D(7)},{cx+D(4),cy-D(7)},{cx+D(4),cy+D(7)},{cx,cy+D(4)},{cx-D(4),cy+D(7)}};
-    Polygon(dc,points,5);SelectObject(dc,old_brush);SelectObject(dc,old_pen);DeleteObject(fill);DeleteObject(pen);
+    POINT points[]={{cx,cy-D(7)},{cx+D(2),cy-D(2)},{cx+D(7),cy-D(2)},{cx+D(3),cy+D(1)},
+        {cx+D(5),cy+D(6)},{cx,cy+D(3)},{cx-D(5),cy+D(6)},{cx-D(3),cy+D(1)},
+        {cx-D(7),cy-D(2)},{cx-D(2),cy-D(2)}};
+    Polygon(dc,points,_countof(points));SelectObject(dc,old_brush);SelectObject(dc,old_pen);DeleteObject(fill);DeleteObject(pen);
 }
 static void LayoutBookmarkControls(void){
     if(!g_bookmark_button)return;
@@ -47,7 +50,7 @@ static void LayoutBookmarkControls(void){
     BOOL caption=g_bookmarks.editing||BookmarkNoticeVisible();
     if(caption){
         HDC dc=GetDC(g_window);HGDIOBJ font=SelectObject(dc,g_small_font);SIZE size;int text_width=0;
-        const wchar_t *labels[]={g_bookmarks.editing?L"Готово":L"Закладки удалены",g_bookmarks.editing?L"Done":L"Bookmarks cleared",L"Выбор",L"Select"};
+        const wchar_t *labels[]={g_bookmarks.editing?L"Готово":L"Избранное очищено",g_bookmarks.editing?L"Done":L"Favorites cleared",L"Выбор",L"Select"};
         for(int i=0;i<(g_bookmarks.editing?4:2);i++){GetTextExtentPoint32W(dc,labels[i],(int)wcslen(labels[i]),&size);text_width=max(text_width,size.cx);}
         SelectObject(dc,font);ReleaseDC(g_window,dc);
         int group_gap=g_bookmarks.editing?0:D(6);
@@ -61,15 +64,14 @@ static void LayoutBookmarkControls(void){
 }
 static void BookmarkFooterOverride(void){
     if(!g_updated)return;wchar_t label[256];int count=NativeBookmarksCount(&g_bookmarks);
-    if(BookmarkNoticeVisible())wcscpy_s(label,256,g_russian?L"Закладки удалены · показаны все задачи":L"Bookmarks cleared · showing all tasks");
+    if(BookmarkNoticeVisible())wcscpy_s(label,256,g_russian?L"Избранное очищено · показаны все задачи":L"Favorites cleared · showing all tasks");
     else if(g_bookmarks.editing)swprintf(label,256,NativeBookmarksDirty(&g_bookmarks)?
         (g_russian?L"Выбрано: %d · \u2713 сохранить · Esc — отменить":L"Selected: %d · \u2713 save · Esc — cancel"):
         (g_russian?L"Выбрано: %d · Enter — завершить · Esc — отменить":L"Selected: %d · Enter — finish · Esc — cancel"),count);
     else if(g_bookmarks.showing){
         int shown=ListView_GetItemCount(g_list);
-        if(shown==count)swprintf(label,256,g_russian?L"Закладки: %d":L"Bookmarks: %d",count);
-        else if(g_russian)swprintf(label,256,L"Показано %d из %d %ls",shown,count,count%10==1&&count%100!=11?L"закладки":L"закладок");
-        else swprintf(label,256,L"Showing %d of %d %ls",shown,count,count==1?L"bookmark":L"bookmarks");
+        if(shown==count)swprintf(label,256,g_russian?L"Избранное: %d":L"Favorites: %d",count);
+        else swprintf(label,256,g_russian?L"Избранное: %d из %d":L"Favorites: %d of %d",shown,count);
     }
     else return;
     BookmarkSetText(g_updated,label);
@@ -83,22 +85,22 @@ static void BookmarkPresent(void){
     bookmark_presented_editing=g_bookmarks.editing;bookmark_presented_showing=g_bookmarks.showing;
     bookmark_presented_dirty=dirty;bookmark_presented_language=g_russian;
     const wchar_t *caption=g_bookmarks.editing?(dirty?(g_russian?L"Готово":L"Done"):(g_russian?L"Выбор":L"Select")):
-        BookmarkNoticeVisible()?(g_russian?L"Закладки удалены":L"Bookmarks cleared"):L"";
+        BookmarkNoticeVisible()?(g_russian?L"Избранное очищено":L"Favorites cleared"):L"";
     BookmarkSetText(g_bookmark_caption,caption);
     BookmarkSetText(g_bookmark_button,g_bookmarks.editing?caption:g_bookmarks.showing?
-        (g_russian?L"Закладки включены — показать все задачи":L"Bookmarks on — show all tasks"):(g_russian?L"Закладки":L"Bookmarks"));
+        (g_russian?L"Избранное — показать все задачи":L"Favorites — show all tasks"):(g_russian?L"Избранное":L"Favorites"));
     EnableWindow(g_bookmark_button,g_bookmark_ready||g_bookmark_loading_failed);
     if(mode_changed){
         SendMessageW(g_search,EM_SETCUEBANNER,TRUE,(LPARAM)(g_russian?L"Поиск":L"Search"));
         TOOLINFOW tip={0};tip.cbSize=sizeof(tip)-sizeof(void*);tip.uFlags=TTF_IDISHWND|TTF_SUBCLASS;tip.hwnd=g_window;tip.uId=(UINT_PTR)g_bookmark_button;
         tip.lpszText=(wchar_t*)(g_bookmarks.editing?(g_russian?L"Enter или нажатие — сохранить. Esc — отменить.":L"Enter or click to save. Esc to cancel."):
-            (g_russian?L"Нажатие — открыть/скрыть закладки. ПКМ — изменить или удалить.":L"Click to show/hide bookmarks. Right-click to edit or clear."));
+            (g_russian?L"Открыть избранное. ПКМ — изменить или очистить.":L"Show favorites. Right-click to edit or clear."));
         SendMessageW(g_tooltips,TTM_UPDATETIPTEXTW,0,(LPARAM)&tip);
         if(!g_bookmarks.editing&&!g_bookmarks.showing)UpdateScopeLabels();
     }
     if(g_bookmarks.editing||g_bookmarks.showing){
-        wchar_t title[256];swprintf(title,256,L"%ls — %ls%ls",APP_TITLE,g_bookmarks.editing?(g_russian?L"Выбор закладок":L"Select bookmarks"):
-            (g_russian?L"Закладки":L"Bookmarks"),dirty?(g_russian?L" · есть изменения":L" · unsaved changes"):L"");BookmarkSetText(g_window,title);
+        wchar_t title[256];swprintf(title,256,L"%ls — %ls%ls",APP_TITLE,g_bookmarks.editing?(g_russian?L"Выбор избранного":L"Select favorites"):
+            (g_russian?L"Избранное":L"Favorites"),dirty?(g_russian?L" · есть изменения":L" · unsaved changes"):L"");BookmarkSetText(g_window,title);
     }
     if(edit_changed){
         LVCOLUMNW column={.mask=LVCF_TEXT,.pszText=g_bookmarks.editing?L"":L"#"};ListView_SetColumn(g_list,0,&column);
@@ -152,9 +154,9 @@ static void BookmarkToggleTask(const wchar_t *key){
 static void BookmarkMenu(void){
     ULONGLONG identity=g_bookmark_identity_generation;
     HMENU menu=CreateNativeMenu();AddNativeMenuItem(menu,MF_STRING|(g_bookmark_ready?0:MF_GRAYED),IDM_BOOKMARK_EDIT,g_bookmarks.editing?
-        (g_russian?L"Отменить изменения":L"Cancel changes"):(g_russian?L"Изменить закладки":L"Edit bookmarks"));
+        (g_russian?L"Отменить изменения":L"Cancel changes"):(g_russian?L"Изменить избранное":L"Edit favorites"));
     AddNativeMenuItem(menu,MF_STRING|(g_bookmark_ready&&(g_bookmarks.saved.count||NativeBookmarksCount(&g_bookmarks))?0:MF_GRAYED),IDM_BOOKMARK_CLEAR,
-        g_russian?L"Удалить все закладки":L"Clear all bookmarks");
+        g_russian?L"Очистить избранное":L"Clear favorites");
     MarkNativeMenuPlain(menu);RECT rect;GetWindowRect(g_bookmark_button,&rect);
     int command=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_LEFTALIGN,rect.left,rect.bottom,0,g_window,NULL);DestroyNativeMenu(menu);
     if(identity!=g_bookmark_identity_generation)return;
@@ -208,12 +210,12 @@ static LRESULT CALLBACK BookmarkButtonProcedure(HWND window,UINT message,WPARAM 
     return DefSubclassProc(window,message,wp,lp);
 }
 static void CreateBookmarkControls(void){
-    g_bookmark_button=CreateOwnerButton(g_window,IDC_BOOKMARKS,g_russian?L"Закладки":L"Bookmarks");
+    g_bookmark_button=CreateOwnerButton(g_window,IDC_BOOKMARKS,g_russian?L"Избранное":L"Favorites");
     g_bookmark_caption=CreateOwnerButton(g_window,IDC_BOOKMARK_CAPTION,L"");ShowWindow(g_bookmark_caption,SW_HIDE);
     HWND siblings[]={g_search,g_clear_search,g_bookmark_button,g_bookmark_caption};
     for(int i=0;i<4;i++)SetWindowLongPtrW(siblings[i],GWL_STYLE,GetWindowLongPtrW(siblings[i],GWL_STYLE)|WS_CLIPSIBLINGS);
     SetWindowSubclass(g_bookmark_button,BookmarkButtonProcedure,80,0);SetWindowSubclass(g_bookmark_caption,BookmarkButtonProcedure,80,0);
-    TOOLINFOW tip={0};tip.cbSize=sizeof(tip)-sizeof(void*);tip.uFlags=TTF_IDISHWND|TTF_SUBCLASS;tip.hwnd=g_window;tip.uId=(UINT_PTR)g_bookmark_button;tip.lpszText=L"Bookmarks";
+    TOOLINFOW tip={0};tip.cbSize=sizeof(tip)-sizeof(void*);tip.uFlags=TTF_IDISHWND|TTF_SUBCLASS;tip.hwnd=g_window;tip.uId=(UINT_PTR)g_bookmark_button;tip.lpszText=L"Favorites";
     SendMessageW(g_tooltips,TTM_ADDTOOLW,0,(LPARAM)&tip);BookmarkPresent();RECT client;GetClientRect(g_window,&client);LayoutControls(client.right,client.bottom);
 }
 static void BookmarkDrawButtonContent(const DRAWITEMSTRUCT *draw){

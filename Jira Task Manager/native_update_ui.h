@@ -268,6 +268,11 @@ static BOOL UpdateUiHandleMessage(UINT message,WPARAM wp,LPARAM lp){
         else if(work->action==0){u_release=work->release;wcscpy_s(u_notes,UPDATE_NOTES_CAP,work->notes);u_no_release=work->status==UPDATE_NONE&&!work->release.asset_id;
             u_local_newer=work->status==UPDATE_NONE&&work->release.asset_id&&UpdateCompareVersion(work->current,work->release.version)>0;
             u_auto_due=GetTickCount64()+24ULL*60*60*1000;u_state=work->status==UPDATE_OK?UPDATE_UI_AVAILABLE:UPDATE_UI_CURRENT;
+            g_update_available=work->status==UPDATE_OK;
+            if(g_settings){
+                SetWindowTextW(g_settings,g_update_available?(g_russian?L"Доступно обновление":L"Update available"):(g_russian?L"Настройки":L"Settings"));
+                InvalidateRect(g_settings,NULL,FALSE);
+            }
             if(work->background&&u_state==UPDATE_UI_AVAILABLE)UpdateUiNotifyAvailable();
         }
         else if(work->action==1){UpdateStageCleanup(&u_stage);u_stage=work->stage;memset(&work->stage,0,sizeof(work->stage));u_state=UPDATE_UI_READY;}
@@ -313,7 +318,7 @@ static void UpdateUiRender(HWND settings){
     case UPDATE_UI_READY:wcscpy_s(status,256,u_reason[0]?u_reason:(g_russian?L"Файл проверен. Нажмите «Обновить» для установки и перезапуска.":L"Verified. Click Update to install and restart."));break;
     case UPDATE_UI_APPLYING:wcscpy_s(status,256,g_russian?L"Подготовка безопасного перезапуска…":L"Preparing a safe restart…");break;
     case UPDATE_UI_ERROR:wcscpy_s(status,256,u_reason[0]?u_reason:u_error==UPDATE_BUSY?(g_russian?L"Дождитесь завершения текущей операции.":L"Wait for the current operation."):u_error==UPDATE_INVALID?(g_russian?L"Файл или данные версии не прошли проверку.":L"Release or file verification failed."):u_error==UPDATE_NETWORK?(g_russian?L"Не удалось проверить обновления. Повторите позже.":L"Update request failed. Try again later."):(g_russian?L"Не удалось подготовить обновление.":L"Could not prepare the update."));break;
-    default:wcscpy_s(status,256,g_russian?L"Обновления через GitHub Releases":L"Updates via GitHub Releases");break;
+    default:wcscpy_s(status,256,g_russian?L"Обновления проверяются при запуске и раз в сутки.":L"Updates are checked on startup and once a day.");break;
     }
     wcscpy_s(button,128,label);SetWindowTextW(GetDlgItem(settings,235),status);SetWindowTextW(GetDlgItem(settings,242),button);EnableWindow(GetDlgItem(settings,242),!u_work&&!UpdateUiBusy()&&!UpdateSettingsAccountBusy());
     LayoutSettings();

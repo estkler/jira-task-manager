@@ -67,8 +67,26 @@ static void test_two_motion_bursts_and_pause(void)
     fixture_motion=TRUE;task.unread_comment=FALSE;assert(!CommentPulseActive(&task,1120));
     SelectObject(dc,old_pen);DeleteObject(caller);DeleteObject(background);SelectObject(dc,old);DeleteObject(bitmap);DeleteDC(dc);ReleaseDC(NULL,screen);
 }
+static void test_post_completion_after_popover_closes(void)
+{
+    JiraItem item={.key=L"COMMENT-1"};
+    wcscpy_s(g_snapshot.server,_countof(g_snapshot.server),L"jira.example.test");
+    wcscpy_s(g_snapshot.identity.account_id,_countof(g_snapshot.identity.account_id),L"comment-account");
+    g_snapshot.items=&item;g_snapshot.count=1;
+    TaskItem task={.key=L"COMMENT-1",.latest_comment_id=item.latest_comment_id,.latest_comment=item.latest_comment};
+    g_tasks=&task;g_task_count=1;
+    JiraComment comment={.body=L"Saved while the panel was closed",.id=L"10"};
+    JiraJob job={.loaded=TRUE,.action=5,.key=L"COMMENT-1"};
+    job.status_writes.scope=g_snapshot;job.comments.items=&comment;job.comments.count=1;
+    UpdateTaskCommentSummary(&job,FALSE);
+    assert(!wcscmp(task.latest_comment_id,L"10")&&!wcscmp(task.latest_comment,comment.body));
+    wcscpy_s(g_snapshot.identity.account_id,_countof(g_snapshot.identity.account_id),L"other-account");
+    wcscpy_s(comment.id,_countof(comment.id),L"11");UpdateTaskCommentSummary(&job,FALSE);
+    assert(!wcscmp(task.latest_comment_id,L"10"));
+    g_tasks=NULL;g_task_count=0;g_snapshot=(JiraSnapshot){0};
+}
 int main(void)
 {
-    test_read_unread_and_filled_tail();test_two_motion_bursts_and_pause();
+    test_read_unread_and_filled_tail();test_two_motion_bursts_and_pause();test_post_completion_after_popover_closes();
     puts("Comment notifications: distinct read/unread, complete hover/open/pressed tail, two bounded motions per six seconds and reduced motion passed");
 }
