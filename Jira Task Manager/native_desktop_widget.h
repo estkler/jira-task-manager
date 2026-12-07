@@ -146,9 +146,8 @@ static void EndWidgetStartEdit(void)
     UpdateDesktopWidgetTime();
 }
 
-static void HideDesktopWidget(void)
+static void HideDesktopWidgetSurface(void)
 {
-    CancelDesktopWidgetTransition();
     if(!g_desktop_widget)return;
     EndWidgetStartEdit();
     KillTimer(g_desktop_widget,WIDGET_FADE_TIMER);
@@ -156,6 +155,25 @@ static void HideDesktopWidget(void)
     if(g_widget_tooltip)SendMessageW(g_widget_tooltip,TTM_POP,0,0);
     if(g_widget_drag_source&&GetCapture()==g_widget_drag_source)ReleaseCapture();
     ShowWindow(g_desktop_widget,SW_HIDE);
+}
+
+static void HideDesktopWidget(void)
+{
+    CancelDesktopWidgetTransition();
+    HideDesktopWidgetSurface();
+}
+
+static void OpenMainFromDesktopWidget(void)
+{
+    if(g_update_handoff||g_allow_close||g_widget_transition.opening)return;
+    CompleteDesktopWidgetTransition();
+    RECT source;
+    BOOL animated=IsIconic(g_window)&&IsWindowVisible(g_desktop_widget)&&CommentAnimationEnabled()&&
+        !IsRectEmpty(&g_widget_main_frame)&&GetWindowRect(g_desktop_widget,&source)&&
+        CaptureDesktopWidgetSurface(g_desktop_widget,source,source)&&
+        StartDesktopWidgetTransition(g_widget_main_frame,TRUE);
+    HideDesktopWidgetSurface();
+    if(!animated)RestoreMainFromDesktopWidget();
 }
 
 static int DesktopWidgetHeight(BOOL has_task)
@@ -558,9 +576,10 @@ static LRESULT CALLBACK DesktopWidgetProcedure(HWND window,UINT message,WPARAM w
     }
     case WM_MOUSEACTIVATE:return MA_NOACTIVATE;
     case WM_ERASEBKGND:return 1;
+    case WM_PRINTCLIENT:
     case WM_PAINT:{
         PAINTSTRUCT paint;
-        HDC dc=BeginPaint(window,&paint);
+        HDC dc=message==WM_PAINT?BeginPaint(window,&paint):(HDC)wp;
         RECT bounds;
         GetClientRect(window,&bounds);
         HBRUSH fill=CreateSolidBrush(WidgetBackground());
@@ -569,7 +588,8 @@ static LRESULT CALLBACK DesktopWidgetProcedure(HWND window,UINT message,WPARAM w
         int corner=WidgetScale(WIDGET_CORNER_DIAMETER);
         RoundRect(dc,0,0,bounds.right,bounds.bottom,corner,corner);
         SelectObject(dc,pen);SelectObject(dc,brush);DeleteObject(outline);DeleteObject(fill);
-        EndPaint(window,&paint);return 0;
+        if(message==WM_PAINT)EndPaint(window,&paint);
+        return 0;
     }
     case WM_TIMER:
         if(wp==WIDGET_TRANSITION_TIMER)DesktopWidgetTransitionTick(GetTickCount64());
@@ -611,10 +631,7 @@ static LRESULT CALLBACK DesktopWidgetProcedure(HWND window,UINT message,WPARAM w
                 WritePrivateProfileStringW(L"DesktopWidget",L"TimerFormat",value,g_settings_path);
                 UpdateDesktopWidgetTime();
             }
-            if(LOWORD(wp)==WIDGET_OPEN||LOWORD(wp)==WIDGET_TASK){
-                HideDesktopWidget();
-                ShowWindow(g_window,SW_RESTORE);SetForegroundWindow(g_window);
-            }
+            if(LOWORD(wp)==WIDGET_OPEN||LOWORD(wp)==WIDGET_TASK)OpenMainFromDesktopWidget();
         }
         return 0;
     case WM_CLOSE:HideDesktopWidget();return 0;
@@ -628,6 +645,7 @@ static LRESULT CALLBACK DesktopWidgetProcedure(HWND window,UINT message,WPARAM w
     }
     case WM_DISPLAYCHANGE:
     case WM_SETTINGCHANGE:
+        if(message==WM_DISPLAYCHANGE)SetRectEmpty(&g_widget_main_frame);
         CompleteDesktopWidgetTransition();
         if(IsWindowVisible(window)&&!g_widget_drag_source)
             PositionDesktopWidget(window,MonitorFromWindow(window,MONITOR_DEFAULTTONEAREST),GetDpiForWindow(window),
@@ -683,7 +701,9 @@ static void ShowDesktopWidget(void)
     RefreshDesktopWidgetTask();
     UpdateTimer();
     InvalidateRect(g_desktop_widget,NULL,FALSE);
-    if(StartDesktopWidgetTransition())return;
+    RECT target;
+    if(GetWindowRect(g_desktop_widget,&target)&&StartDesktopWidgetTransition(target,FALSE))return;
+    CancelDesktopWidgetTransition();
     BOOL fade=animate&&SetTimer(g_desktop_widget,WIDGET_FADE_TIMER,15,NULL);
     g_widget_fade_started=fade?GetTickCount64():0;
     SetLayeredWindowAttributes(g_desktop_widget,0,fade?35:255,LWA_ALPHA);

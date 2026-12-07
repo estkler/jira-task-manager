@@ -5,9 +5,11 @@
 #include <dwmapi.h>
 #include <shellapi.h>
 #include <shlobj.h>
+#include <shobjidl.h>
 #include <shlwapi.h>
 #include <uxtheme.h>
 #include <wtsapi32.h>
+#include <wincrypt.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <wchar.h>
@@ -25,7 +27,8 @@
 #include "native_refresh_interval.h"
 #include "native_auto_refresh.h"
 
-#define APP_VERSION L"0.9.69"
+#define APP_VERSION L"0.9.91"
+#define TASK_FOLDER_PATH_CAP 4096
 #define APP_TITLE TASK_MANAGER_TITLE
 #define WM_TRAYICON (WM_APP + 1)
 
@@ -82,6 +85,9 @@
 #define IDM_TASK_COPY_LINK 2354
 #define IDM_TASK_DIM     2355
 #define IDM_TASK_PIN     2356
+#define IDM_TASK_FOLDER_OPEN 2357
+#define IDM_TASK_FOLDER_PICK 2358
+#define IDM_TASK_FOLDER_CLEAR 2359
 #define IDM_MARK_RESET_FAVORITES 2370
 #define IDM_MARK_RESET_DIMMED 2371
 #define IDM_MARK_RESET_PINNED 2372
@@ -114,6 +120,14 @@ typedef struct TaskItem {
     BOOL note_load_failed;
     const wchar_t *due_date;
     ULONGLONG created_utc;
+    wchar_t *folder_path;
+    BOOL folder_loaded;
+    BOOL folder_unavailable;
+    BOOL folder_recheck;
+    ULONG folder_revision;
+    HANDLE folder_watch;
+    ULONGLONG folder_checked_at;
+    ULONGLONG folder_shake_started;
 } TaskItem;
 
 static TaskItem *g_tasks;
@@ -228,8 +242,13 @@ static BOOL g_hover_key;
 static BOOL g_hover_title;
 static BOOL g_hover_note;
 static BOOL g_hover_comment;
+static BOOL g_hover_folder;
+typedef enum {
+    TASK_ROW_ACTION_NONE,TASK_ROW_ACTION_COMMENT,TASK_ROW_ACTION_NOTE,TASK_ROW_ACTION_FOLDER,
+    TASK_ROW_ACTION_STATUS_NOTICE,TASK_ROW_ACTION_STATUS_MENU,TASK_ROW_ACTION_JIRA_LINK
+} TaskRowAction;
 static int g_pressed_indicator_task = -1;
-static int g_pressed_indicator_kind; /* 1 Jira comment, 2 local note */
+static TaskRowAction g_pressed_indicator_kind;
 static int g_pressed_status_task = -1;
 static int g_status_pulse_task=-1;
 static ULONGLONG g_status_pulse_started;
@@ -271,10 +290,10 @@ static void EndPendingSwitchFeedback(void)
     g_pending_switch_key[0]=0;if(g_list){KillTimer(g_list,5);InvalidateRect(g_list,NULL,FALSE);}
 }
 static HWND g_tooltips;
-static wchar_t g_summary_tip[2048];
+static wchar_t g_summary_tip[TASK_FOLDER_PATH_CAP+64];
 typedef enum {
     TASK_TIP_NONE,TASK_TIP_KEY,TASK_TIP_TITLE,TASK_TIP_COMMENT,TASK_TIP_NOTE,
-    TASK_TIP_DUE,TASK_TIP_STATUS,TASK_TIP_FAVORITE,TASK_TIP_PIN
+    TASK_TIP_DUE,TASK_TIP_STATUS,TASK_TIP_FAVORITE,TASK_TIP_PIN,TASK_TIP_FOLDER
 } TaskListTipKind;
 static struct { int row; TaskListTipKind kind; BOOL active; } g_task_list_tip;
 enum { TASK_LIST_TIP_TIMER=10 };
@@ -326,6 +345,7 @@ static wchar_t g_bookmark_server[800],g_bookmark_account[256];
 static BOOL g_bookmark_ready,g_bookmark_loading_failed;
 static ULONGLONG g_bookmark_notice_until;
 static ULONGLONG g_bookmark_identity_generation;
+static int g_folder_drop_row=-1;
 static BOOL g_footer_pinned,g_footer_animating,g_footer_hold_during_resize;
 static int g_footer_right,g_footer_target_right,g_footer_deferred_width,g_window_expand_target,g_compact_width_dip;
 typedef struct TaskPopover {
@@ -424,6 +444,11 @@ static void ToggleQuickTaskMark(int row,NativeTaskMarkStore store);
 static void ApplyTaskMarkDrag(NativeTaskMarkStore store,int first,int last,BOOL value);
 static void StopTaskListDrag(void);
 static void CancelTaskListTip(void);
+static void StopTaskFolderReveal(void);
+static void CloseTaskFolderWatch(TaskItem *task);
+static void CloseTaskFolderNotice(void);
+static BOOL FindTaskFolderNoticeAnchor(int task,RECT *anchor);
+static BOOL CommentAnimationEnabled(void);
 static BOOL TaskIsAwaitingPause(const TaskItem *task);
 static BOOL g_defer_task_paint;
 static BOOL TaskDimmed(const TaskItem *task);
@@ -807,7 +832,11 @@ static wchar_t *ReadNoteEditText(HWND edit)
 
 static void FreeTaskItems(void)
 {
-    for(int i=0;i<g_task_count;i++)free(g_tasks[i].local_note);
+    for(int i=0;i<g_task_count;i++){
+        free(g_tasks[i].local_note);
+        free(g_tasks[i].folder_path);
+        CloseTaskFolderWatch(&g_tasks[i]);
+    }
     free(g_tasks);g_tasks=NULL;g_task_count=0;
 }
 
@@ -815,6 +844,9 @@ static void FreeTaskItems(void)
 
 static void RefreshTaskList(void)
 {
+    g_folder_drop_row=-1;
+    StopTaskFolderReveal();
+    CloseTaskFolderNotice();
     CancelTaskListTip();
     StopTaskListDrag();
     CloseStatusMark();
@@ -862,8 +894,8 @@ static void RefreshTaskList(void)
 
     SortTaskList();
     if(!g_defer_task_paint)SendMessageW(g_list, WM_SETREDRAW, TRUE, 0);
-    g_hover_row = -1;g_hover_status=g_hover_key=g_hover_title=g_hover_note=g_hover_comment=FALSE;
-    g_pressed_indicator_task=-1;g_pressed_indicator_kind=0;
+    g_hover_row = -1;g_hover_status=g_hover_key=g_hover_title=g_hover_note=g_hover_comment=g_hover_folder=FALSE;
+    g_pressed_indicator_task=-1;g_pressed_indicator_kind=TASK_ROW_ACTION_NONE;
     g_context_task=-1;
     UpdateTabLabels();
     InvalidateRect(g_filter, NULL, FALSE);
@@ -1744,6 +1776,8 @@ static int StatusTaskAtPoint(POINT point)
     return ListView_GetItem(g_list,&item)?(int)item.lParam:-1;
 }
 
+#include "native_task_folder.h"
+
 static unsigned TaskQuickMarkVisibility(int row,const TaskItem *task)
 {
     if(g_bookmarks.editing||(!g_bookmark_ready&&!g_pin_ready))return 0;
@@ -1774,8 +1808,8 @@ static void DrawTaskPin(HDC dc,RECT rect,BOOL pinned,COLORREF color)
 }
 
 typedef struct {
-    RECT note,comment,new_badge,favorite,pin;
-    BOOL has_note,has_comment,has_new;
+    RECT note,comment,folder,new_badge,favorite,pin;
+    BOOL has_note,has_comment,has_folder,has_new;
     unsigned quick_marks;
     int text_right,title_end;
 } NameIndicatorLayout;
@@ -1790,20 +1824,26 @@ static BOOL MeasureNameIndicators(int row,unsigned columns,NameIndicatorLayout *
     TaskItem *task=&g_tasks[task_index];
     layout->has_note=task->local_note&&task->local_note[0]&&cell.right-cell.left>=D(55);
     layout->has_comment=task->latest_comment_id&&task->latest_comment_id[0]&&cell.right-cell.left>=D(55);
+    layout->has_folder=TaskFolderPath(task)!=NULL;
     layout->has_new=TaskNewActivity(task)&&cell.right-cell.left>=D(105);
     int note_width=layout->has_note?D(16):0,comment_width=layout->has_comment?D(16):0;
     int new_width=layout->has_new?D(g_russian?48:40):0;
-    int count=layout->has_note+layout->has_comment+layout->has_new;
-    int cluster_width=note_width+comment_width+new_width+max(0,count-1)*D(5);
+    int folder_width=layout->has_folder?D(16):0;
+    int count=layout->has_note+layout->has_comment+layout->has_folder+layout->has_new;
+    int cluster_width=note_width+comment_width+folder_width+new_width+max(0,count-1)*D(5);
     int text_left=cell.left+D(7),usable=max(0,cell.right-D(5)-text_left);
     unsigned marks=TaskQuickMarkVisibility(row,task);
     if(!columns)columns=marks;
     int mark_width=D(20),marks_width=marks?(((columns&1)!=0)+((columns&2)!=0))*mark_width:0;
     if(layout->has_new&&usable-cluster_width-marks_width-D(marks?11:6)<D(20)){
         layout->has_new=FALSE;new_width=0;count--;
-        cluster_width=note_width+comment_width+max(0,count-1)*D(5);
+        cluster_width=note_width+comment_width+folder_width+max(0,count-1)*D(5);
     }
     if(usable-cluster_width-marks_width-D(11)<D(18)){marks=0;marks_width=0;}
+    if(layout->has_folder&&usable-cluster_width-D(6)<D(18)){
+        layout->has_folder=FALSE;count--;
+        cluster_width=note_width+comment_width+new_width+max(0,count-1)*D(5);
+    }
     layout->quick_marks=marks;
     int width=cluster_width+marks_width+(count&&marks?D(5):0);
     HDC dc=GetDC(g_list);if(!dc)return FALSE;
@@ -1825,6 +1865,10 @@ static BOOL MeasureNameIndicators(int row,unsigned columns,NameIndicatorLayout *
     if(layout->has_new){
         layout->new_badge=(RECT){x,cell.top+D(8),x+new_width,cell.bottom-D(8)};
         x+=new_width+D(5);
+    }
+    if(layout->has_folder){
+        layout->folder=(RECT){x,icon_top,x+icon_size,icon_top+icon_size};
+        x+=icon_size+D(5);
     }
     if(layout->has_comment){
         layout->comment=(RECT){x,icon_top,x+icon_size,icon_top+icon_size};
@@ -1890,6 +1934,16 @@ static int TaskQuickMarkAtPoint(POINT point,int *target_row)
     return -1;
 }
 
+static int TaskFolderAtPoint(POINT point)
+{
+    LVHITTESTINFO hit={.pt=point};int row=ListView_SubItemHitTest(g_list,&hit);
+    if(row<0||hit.iSubItem!=2)return -1;
+    int index=TaskIndexAtRow(row);
+    if(index<0||index>=g_task_count||!TaskFolderPath(&g_tasks[index]))return -1;
+    NameIndicatorLayout layout;
+    return NameIndicatorsForRow(row,&layout)&&layout.has_folder&&PtInRect(&layout.folder,point)?index:-1;
+}
+
 static BOOL NoteIndicatorRectForRow(int row,RECT *indicator)
 {
     NameIndicatorLayout layout;
@@ -1920,6 +1974,37 @@ static BOOL PopoverFallbackAnchorForRow(int row,RECT *anchor)
     x=max(cell.left+D(5),x);
     int y=cell.top+(cell.bottom-cell.top-size)/2;
     *anchor=(RECT){x,y,x+size,y+size};return TRUE;
+}
+
+static BOOL FindTaskFolderNoticeAnchor(int task,RECT *anchor)
+{
+    LVFINDINFOW find={.flags=LVFI_PARAM,.lParam=task};
+    int row=ListView_FindItem(g_list,-1,&find);
+    NameIndicatorLayout layout;
+    if(row<0||!NameIndicatorsForRow(row,&layout))return FALSE;
+    if(layout.has_folder)*anchor=layout.folder;
+    else if(!PopoverFallbackAnchorForRow(row,anchor))return FALSE;
+    RECT visible,header;
+    GetClientRect(g_list,&visible);
+    if(GetWindowRect(ListView_GetHeader(g_list),&header)){
+        MapWindowPoints(NULL,g_list,(POINT*)&header,2);
+        visible.top=header.bottom;
+    }
+    RECT clipped;
+    if(!IntersectRect(&clipped,anchor,&visible))return FALSE;
+    *anchor=clipped;
+    MapWindowPoints(g_list,g_window,(POINT*)anchor,2);
+    return TRUE;
+}
+
+static BOOL TaskPopoverAnchorForRow(int row,int kind,RECT *anchor)
+{
+    if(kind==1)return CommentIndicatorRectForRow(row,anchor)||PopoverFallbackAnchorForRow(row,anchor);
+    NameIndicatorLayout layout;RECT cell;
+    if(!NameIndicatorsForRow(row,&layout)||!ListView_GetSubItemRect(g_list,row,2,LVIR_BOUNDS,&cell)||cell.right<=cell.left)return FALSE;
+    int title_end=min(layout.title_end,cell.right-1);
+    *anchor=(RECT){title_end,cell.top,min(title_end+D(4),cell.right),cell.bottom-1};
+    return TRUE;
 }
 
 static void MarkTaskSeen(int task_index)
@@ -1956,6 +2041,24 @@ static int CommentIndicatorTaskAtPoint(POINT point)
     return TaskIndexAtRow(row);
 }
 
+static TaskRowAction TaskRowActionAtPoint(POINT point,int *task)
+{
+    LVHITTESTINFO hit={.pt=point};
+    *task=TaskIndexAtRow(ListView_SubItemHitTest(g_list,&hit));
+    if(*task<0||*task>=g_task_count)return TASK_ROW_ACTION_NONE;
+    if(hit.iSubItem==1)return TASK_ROW_ACTION_JIRA_LINK;
+    if(hit.iSubItem==2){
+        if(TaskFolderAtPoint(point)>=0)return TASK_ROW_ACTION_FOLDER;
+        if(CommentIndicatorTaskAtPoint(point)>=0)return TASK_ROW_ACTION_COMMENT;
+        if(NoteIndicatorTaskAtPoint(point)>=0)return TASK_ROW_ACTION_NOTE;
+    }
+    if(hit.iSubItem==STATUS_COLUMN){
+        if(StatusMarkAtPoint(point)>=0)return TASK_ROW_ACTION_STATUS_NOTICE;
+        if(StatusTaskAtPoint(point)>=0)return TASK_ROW_ACTION_STATUS_MENU;
+    }
+    return TASK_ROW_ACTION_NONE;
+}
+
 static BOOL TaskNoteInfoTip(int row,wchar_t *text,size_t capacity)
 {
     if(!text||capacity<1)return FALSE;text[0]=0;int task_index=TaskIndexAtRow(row);
@@ -1982,14 +2085,17 @@ static COLORREF IndicatorHoveredActiveColor(void)
     return g_dark?RGB(106,187,255):RGB(43,143,230);
 }
 
+static void PaperIndicatorColors(BOOL hovered,BOOL filled,BOOL pressed,COLORREF *ink,COLORREF *paper)
+{
+    *ink=filled?IndicatorFillColor(pressed):hovered?AccentColor():(g_dark?RGB(126,187,242):RGB(34,119,196));
+    *paper=filled?*ink:hovered?IndicatorHoverFillColor():(g_dark?RGB(39,56,72):RGB(232,244,255));
+}
+
 static void DrawNoteIndicator(HDC dc,RECT rect,BOOL hovered,BOOL pressed,BOOL has_content,BOOL open)
 {
     (void)has_content;
     BOOL filled=pressed||open;
-    COLORREF ink=filled?IndicatorFillColor(pressed):
-        hovered?AccentColor():(g_dark?RGB(126,187,242):RGB(34,119,196));
-    COLORREF paper=filled?ink:hovered?IndicatorHoverFillColor():
-        (g_dark?RGB(39,56,72):RGB(232,244,255));
+    COLORREF ink,paper;PaperIndicatorColors(hovered,filled,pressed,&ink,&paper);
     HPEN pen=CreatePen(PS_SOLID,1,ink);HBRUSH fill=CreateSolidBrush(paper);
     HGDIOBJ old_pen=SelectObject(dc,pen),old_brush=SelectObject(dc,fill);
     POINT page[]={{rect.left+D(2),rect.top+D(1)},{rect.right-D(5),rect.top+D(1)},
@@ -2004,6 +2110,44 @@ static void DrawNoteIndicator(HDC dc,RECT rect,BOOL hovered,BOOL pressed,BOOL ha
     MoveToEx(dc,rect.left+D(5),rect.top+D(11),NULL);LineTo(dc,rect.right-D(4),rect.top+D(11));
     SelectObject(dc,old_brush);SelectObject(dc,old_pen);
     DeleteObject(detail);DeleteObject(fill);DeleteObject(pen);
+}
+
+static void DrawTaskFolderIcon(HDC dc,RECT rect,RECT row,BOOL hovered,BOOL pressed,BOOL unavailable,double phase)
+{
+    COLORREF ink,paper;PaperIndicatorColors(hovered,pressed,pressed,&ink,&paper);
+    double opening=0.0,lift=0.0;
+    if(unavailable){
+        TaskFolderWarningColors(&ink,&paper);
+        if(hovered||pressed)paper=ProgressBlend(paper,ink,pressed?0.24:0.12);
+    }else if(phase<1.0){
+        double travel=min(1.0,min(phase/0.24,(1.0-phase)/0.38));
+        opening=travel*travel*(3.0-2.0*travel);
+        double airtime=min(1.0,phase/0.84);
+        lift=4.0*airtime*(1.0-airtime);
+    }
+    const int stretch=(int)(D(2)*lift+0.5);
+    const int x=rect.left+D(1)-stretch,y=rect.top+D(3)-(int)(D(6)*lift+0.5);
+    const int right=x+D(13)+stretch*2,bottom=y+D(10)+stretch;
+    POINT outline[]={{x,y},{x+D(5),y},{x+D(7),y+D(2)},{right,y+D(2)},
+        {right,bottom},{x,bottom}};
+    HPEN pen=CreatePen(PS_SOLID,max(1,D(1)),ink);HBRUSH fill=CreateSolidBrush(paper);
+    int saved=lift>0.0?SaveDC(dc):0;
+    if(saved)IntersectClipRect(dc,row.left,row.top,row.right,row.bottom-1);
+    HGDIOBJ old_pen=SelectObject(dc,pen),old_brush=SelectObject(dc,fill);
+    int flap=(int)(D(4)*opening+0.5);
+    if(flap){
+        HBRUSH interior=CreateSolidBrush(ProgressBlend(paper,ink,0.28));
+        SelectObject(dc,interior);
+        Polygon(dc,outline,_countof(outline));
+        SelectObject(dc,fill);DeleteObject(interior);
+        POINT front[]={{x,bottom},{x+D(2),y+D(3)+flap},{right+D(2),y+D(3)+flap},{right,bottom}};
+        Polygon(dc,front,_countof(front));
+    }else{
+        Polygon(dc,outline,_countof(outline));
+    }
+    if(saved)RestoreDC(dc,saved);
+    else {SelectObject(dc,old_brush);SelectObject(dc,old_pen);}
+    DeleteObject(fill);DeleteObject(pen);
 }
 
 static BOOL CommentPulseActive(const TaskItem *task,ULONGLONG now)
@@ -2184,6 +2328,7 @@ static LRESULT DrawListCustom(NMLVCUSTOMDRAW *custom)
     RECT viewport;GetClientRect(g_list,&viewport);
     bounds.right=max(bounds.right,viewport.right);
     if(completed)row_color=completion->was_active?ActiveColor():PanelColor();
+    if(row==g_folder_drop_row)row_color=ProgressBlend(row_color,AccentColor(),0.20);
     HBRUSH row_brush = CreateSolidBrush(row_color);
     FillRect(dc, &bounds, row_brush);
     DeleteObject(row_brush);
@@ -2228,11 +2373,18 @@ static LRESULT DrawListCustom(NMLVCUSTOMDRAW *custom)
     BOOL note_open=PopoverOpenForTask(2,task->key);
     BOOL comment_open=PopoverOpenForTask(1,task->key);
     if(indicators.has_note)DrawNoteIndicator(dc,indicators.note,row==g_hover_row&&g_hover_note,
-        item.lParam==g_pressed_indicator_task&&g_pressed_indicator_kind==2,
+        item.lParam==g_pressed_indicator_task&&g_pressed_indicator_kind==TASK_ROW_ACTION_NOTE,
         task->local_note&&task->local_note[0],note_open);
     if(indicators.has_comment)DrawCommentIndicator(dc,indicators.comment,row==g_hover_row&&g_hover_comment,
-        item.lParam==g_pressed_indicator_task&&g_pressed_indicator_kind==1,
+        item.lParam==g_pressed_indicator_task&&g_pressed_indicator_kind==TASK_ROW_ACTION_COMMENT,
         task->latest_comment_id&&task->latest_comment_id[0],TaskCommentActivity(task),comment_open,task,row_color);
+    if(indicators.has_folder){
+        RECT folder=indicators.folder;
+        OffsetRect(&folder,TaskFolderShakeOffset(task,progress_now),0);
+        DrawTaskFolderIcon(dc,folder,bounds,row==g_hover_row&&g_hover_folder,
+            item.lParam==g_pressed_indicator_task&&g_pressed_indicator_kind==TASK_ROW_ACTION_FOLDER,task->folder_unavailable,
+            TaskFolderRevealPhase((int)item.lParam,progress_now));
+    }
     if(indicators.has_new){
         HBRUSH badge=CreateSolidBrush(g_dark?RGB(36,72,108):RGB(219,237,255));
         HPEN border=CreatePen(PS_SOLID,1,g_dark?RGB(73,139,199):RGB(143,195,244));
@@ -2343,11 +2495,13 @@ static TaskListTipKind TaskListTipAtPoint(POINT point,int *row)
     if(mark>=0)return mark==TASK_MARK_BOOKMARKS?TASK_TIP_FAVORITE:TASK_TIP_PIN;
     if(CommentIndicatorTaskAtPoint(point)>=0)return TASK_TIP_COMMENT;
     if(NoteIndicatorTaskAtPoint(point)>=0)return TASK_TIP_NOTE;
+    if(TaskFolderAtPoint(point)>=0)return TASK_TIP_FOLDER;
     return TASK_TIP_TITLE;
 }
 
 static void ScheduleTaskListTip(POINT point)
 {
+    if(g_folder_notice.window)return;
     int row;
     TaskListTipKind kind=TaskListTipAtPoint(point,&row);
     if(g_task_list_tip.kind==kind&&g_task_list_tip.row==row)return;
@@ -2370,6 +2524,17 @@ static void ShowTaskListTip(void)
     TOOLINFOW tool=TaskListTooltipTool();
     SendMessageW(g_tooltips,TTM_TRACKPOSITION,0,MAKELPARAM(screen.x+D(12),screen.y+D(20)));
     g_task_list_tip.active=TRUE;SendMessageW(g_tooltips,TTM_TRACKACTIVATE,TRUE,(LPARAM)&tool);
+}
+
+static BOOL ClearTaskSelection(void)
+{
+    g_task_click_pending=FALSE;
+    if(!g_list||!ListView_GetSelectedCount(g_list))return FALSE;
+    ListView_SetItemState(g_list,-1,0,LVIS_SELECTED);
+    ListView_SetSelectionMark(g_list,-1);
+    g_task_mark_columns.valid=FALSE;
+    InvalidateRect(g_list,NULL,FALSE);
+    return TRUE;
 }
 
 static void StopTaskListDrag(void)
@@ -2476,7 +2641,8 @@ static BOOL TaskListDragMessage(HWND window,UINT message,WPARAM wp,LPARAM lp)
             g_flash_release_opacity=FlashOpacity(now);g_flash_released=now;
         }
         if(mode==TASK_DRAG_SELECT){
-            if(!sweeping)NotifyTaskListClick(window,NM_CLICK,mouse);
+            int task;
+            if(!sweeping&&TaskRowActionAtPoint(mouse,&task)==TASK_ROW_ACTION_NONE)NotifyTaskListClick(window,NM_CLICK,mouse);
         }else{
             int row=-1;
             if(sweeping)ApplyTaskMarkDrag((NativeTaskMarkStore)mode,first,last,value);
@@ -2488,7 +2654,7 @@ static BOOL TaskListDragMessage(HWND window,UINT message,WPARAM wp,LPARAM lp)
         BOOL selecting=g_task_drag.mode==TASK_DRAG_SELECT;
         g_task_click_pending=FALSE;
         StopTaskListDrag();
-        if(selecting)ListView_SetItemState(window,-1,0,LVIS_SELECTED);
+        if(selecting)ClearTaskSelection();
         return TRUE;
     }
     if(message==WM_CAPTURECHANGED||message==WM_CANCELMODE||message==WM_RBUTTONDOWN){
@@ -2497,10 +2663,26 @@ static BOOL TaskListDragMessage(HWND window,UINT message,WPARAM wp,LPARAM lp)
     return FALSE;
 }
 
+static BOOL HandleTaskSelectionKeyMessage(const MSG *message)
+{
+    if(message->message!=WM_KEYDOWN||message->wParam!=VK_ESCAPE||!g_list||
+        !message->hwnd||(message->hwnd!=g_window&&!IsChild(g_window,message->hwnd))||
+        message->hwnd==g_start_edit||message->hwnd==g_note_edit)return FALSE;
+    if(!g_task_drag.active&&!ListView_GetSelectedCount(g_list))return FALSE;
+    CancelTaskListTip();
+    RowLiftClear(FALSE);
+    if(TaskListDragMessage(g_list,message->message,message->wParam,message->lParam))return TRUE;
+    return ClearTaskSelection();
+}
+
 static LRESULT CALLBACK ListProcedure(HWND window, UINT message, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR data)
 {
     (void)id;(void)data;
     if(message==WM_TIMER&&wp==TASK_LIST_TIP_TIMER){ShowTaskListTip();return 0;}
+    if(message==WM_TIMER&&wp==TASK_FOLDER_REVEAL_TIMER){TickTaskFolderReveal();return 0;}
+    if(message==WM_TIMER&&wp==TASK_FOLDER_SHAKE_TIMER){TickTaskFolderShake();return 0;}
+    if(message==WM_MOUSEWHEEL||message==WM_VSCROLL||message==WM_HSCROLL||
+        message==LVM_SCROLL||message==LVM_ENSUREVISIBLE)CloseTaskFolderNotice();
     if(message==WM_MOUSELEAVE||message==WM_LBUTTONDOWN||message==WM_RBUTTONDOWN||message==WM_LBUTTONDBLCLK||
         message==WM_MOUSEWHEEL||message==WM_VSCROLL||message==WM_HSCROLL||message==WM_CANCELMODE||
         message==WM_KEYDOWN||message==LVM_SCROLL||message==LVM_ENSUREVISIBLE)CancelTaskListTip();
@@ -2532,8 +2714,20 @@ static LRESULT CALLBACK ListProcedure(HWND window, UINT message, WPARAM wp, LPAR
         g_flash_released=GetTickCount64();g_flash_release_opacity=1;
         ShowTaskContextMenu(point);return 0;
     }
-    if(message==WM_KEYDOWN&&wp==VK_ESCAPE&&ListView_GetSelectedCount(window)){
-        ListView_SetItemState(window,-1,0,LVIS_SELECTED);InvalidateRect(window,NULL,FALSE);return 0;
+    if(message==WM_KEYDOWN&&wp==VK_ESCAPE&&ClearTaskSelection())return 0;
+    if(message==WM_LBUTTONUP&&g_pressed_indicator_kind!=TASK_ROW_ACTION_NONE){
+        int pressed=g_pressed_indicator_task;
+        TaskRowAction action=g_pressed_indicator_kind;
+        g_pressed_indicator_task=-1;g_pressed_indicator_kind=TASK_ROW_ACTION_NONE;
+        g_pressed_status_task=-1;
+        InvalidateRect(window,NULL,FALSE);
+        if(GetCapture()==window)ReleaseCapture();
+        POINT point={GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};int task;
+        if(TaskRowActionAtPoint(point,&task)==action&&task==pressed){
+            if(action==TASK_ROW_ACTION_FOLDER)OpenTaskFolder(pressed);
+            else NotifyTaskListClick(window,NM_CLICK,point);
+        }
+        return 0;
     }
     if(message==WM_LBUTTONDOWN || message==WM_LBUTTONDBLCLK || message==WM_RBUTTONDOWN){
         LVHITTESTINFO hit={0};hit.pt.x=(short)LOWORD(lp);hit.pt.y=(short)HIWORD(lp);
@@ -2556,25 +2750,28 @@ static LRESULT CALLBACK ListProcedure(HWND window, UINT message, WPARAM wp, LPAR
             g_task_click_pending=FALSE;return 0;
         }
         if(row<0&&message==WM_LBUTTONDOWN){
-            g_task_click_pending=FALSE;
-            ListView_SetItemState(window,-1,0,LVIS_SELECTED);CloseTaskPopover();
-            InvalidateRect(window,NULL,FALSE);return 0;
+            ClearTaskSelection();CloseTaskPopover();return 0;
         }
-        int status_task=StatusTaskAtPoint(hit.pt),note_task=NoteIndicatorTaskAtPoint(hit.pt),comment_task=CommentIndicatorTaskAtPoint(hit.pt);
-        if(StatusMarkAtPoint(hit.pt)>=0){
-            /* Dot opens information only; never press a transition or flash the row. */
-        } else if(status_task>=0){
-            g_pressed_status_task=g_status_pulse_task=status_task;g_status_pulse_started=GetTickCount64();
-            SetTimer(window,4,16,NULL);InvalidateRect(window,NULL,FALSE);UpdateWindow(window);
-        } else if(note_task>=0||comment_task>=0){
-            g_pressed_indicator_task=note_task>=0?note_task:comment_task;
-            g_pressed_indicator_kind=note_task>=0?2:1;
-            InvalidateRect(window,NULL,FALSE);UpdateWindow(window);
-        } else if(note_task<0&&comment_task<0&&row>=0 && ShouldFlashRowCell(hit.iSubItem,status_task>=0) && ListView_GetItem(window,&item)){
+        int action_task;
+        TaskRowAction action=TaskRowActionAtPoint(hit.pt,&action_task);
+        if(action!=TASK_ROW_ACTION_NONE){
+            g_task_click_pending=FALSE;
+            if(message==WM_LBUTTONDOWN){
+                g_pressed_indicator_task=action_task;g_pressed_indicator_kind=action;
+                if(action==TASK_ROW_ACTION_STATUS_MENU){
+                    g_pressed_status_task=g_status_pulse_task=action_task;g_status_pulse_started=GetTickCount64();
+                    SetTimer(window,4,16,NULL);
+                }
+                SetCapture(window);
+                InvalidateRect(window,NULL,FALSE);
+            }
+            return 0;
+        }
+        if(row>=0&&ShouldFlashRowCell(hit.iSubItem,FALSE)&&ListView_GetItem(window,&item)){
             g_flash_task=(int)item.lParam;g_flash_button=VK_LBUTTON;
             g_flash_started=GetTickCount64();g_flash_released=0;
             SetTimer(window,2,16,NULL);
-            if(hit.iSubItem!=1&&!(wp&(MK_CONTROL|MK_SHIFT))){
+            if(!(wp&(MK_CONTROL|MK_SHIFT))){
                 if(message==WM_LBUTTONDOWN){
                     BeginTaskListDrag(row,TASK_DRAG_SELECT,hit.pt);
                     g_task_click_time=(DWORD)GetMessageTime();g_task_click_pending=TRUE;
@@ -2584,7 +2781,7 @@ static LRESULT CALLBACK ListProcedure(HWND window, UINT message, WPARAM wp, LPAR
         }
     } else if(ShouldClearStatusPress(message)){
         if(g_pressed_status_task>=0){g_pressed_status_task=-1;InvalidateRect(window,NULL,FALSE);UpdateWindow(window);}
-        if(g_pressed_indicator_task>=0){g_pressed_indicator_task=-1;g_pressed_indicator_kind=0;InvalidateRect(window,NULL,FALSE);}
+        if(g_pressed_indicator_task>=0){g_pressed_indicator_task=-1;g_pressed_indicator_kind=TASK_ROW_ACTION_NONE;InvalidateRect(window,NULL,FALSE);}
         if(g_flash_task>=0 && !g_flash_released){
             ULONGLONG now=GetTickCount64();g_flash_release_opacity=FlashOpacity(now);g_flash_released=now;
         }
@@ -2659,12 +2856,13 @@ static LRESULT CALLBACK ListProcedure(HWND window, UINT message, WPARAM wp, LPAR
         }
         if(row>=0){RECT row_bounds;if(!ListView_GetItemRect(window,row,&row_bounds,LVIR_BOUNDS)||hit.pt.y<row_bounds.top||hit.pt.y>=row_bounds.bottom)row=-1;}
         BOOL status=inside&&(StatusTaskAtPoint(hit.pt)>=0||StatusMarkAtPoint(hit.pt)>=0),key=row>=0&&hit.iSubItem==1,title=row>=0&&hit.iSubItem==2,note=inside&&NoteIndicatorTaskAtPoint(hit.pt)>=0,comment=inside&&CommentIndicatorTaskAtPoint(hit.pt)>=0;
-        if(row!=g_hover_row||status!=g_hover_status||key!=g_hover_key||title!=g_hover_title||note!=g_hover_note||comment!=g_hover_comment){g_hover_row=row;g_hover_status=status;g_hover_key=key;g_hover_title=title;g_hover_note=note;g_hover_comment=comment;InvalidateRect(window,NULL,FALSE);}
+        BOOL folder=inside&&TaskFolderAtPoint(hit.pt)>=0;
+        if(row!=g_hover_row||status!=g_hover_status||key!=g_hover_key||title!=g_hover_title||note!=g_hover_note||comment!=g_hover_comment||folder!=g_hover_folder){g_hover_row=row;g_hover_status=status;g_hover_key=key;g_hover_title=title;g_hover_note=note;g_hover_comment=comment;g_hover_folder=folder;InvalidateRect(window,NULL,FALSE);}
         TRACKMOUSEEVENT track={sizeof(track),TME_LEAVE,window,0};TrackMouseEvent(&track);
-    } else if(message==WM_MOUSELEAVE){g_hover_row=-1;g_hover_status=g_hover_key=g_hover_title=g_hover_note=g_hover_comment=FALSE;InvalidateRect(window,NULL,FALSE);}
+    } else if(message==WM_MOUSELEAVE){g_hover_row=-1;g_hover_status=g_hover_key=g_hover_title=g_hover_note=g_hover_comment=g_hover_folder=FALSE;InvalidateRect(window,NULL,FALSE);}
     else if(message==WM_SETCURSOR){
         POINT cursor;int row=-1;GetCursorPos(&cursor);ScreenToClient(window,&cursor);
-        if(g_hover_status||g_hover_key||g_hover_title||g_hover_note||g_hover_comment||TaskQuickMarkAtPoint(cursor,&row)>=0){SetCursor(LoadCursorW(NULL,IDC_HAND));return TRUE;}
+        if(g_hover_status||g_hover_key||g_hover_title||g_hover_note||g_hover_comment||g_hover_folder||TaskQuickMarkAtPoint(cursor,&row)>=0){SetCursor(LoadCursorW(NULL,IDC_HAND));return TRUE;}
     }
     return DefSubclassProc(window,message,wp,lp);
 }
@@ -3280,6 +3478,9 @@ static void ShowTaskContextMenu(POINT screen_point)
     BOOL has_url=JiraGetUrl(base,_countof(base))&&BuildTaskUrl(base,key,url,_countof(url));
     BOOL has_note=g_tasks[task_index].local_note&&g_tasks[task_index].local_note[0];
     BOOL has_comments=g_tasks[task_index].latest_comment_id&&g_tasks[task_index].latest_comment_id[0];
+    wchar_t folder_setting[17];
+    BOOL folder_allowed=!group&&TaskFolderSettingKey(key,folder_setting);
+    BOOL has_folder=folder_allowed&&TaskFolderPath(&g_tasks[task_index]);
     ULONGLONG bookmark_identity=g_bookmark_identity_generation;
     ULONGLONG dimming_identity=g_dimmed_generation;
     HMENU menu=CreateNativeMenu();
@@ -3289,6 +3490,13 @@ static void ShowTaskContextMenu(POINT screen_point)
         has_note?(g_russian?L"Изменить заметку":L"Edit note"):(g_russian?L"Добавить заметку":L"Add note"));
     AddNativeMenuItem(menu,MF_STRING|(group?MF_GRAYED:0),IDM_TASK_COMMENTS,
         has_comments?(g_russian?L"Комментарии Jira…":L"Jira comments…"):(g_russian?L"Написать Jira комментарий":L"Add comment"));
+    if(folder_allowed){
+        AddNativeMenuItem(menu,MF_SEPARATOR,0,NULL);
+        if(has_folder)AddNativeMenuItem(menu,MF_STRING,IDM_TASK_FOLDER_OPEN,g_russian?L"Открыть папку":L"Open folder");
+        AddNativeMenuItem(menu,MF_STRING,IDM_TASK_FOLDER_PICK,has_folder?(g_russian?L"Заменить папку…":L"Replace folder…"):
+            (g_russian?L"Привязать папку…":L"Link folder…"));
+        if(has_folder)AddNativeMenuItem(menu,MF_STRING,IDM_TASK_FOLDER_CLEAR,g_russian?L"Убрать ярлык папки":L"Remove folder shortcut");
+    }
     AddNativeMenuItem(menu,MF_SEPARATOR,0,NULL);
     const NativeTaskMarkStore stores[]={TASK_MARK_PINNED,TASK_MARK_DIMMED,TASK_MARK_BOOKMARKS};
     const UINT commands[]={IDM_TASK_PIN,IDM_TASK_DIM,IDM_TASK_BOOKMARK};
@@ -3323,14 +3531,20 @@ static void ShowTaskContextMenu(POINT screen_point)
         free(summary);return;
     }
     free(summary);
+    if(command==IDM_TASK_FOLDER_OPEN||command==IDM_TASK_FOLDER_PICK||command==IDM_TASK_FOLDER_CLEAR){
+        if(!folder_allowed||bookmark_identity!=g_bookmark_identity_generation)return;
+        if(command==IDM_TASK_FOLDER_OPEN)OpenTaskFolder(TaskByKey(key));
+        if(command==IDM_TASK_FOLDER_PICK)PickTaskFolder(key,bookmark_identity);
+        if(command==IDM_TASK_FOLDER_CLEAR&&!SaveTaskFolder(key,NULL))TaskFolderSaveError();
+        return;
+    }
     if(command!=IDM_TASK_NOTE&&command!=IDM_TASK_COMMENTS)return;
     task_index=TaskByKey(key);if(task_index<0)return;
     MarkTaskSeen(task_index);
     for(int i=0;i<ListView_GetItemCount(g_list);i++)if(TaskIndexAtRow(i)==task_index){
         ListView_EnsureVisible(g_list,i,FALSE);
-        RECT icon;BOOL found=command==IDM_TASK_NOTE?NoteIndicatorRectForRow(i,&icon):CommentIndicatorRectForRow(i,&icon);
-        if(!found)found=PopoverFallbackAnchorForRow(i,&icon);
-        if(found)OpenTaskPopover(task_index,command==IDM_TASK_NOTE?2:1,icon);
+        int kind=command==IDM_TASK_NOTE?2:1;RECT anchor;
+        if(TaskPopoverAnchorForRow(i,kind,&anchor))OpenTaskPopover(task_index,kind,anchor);
         break;
     }
 }
@@ -3889,9 +4103,7 @@ static BOOL FindPopoverAnchorRect(const TaskPopover *popover,RECT *screen_icon)
     for(int row=0;task_index>=0&&row<ListView_GetItemCount(g_list);row++){
         if(TaskIndexAtRow(row)!=task_index)continue;
         RECT icon;
-        BOOL found=popover->kind==1?CommentIndicatorRectForRow(row,&icon):NoteIndicatorRectForRow(row,&icon);
-        if(!found)found=PopoverFallbackAnchorForRow(row,&icon);
-        if(!found)return FALSE;
+        if(!TaskPopoverAnchorForRow(row,popover->kind,&icon))return FALSE;
         POINT points[2]={{icon.left,icon.top},{icon.right,icon.bottom}};
         MapWindowPoints(g_list,NULL,points,2);
         *screen_icon=(RECT){points[0].x,points[0].y,points[1].x,points[1].y};
@@ -4676,6 +4888,7 @@ static BOOL InstallSnapshot(JiraSnapshot *snapshot)
     if(!new_state_loaded)newly_arrived=0;
     free(keys);free(reporter_only);
     int status_count=g_status_count;
+    BOOL same_scope=NativeStatusSameScope(&g_snapshot,snapshot);
     wchar_t status_ids[64][80],status_names[64][128];int categories[64];
     memcpy(status_ids,g_status_ids,sizeof(status_ids));memcpy(status_names,g_status_names,sizeof(status_names));
     memcpy(categories,g_status_categories,sizeof(categories));
@@ -4698,6 +4911,13 @@ static BOOL InstallSnapshot(JiraSnapshot *snapshot)
         items[i].due_date=source->due_date;
         items[i].created_utc=source->created_utc;
         int old_index=TaskByKey(source->key);
+        if(old_index>=0&&same_scope){
+            items[i].folder_unavailable=g_tasks[old_index].folder_unavailable;
+            items[i].folder_recheck=g_tasks[old_index].folder_recheck||g_tasks[old_index].folder_watch;
+            items[i].folder_revision=g_tasks[old_index].folder_revision;
+            items[i].folder_checked_at=g_tasks[old_index].folder_checked_at;
+            items[i].folder_shake_started=g_tasks[old_index].folder_shake_started;
+        }
         /* Only previously excluded authors' historical comments are a baseline. */
         if(NativeCommentIsRevealedHistory(g_settings_path,source->latest_comment_email,source->latest_comment_created))
             NativeCommentMarkSeen(g_settings_path,snapshot->account,source->key,source->latest_comment_id);
@@ -4730,8 +4950,8 @@ static BOOL InstallSnapshot(JiraSnapshot *snapshot)
     free(g_status_writes.items);g_status_writes=(NativeStatusWrites){0};
     g_flash_task=-1;KillTimer(g_list,2);g_status_pulse_task=-1;KillTimer(g_list,4);KillTimer(g_list,7);
     g_comment_attention_animating=FALSE;
-    g_pressed_indicator_task=-1;g_pressed_indicator_kind=0;g_context_task=-1;
-    g_hover_row=-1;g_hover_status=g_hover_key=g_hover_title=g_hover_note=g_hover_comment=FALSE;
+    g_pressed_indicator_task=-1;g_pressed_indicator_kind=TASK_ROW_ACTION_NONE;g_context_task=-1;
+    g_hover_row=-1;g_hover_status=g_hover_key=g_hover_title=g_hover_note=g_hover_comment=g_hover_folder=FALSE;
     GetLocalTime(&g_updated_time);RefreshTaskList();UpdateTooltips();
     for(TaskPopover *popover=g_detached_popovers;popover;popover=popover->next){
         if(popover->kind!=1)continue;
@@ -5102,7 +5322,7 @@ static void ShowTrayMenu(void)
 static void CreateTaskList(void)
 {
     g_list = CreateWindowExW(0, WC_LISTVIEWW, L"",
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | LVS_REPORT | LVS_SHOWSELALWAYS,
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_CLIPSIBLINGS | LVS_REPORT | LVS_SHOWSELALWAYS,
         0, 0, 0, 0, g_window, (HMENU)(INT_PTR)IDC_TASKS, g_instance, NULL);
     ListView_SetExtendedListViewStyle(g_list,
         LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
@@ -5297,6 +5517,7 @@ static LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM w_para
         return 0;
 
     case WM_SYSCOMMAND:
+        if((w_param&0xfff0)==SC_MINIMIZE)RememberDesktopWidgetMainFrame(window);
         if((w_param&0xfff0)==SC_MINIMIZE&&CaptureDesktopWidgetTransition(window)){
             BOOL disable=TRUE;
             if(SUCCEEDED(DwmSetWindowAttribute(window,DWMWA_TRANSITIONS_FORCEDISABLED,&disable,sizeof(disable)))){
@@ -5310,10 +5531,14 @@ static LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM w_para
         break;
 
     case WM_SIZE:{
+        CloseTaskFolderNotice();
         BOOL minimized=w_param==SIZE_MINIMIZED;
         BOOL just_minimized=minimized&&g_desktop_widget_main_shown&&IsWindowVisible(window);
         g_desktop_widget_main_shown=!minimized&&!IsIconic(window)&&IsWindowVisible(window);
-        if(g_desktop_widget_main_shown)HideDesktopWidget();
+        if(g_desktop_widget_main_shown){
+            RememberDesktopWidgetMainFrame(window);
+            HideDesktopWidget();
+        }
         if(g_popover.window)SendMessageW(g_popover.window,WM_CLOSE,0,0);
         if(g_list)SendMessageW(g_list,WM_SETREDRAW,FALSE,0);
         LayoutControls(LOWORD(l_param), HIWORD(l_param));
@@ -5332,10 +5557,16 @@ static LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM w_para
             PostMessageW(window,WM_INITIAL_LOAD,0,0);LayoutInitialView();
         }
         if(!w_param){
+            CloseTaskFolderNotice();
             KillTimer(g_list,9);
+            StopTaskFolderReveal();
+            StopTaskFolderShake();
             RowLiftClear(FALSE);
             KillTimer(g_list,7);g_comment_attention_visible=g_comment_attention_animating=FALSE;
         }
+        break;
+    case WM_ACTIVATE:
+        if(LOWORD(w_param)==WA_INACTIVE)CloseTaskFolderNotice();
         break;
     case WM_INITIAL_LOAD:
         TryInitialRefresh();LayoutInitialView();
@@ -5354,6 +5585,7 @@ static LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM w_para
         return 0;
 
     case WM_MOVE:
+        RememberDesktopWidgetMainFrame(window);
         CloseStatusMark();
         if(g_popover.window)SendMessageW(g_popover.window,WM_CLOSE,0,0);
         RepositionAnchoredTaskPopovers();
@@ -5377,6 +5609,14 @@ static LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM w_para
         return 0;
     }
 
+    case WM_NCLBUTTONDOWN:
+        /* Preserve the native title bar's drag handling. */
+        if(w_param==HTCAPTION)ClearTaskSelection();
+        break;
+    case WM_LBUTTONDOWN:
+        ClearTaskSelection();
+        break;
+
     case WM_PRINTCLIENT:
     case WM_PAINT: {
         PAINTSTRUCT paint;
@@ -5394,17 +5634,20 @@ static LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM w_para
     }
 
     case WM_TIMER:
-        if(w_param==944){CompletionFeedbackTick(GetTickCount64());UpdateLastUpdated();}
+        if(w_param==TASK_FOLDER_WATCH_TIMER)TickTaskFolderWatches();
+        else if(w_param==944){CompletionFeedbackTick(GetTickCount64());UpdateLastUpdated();}
         else if(w_param==945)ProgressFeedbackTick(GetTickCount64());
         else if(w_param==946)RowLiftTick(GetTickCount64());
         else if(w_param==947)SwitchSyncTick(GetTickCount64());
         else if(w_param==785){g_bookmark_notice_until=0;KillTimer(window,785);BookmarkPresent();UpdateLastUpdated();}
         else if(w_param==6)AnimateFooterTick();
         else if(w_param==3){AutomaticRefreshTick();UpdateUiAutoTick();}
-        else {UpdateTimer();if(w_param==1){UpdateCommentAttention(GetTickCount64());UpdateDueDateDay();}}
+        else {UpdateTimer();if(w_param==1){UpdateCommentAttention(GetTickCount64());UpdateDueDateDay();CheckVisibleTaskFolders();}}
         return 0;
 
     case WM_IMAGE_READY:ImageViewerFinish((ImageViewerState*)l_param);return 0;
+    case WM_TASK_FOLDER_PROBED:
+        FinishTaskFolderProbe((TaskFolderProbe*)l_param);CheckVisibleTaskFolders();return 0;
     case WM_JIRA_RESULT:
         FinishJiraJob((JiraJob*)l_param);return 0;
     case WM_COMPLETION_CLOSED:CompletionCollectClosed();return 0;
@@ -5496,6 +5739,7 @@ static LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM w_para
                 else if(kind==TASK_TIP_COMMENT)
                     wcscpy_s(g_summary_tip,_countof(g_summary_tip),g_russian?L"Открыть комментарии Jira":L"Open Jira comments");
                 else if(kind==TASK_TIP_NOTE)TaskNoteInfoTip(row,g_summary_tip,_countof(g_summary_tip));
+                else if(kind==TASK_TIP_FOLDER)TaskFolderInfoTip(row,g_summary_tip,_countof(g_summary_tip));
                 else if(kind==TASK_TIP_DUE)TaskDueDateInfoTip(row,g_summary_tip,_countof(g_summary_tip));
                 else if(kind==TASK_TIP_KEY)wcscpy_s(g_summary_tip,_countof(g_summary_tip),g_russian?L"Открыть в Jira":L"Open in Jira");
                 else if(kind==TASK_TIP_TITLE)TaskSummaryInfoTip(row,g_summary_tip,_countof(g_summary_tip));
@@ -5522,16 +5766,17 @@ static LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM w_para
             g_task_click_pending=FALSE;
             if(!quick||g_bookmarks.editing)return 0;
             NMITEMACTIVATE *activate = (NMITEMACTIVATE *)l_param;
-            BOOL status_pill=StatusTaskAtPoint(activate->ptAction)>=0,note_indicator=NoteIndicatorTaskAtPoint(activate->ptAction)>=0,
-                comment_indicator=CommentIndicatorTaskAtPoint(activate->ptAction)>=0;
+            int task;
             /* The status gutter stays read-only after opening removes its dot. */
-            if(activate->iSubItem!=1&&activate->iSubItem!=STATUS_COLUMN&&!status_pill&&!note_indicator&&!comment_indicator&&StatusMarkAtPoint(activate->ptAction)<0&&activate->iSubItem!=COMMENTS_COLUMN)
+            if(activate->iSubItem!=1&&activate->iSubItem!=STATUS_COLUMN&&activate->iSubItem!=COMMENTS_COLUMN&&
+                TaskRowActionAtPoint(activate->ptAction,&task)==TASK_ROW_ACTION_NONE)
                 ActivateTask(TaskIndexAtRow(activate->iItem));
             return 0;
         }
         if (header->idFrom == IDC_TASKS && header->code == NM_CLICK) {
             if(g_bookmarks.editing)return 0;
             NMITEMACTIVATE *activate = (NMITEMACTIVATE *)l_param;
+            if(TaskFolderAtPoint(activate->ptAction)>=0)return 0;
             if(StatusMarkAtPoint(activate->ptAction)>=0){OpenStatusMark(activate->iItem);return 0;}
             int note_task=NoteIndicatorTaskAtPoint(activate->ptAction);
             int comment_task=CommentIndicatorTaskAtPoint(activate->ptAction);
@@ -5540,7 +5785,7 @@ static LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM w_para
             if(comment_task>=0){
                 RECT icon;if(CommentIndicatorRectForRow(activate->iItem,&icon))OpenTaskPopover(comment_task,1,icon);
             } else if(note_task>=0){
-                RECT icon;if(NoteIndicatorRectForRow(activate->iItem,&icon))OpenTaskPopover(note_task,2,icon);
+                RECT anchor;if(TaskPopoverAnchorForRow(activate->iItem,2,&anchor))OpenTaskPopover(note_task,2,anchor);
             } else if (activate->iItem >= 0 && activate->iSubItem == STATUS_COLUMN) {
                 CloseTaskPopover();
                 int task_index=StatusTaskAtPoint(activate->ptAction);
@@ -5634,6 +5879,10 @@ static LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM w_para
         break;
 
     case WM_DESTROY:
+        CloseTaskFolderNotice();
+        StopTaskFolderReveal();
+        StopTaskFolderShake();
+        if(g_folder_drop_registered){RevokeDragDrop(g_list);g_folder_drop_registered=FALSE;}
         CancelDesktopWidgetTransition();
         if(g_desktop_widget)DestroyWindow(g_desktop_widget);
         CloseStatusMark();
@@ -5754,23 +6003,28 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR command_line, 
         return 2;
     }
 
+    BOOL ole_ready=SUCCEEDED(OleInitialize(NULL));
+    if(ole_ready)g_folder_drop_registered=SUCCEEDED(RegisterDragDrop(g_list,&g_folder_drop_target.target));
     ShowWindow(g_window, wcsstr(command_line,L"--startup")?SW_HIDE:SW_SHOWNORMAL);
     UpdateWindow(g_window);
 
     MSG message;
     while (GetMessageW(&message, NULL, 0, 0) > 0) {
+        if(HandleTaskFolderNoticeMessage(&message))continue;
         if(HandleCompletionDialogMessage(&message))continue;
         if(u_details&&(message.hwnd==u_details||IsChild(u_details,message.hwnd))&&IsDialogMessageW(u_details,&message))continue;
         if(s_advanced_window&&(message.hwnd==s_advanced_window||IsChild(s_advanced_window,message.hwnd))&&IsDialogMessageW(s_advanced_window,&message))continue;
         if(s_window&&(message.hwnd==s_window||IsChild(s_window,message.hwnd))&&IsDialogMessageW(s_window,&message))continue;
         if(HandleTaskPopoverDialogMessage(&message))continue;
         if(HandleBookmarkKeyMessage(&message))continue;
+        if(HandleTaskSelectionKeyMessage(&message))continue;
         if (!IsDialogMessageW(g_window, &message)) {
             TranslateMessage(&message);
             DispatchMessageW(&message);
         }
     }
 
+    if(ole_ready)OleUninitialize();
     NativeLifecycleStop(&g_lifecycle,L"message_loop_exit");
     if (mutex) CloseHandle(mutex);
     return (int)message.wParam;

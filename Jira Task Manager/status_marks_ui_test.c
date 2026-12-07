@@ -16,6 +16,12 @@ static int WINAPI MarkFixtureMessage(HWND owner,LPCWSTR text,LPCWSTR title,UINT 
 #include "status_alert_test.c"
 #undef ShowWindow
 static int MarkRow(void){for(int i=0;i<ListView_GetItemCount(g_list);i++)if(!wcscmp(g_tasks[TaskIndexAtRow(i)].key,L"PDES-6487"))return i;return -1;}
+static LRESULT CALLBACK MarkFixtureOwner(HWND window,UINT message,WPARAM wp,LPARAM lp,UINT_PTR id,DWORD_PTR data)
+{
+    if(message==WM_NOTIFY&&((NMHDR*)lp)->idFrom==IDC_TASKS&&((NMHDR*)lp)->code==NM_CLICK)
+        return WindowProcedure(window,message,wp,lp);
+    return DefSubclassProc(window,message,wp,lp);
+}
 static void CaptureNativeMarks(const wchar_t *path)
 {
     int width=D(900),height=D(230);BITMAPINFO info={0};info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);info.bmiHeader.biWidth=width;info.bmiHeader.biHeight=-height;info.bmiHeader.biPlanes=1;info.bmiHeader.biBitCount=32;
@@ -37,6 +43,7 @@ int main(int argc,char **argv)
     INITCOMMONCONTROLSEX common={sizeof(common),ICC_LISTVIEW_CLASSES|ICC_STANDARD_CLASSES};assert(InitCommonControlsEx(&common));
     wchar_t temp[MAX_PATH];GetTempPathW(MAX_PATH,temp);assert(GetTempFileNameW(temp,L"sui",0,g_settings_path));
     g_window=CreateWindowW(L"STATIC",L"",WS_POPUP,30000,30000,900,600,NULL,NULL,g_instance,NULL);assert(g_window);CreateControls();
+    assert(SetWindowSubclass(g_window,MarkFixtureOwner,1,0));
     statuses(L"review",L"In Review",L"progress",FALSE);statuses(L"upload",L"Upload project",L"progress",TRUE);
     if(argc>1){g_dpi=96;g_density=1;for(int dark=0;dark<2;dark++){g_dark=dark;UpdateFonts();RecreateBrushes();statuses(L"review",L"In Review",L"progress",FALSE);statuses(L"upload",L"Upload project",L"progress",FALSE);RefreshTaskList();CaptureNativeMarks(dark?L"bin/status-marks-native-dark.bmp":L"bin/status-marks-native-light.bmp");}}
     for(int dpi=96;dpi<=192;dpi+=48)for(int density=0;density<2;density++)for(int dark=0;dark<2;dark++){
@@ -48,10 +55,13 @@ int main(int argc,char **argv)
         if(text_width<label.cx)fprintf(stderr,"Status label: dpi=%d density=%d available=%d measured=%ld\n",dpi,density,text_width,label.cx);
         assert(text_width>=label.cx&&"The marker must not truncate a normally fitting status label");
         POINT p={(mark.left+mark.right)/2,(mark.top+mark.bottom)/2};assert(StatusMarkAtPoint(p)>=0&&StatusTaskAtPoint(p)<0);
-        g_jira_busy=FALSE;NMITEMACTIVATE click={.hdr={g_list,IDC_TASKS,NM_CLICK},.iItem=row,.iSubItem=STATUS_COLUMN,.ptAction=p};
-        WindowProcedure(g_window,WM_NOTIFY,IDC_TASKS,(LPARAM)&click);assert(g_status_mark_window&&!g_jira_busy);
+        g_jira_busy=FALSE;LPARAM click_point=MAKELPARAM(p.x,p.y);
+        SendMessageW(g_list,WM_LBUTTONDOWN,MK_LBUTTON,click_point);SendMessageW(g_list,WM_LBUTTONUP,0,click_point);
+        assert(g_status_mark_window&&!g_jira_busy&&!ListView_GetSelectedCount(g_list));
         assert(!NativeStatusMarksFind(&g_status_marks,L"PDES-6487")&&"Opening the change marks it read without an extra acknowledgement action");
-        HWND popup=g_status_mark_window;g_updated_time.wYear=2026;g_jira_stale=FALSE;int jobs=mark_job_attempts;click.hdr.code=NM_DBLCLK;WindowProcedure(g_window,WM_NOTIFY,IDC_TASKS,(LPARAM)&click);assert(mark_job_attempts==jobs&&!g_jira_busy&&"A double-click on an acknowledged marker must never attempt a Jira action");
+        HWND popup=g_status_mark_window;g_updated_time.wYear=2026;g_jira_stale=FALSE;int jobs=mark_job_attempts;
+        NMITEMACTIVATE double_click={.hdr={g_list,IDC_TASKS,NM_DBLCLK},.iItem=row,.iSubItem=STATUS_COLUMN,.ptAction=p};
+        WindowProcedure(g_window,WM_NOTIFY,IDC_TASKS,(LPARAM)&double_click);assert(mark_job_attempts==jobs&&!g_jira_busy&&"A double-click on an acknowledged marker must never attempt a Jira action");
         SendMessageW(popup,WM_KEYDOWN,VK_ESCAPE,0);assert(!g_status_mark_window&&!StatusMarkRectForRow(row,&mark));
     }
     statuses(L"review",L"In Review",L"progress",FALSE);statuses(L"upload",L"Upload project",L"progress",FALSE);

@@ -3,6 +3,7 @@
 #include <stdio.h>
 static UINT command=2355;static BOOL dimmed_expected;static int warnings;
 static BOOL expect_reset_menu;
+static BOOL expect_folder_menu;
 static void (*during_menu)(void);
 static wchar_t capture_directory[MAX_PATH];
 static BOOL check_title_font;
@@ -20,22 +21,324 @@ static BOOL WINAPI KeyMeasureFixture(HDC dc,LPCWSTR text,int count,LPSIZE size){
 }
 static BOOL WINAPI MenuFixture(HMENU,UINT,int,int,int,HWND,const RECT*);
 static int WINAPI ErrorFixture(HWND w,LPCWSTR t,LPCWSTR c,UINT f){warnings++;return IDOK;}
+static UINT nonclient_clicks;
+static ULONGLONG folder_fixture_time;
+static BOOL folder_fixture_reduce_motion;
+static ULONGLONG WINAPI FolderFixtureClock(void)
+{
+    return folder_fixture_time?folder_fixture_time:GetTickCount64();
+}
+static BOOL WINAPI FolderFixtureParameters(UINT action,UINT parameter,PVOID value,UINT flags)
+{
+    if(folder_fixture_time&&action==SPI_GETCLIENTAREAANIMATION){*(BOOL*)value=!folder_fixture_reduce_motion;return TRUE;}
+    return SystemParametersInfoW(action,parameter,value,flags);
+}
+static int folder_opens;
+static wchar_t opened_folder[4096];
+static HINSTANCE WINAPI OpenFolderFixture(HWND owner,LPCWSTR verb,LPCWSTR path,LPCWSTR parameters,LPCWSTR directory,INT show)
+{
+    ++folder_opens;wcscpy_s(opened_folder,_countof(opened_folder),path);
+    return (HINSTANCE)(INT_PTR)33;
+}
+static LRESULT WINAPI DefaultWindowFixture(HWND window,UINT message,WPARAM wp,LPARAM lp)
+{
+    if(message==WM_NCLBUTTONDOWN){++nonclient_clicks;return 0;}
+    return DefWindowProcW(window,message,wp,lp);
+}
 #define TrackPopupMenu MenuFixture
 #define MessageBoxW ErrorFixture
 #define DrawTextW TitleDrawFixture
 #define GetTextExtentPoint32W KeyMeasureFixture
+#define DefWindowProcW DefaultWindowFixture
+#define ShellExecuteW OpenFolderFixture
+#define GetTickCount64 FolderFixtureClock
+#define SystemParametersInfoW FolderFixtureParameters
 #include "native.c"
 #undef MessageBoxW
+#undef DefWindowProcW
+#undef ShellExecuteW
+#undef GetTickCount64
+#undef SystemParametersInfoW
 
 static BOOL WINAPI MenuFixture(HMENU menu,UINT flags,int x,int y,int reserved,HWND owner,const RECT *rect){
     MENUITEMINFOW info={.cbSize=sizeof(info),.fMask=MIIM_DATA};
     if(expect_reset_menu){assert(GetMenuItemInfoW(menu,IDM_MARK_RESET_PINNED,FALSE,&info));return command;}
+    if(expect_folder_menu){
+        assert(GetMenuItemInfoW(menu,IDM_TASK_FOLDER_PICK,FALSE,&info)&&"A task must offer a folder picker from its menu");
+        for(int i=0;i<GetMenuItemCount(menu);i++){
+            assert(GetMenuItemInfoW(menu,i,TRUE,&info));
+            PopupItem *item=(PopupItem*)info.dwItemData;
+            assert(item&&!wcsstr(item->text,L"Анимация")&&!wcsstr(item->text,L"Animation"));
+        }
+        if(command==IDM_TASK_FOLDER_CLEAR){
+            assert(GetMenuItemInfoW(menu,IDM_TASK_FOLDER_OPEN,FALSE,&info));
+            assert(GetMenuItemInfoW(menu,IDM_TASK_FOLDER_CLEAR,FALSE,&info));
+            return command;
+        }
+        return 0;
+    }
     assert(GetMenuItemInfoW(menu,2355,FALSE,&info)&&"Context menu must expose dimming");
     PopupItem *item=(PopupItem*)info.dwItemData;assert(item&&!item->disabled);
     const wchar_t *expected=dimmed_expected?(g_russian?L"Обычный вид":L"Normal appearance"):(g_russian?L"Приглушить":L"Dim");
     assert(!wcscmp(item->text,expected));if(during_menu)during_menu();return command;
 }
 static POINT PointFor(int row){RECT r;assert(ListView_GetItemRect(g_list,row,&r,LVIR_BOUNDS));POINT p={D(65),(r.top+r.bottom)/2};ClientToScreen(g_list,&p);return p;}
+
+typedef struct { IDataObject object;const wchar_t *first,*second; } FolderFixtureData;
+static HRESULT STDMETHODCALLTYPE FolderFixtureGetData(IDataObject *self,FORMATETC *format,STGMEDIUM *medium)
+{
+    if(format->cfFormat!=CF_HDROP||!(format->tymed&TYMED_HGLOBAL))return DV_E_FORMATETC;
+    FolderFixtureData *fixture=(FolderFixtureData*)self;
+    size_t first=wcslen(fixture->first)+1,second=fixture->second?wcslen(fixture->second)+1:0;
+    HGLOBAL memory=GlobalAlloc(GMEM_MOVEABLE|GMEM_ZEROINIT,sizeof(DROPFILES)+(first+second+1)*sizeof(wchar_t));
+    if(!memory)return E_OUTOFMEMORY;
+    DROPFILES *drop=GlobalLock(memory);
+    if(!drop){GlobalFree(memory);return E_OUTOFMEMORY;}
+    drop->pFiles=sizeof(*drop);drop->fWide=TRUE;
+    wchar_t *paths=(wchar_t*)(drop+1);
+    wmemcpy(paths,fixture->first,first);
+    if(second)wmemcpy(paths+first,fixture->second,second);
+    GlobalUnlock(memory);
+    *medium=(STGMEDIUM){.tymed=TYMED_HGLOBAL,.hGlobal=memory};
+    return S_OK;
+}
+static DWORD FolderIconPixels(int row,RECT area)
+{
+    RECT client;assert(GetClientRect(g_list,&client));
+    HDC screen=GetDC(g_list),memory=CreateCompatibleDC(screen);
+    HBITMAP image=CreateCompatibleBitmap(screen,client.right,client.bottom);
+    assert(memory&&image);
+    HGDIOBJ old=SelectObject(memory,image);
+    NMLVCUSTOMDRAW draw={.nmcd={.dwDrawStage=CDDS_ITEMPREPAINT,.hdc=memory,.dwItemSpec=(DWORD_PTR)row}};
+    assert(DrawListCustom(&draw)==CDRF_SKIPDEFAULT);
+    DWORD pixels=0;
+    for(int y=area.top;y<area.bottom;y++)for(int x=area.left;x<area.right;x++){
+        COLORREF pixel=GetPixel(memory,x,y);assert(pixel!=CLR_INVALID);
+        pixels=(pixels*16777619)^pixel;
+    }
+    SelectObject(memory,old);DeleteObject(image);DeleteDC(memory);ReleaseDC(g_list,screen);
+    return pixels;
+}
+static COLORREF FolderIconPixel(int row,POINT point)
+{
+    return FolderIconPixels(row,(RECT){point.x,point.y,point.x+1,point.y+1});
+}
+static TaskFolderProbe *WaitForFolderProbe(void)
+{
+    MSG result;
+    for(int attempt=0;attempt<200;attempt++){
+        if(PeekMessageW(&result,g_window,WM_TASK_FOLDER_PROBED,WM_TASK_FOLDER_PROBED,PM_REMOVE))
+            return (TaskFolderProbe*)result.lParam;
+        Sleep(10);
+    }
+    assert(!"Folder availability result never reached the UI thread");
+    return NULL;
+}
+static void WaitForFolderNotification(void)
+{
+    for(int attempt=0;attempt<100;attempt++){
+        WindowProcedure(g_window,WM_TIMER,TASK_FOLDER_WATCH_TIMER,0);
+        if(g_task_folder_probe_pending)return;
+        Sleep(10);
+    }
+    assert(!"Windows did not signal the watched directory after a rename");
+}
+static void TestTaskFolder(const wchar_t *directory)
+{
+    wchar_t path[MAX_PATH];swprintf(path,_countof(path),L"%ls\\Материалы 日本語",directory);
+    assert(CreateDirectoryW(path,NULL));
+    assert(SUCCEEDED(OleInitialize(NULL)));
+    assert(SUCCEEDED(RegisterDragDrop(g_list,&g_folder_drop_target.target)));
+    IDataObjectVtbl data_vtable={.GetData=FolderFixtureGetData};
+    FolderFixtureData source={.object={&data_vtable},.first=path,.second=directory};
+    IDropTarget *drop=&g_folder_drop_target.target;
+    POINT target=PointFor(0);POINTL point={target.x,target.y};
+    assert(FolderDropRow(point)==0);
+    DWORD effect=DROPEFFECT_LINK|DROPEFFECT_MOVE;
+    assert(SUCCEEDED(FolderDropEnter(drop,&source.object,0,point,&effect))&&effect==DROPEFFECT_NONE);
+    source.second=NULL;source.first=g_settings_path;effect=DROPEFFECT_LINK;
+    assert(SUCCEEDED(FolderDropEnter(drop,&source.object,0,point,&effect))&&effect==DROPEFFECT_NONE);
+    source.first=path;
+    effect=DROPEFFECT_MOVE;
+    assert(SUCCEEDED(FolderDropEnter(drop,&source.object,0,point,&effect))&&effect==DROPEFFECT_NONE);
+    effect=DROPEFFECT_LINK;
+    assert(SUCCEEDED(FolderDropEnter(drop,&source.object,0,point,&effect))&&effect==DROPEFFECT_LINK&&g_folder_drop_row==0);
+    POINT blank={5,3};ClientToScreen(g_list,&blank);effect=DROPEFFECT_LINK;
+    assert(SUCCEEDED(FolderDropOver(drop,0,(POINTL){blank.x,blank.y},&effect))&&effect==DROPEFFECT_NONE&&g_folder_drop_row==-1);
+    ListView_SetItemState(g_list,-1,LVIS_SELECTED,LVIS_SELECTED);
+    effect=DROPEFFECT_LINK;
+    assert(SUCCEEDED(FolderDropCommit(drop,&source.object,0,point,&effect))&&effect==DROPEFFECT_LINK&&g_folder_drop_row==-1);
+    int index=TaskIndexAtRow(0);
+    assert(!wcscmp(TaskFolderPath(&g_tasks[index]),path)&&!TaskFolderPath(&g_tasks[TaskIndexAtRow(1)]));
+    assert(ListView_GetSelectedCount(g_list)==2);
+    TaskItem reloaded={.key=g_tasks[index].key};
+    assert(!wcscmp(TaskFolderPath(&reloaded),path));free(reloaded.folder_path);
+    wchar_t old_identity[256];wcscpy_s(old_identity,_countof(old_identity),g_snapshot.identity.account_id);
+    wcscpy_s(g_snapshot.identity.account_id,256,L"other-folder-fixture");
+    reloaded=(TaskItem){.key=g_tasks[index].key};assert(!TaskFolderPath(&reloaded));
+    wcscpy_s(g_snapshot.identity.account_id,256,old_identity);
+    ClearTaskSelection();
+    NameIndicatorLayout layout;
+    g_tasks[index].latest_comment_id=L"folder-fixture-comment";
+    g_tasks[index].local_note=DuplicateWide(L"folder-fixture-note");
+    assert(NameIndicatorsForRow(0,&layout)&&layout.has_folder&&layout.has_note&&layout.has_comment);
+    assert(layout.folder.right<=layout.comment.left&&layout.comment.right<=layout.note.left);
+    POINT icon={(layout.folder.left+layout.folder.right)/2,(layout.folder.top+layout.folder.bottom)/2};
+    int row=-1;assert(TaskListTipAtPoint(icon,&row)==TASK_TIP_FOLDER&&row==0);
+    LPARAM click=MAKELPARAM(icon.x,icon.y);
+    BOOL original_theme=g_dark;
+    for(int dark=0;dark<2;dark++){
+        g_dark=dark;RecreateBrushes();
+        SendMessageW(g_list,WM_MOUSEMOVE,0,MAKELPARAM(layout.note.left+D(4),icon.y));
+        COLORREF resting=FolderIconPixel(0,icon);
+        assert(resting!=FolderIconPixel(0,(POINT){layout.folder.left,icon.y})&&"The folder needs a fill at rest");
+        SendMessageW(g_list,WM_MOUSEMOVE,0,click);
+        assert(FolderIconPixel(0,icon)!=resting&&"Moving within the same row must highlight the folder");
+        SendMessageW(g_list,WM_MOUSEMOVE,0,MAKELPARAM(layout.note.left+D(4),icon.y));
+        assert(FolderIconPixel(0,icon)==resting);
+    }
+    g_dark=original_theme;RecreateBrushes();
+    SendMessageW(g_list,WM_MOUSEMOVE,0,click);
+    COLORREF hovered=FolderIconPixel(0,icon);
+    SendMessageW(g_list,WM_LBUTTONDOWN,MK_LBUTTON,click);assert(!folder_opens);
+    assert(FolderIconPixel(0,icon)!=hovered&&"The folder should also respond to a press");
+    SendMessageW(g_list,WM_LBUTTONUP,0,click);
+    assert(FolderIconPixel(0,icon)==hovered);
+    SendMessageW(g_list,WM_MOUSELEAVE,0,0);
+    assert(folder_opens==1&&!wcscmp(opened_folder,path)&&!ListView_GetSelectedCount(g_list));
+    ShowWindow(g_window,SW_SHOWNOACTIVATE);
+    RECT icon_area=layout.folder;
+    InflateRect(&icon_area,D(1),0);
+    DWORD normal=FolderIconPixels(0,icon_area);
+    CheckVisibleTaskFolders();assert(g_task_folder_probe_pending);
+    FinishTaskFolderProbe(WaitForFolderProbe());
+    assert(g_tasks[index].folder_watch);
+    wchar_t moved[MAX_PATH];swprintf(moved,_countof(moved),L"%ls\\Moved materials",directory);
+    folder_fixture_time=g_tasks[index].folder_checked_at;
+    assert(MoveFileW(path,moved));
+    WaitForFolderNotification();
+    FinishTaskFolderProbe(WaitForFolderProbe());
+    assert(g_tasks[index].folder_unavailable&&FolderIconPixels(0,icon_area)!=normal);
+    ULONGLONG shake_started=g_tasks[index].folder_shake_started;
+    assert(shake_started==folder_fixture_time&&g_folder_shake_active);
+    DWORD warning_resting=FolderIconPixels(0,icon_area);
+    folder_fixture_time=shake_started+TASK_FOLDER_SHAKE_MS/10;
+    assert(TaskFolderShakeOffset(&g_tasks[index],folder_fixture_time)>0);
+    DWORD moving_right=FolderIconPixels(0,icon_area);
+    folder_fixture_time=shake_started+3*TASK_FOLDER_SHAKE_MS/10;
+    assert(TaskFolderShakeOffset(&g_tasks[index],folder_fixture_time)<0);
+    DWORD moving_left=FolderIconPixels(0,icon_area);
+    assert(moving_right!=warning_resting&&moving_left!=warning_resting&&moving_right!=moving_left);
+    folder_fixture_time=shake_started+TASK_FOLDER_SHAKE_MS;
+    SendMessageW(g_list,WM_TIMER,TASK_FOLDER_SHAKE_TIMER,0);
+    assert(!g_folder_shake_active&&!g_tasks[index].folder_shake_started&&FolderIconPixels(0,icon_area)==warning_resting);
+    folder_fixture_time+=TASK_FOLDER_PROBE_INTERVAL_MS;
+    CheckVisibleTaskFolders();assert(g_task_folder_probe_pending);
+    FinishTaskFolderProbe(WaitForFolderProbe());
+    assert(g_tasks[index].folder_unavailable&&!g_folder_shake_active&&"An unchanged broken link must not shake again");
+    BOOL warning_theme=g_dark;
+    for(int dark=0;dark<2;dark++){
+        g_dark=dark;RecreateBrushes();
+        POINT center={layout.folder.left+D(8),layout.folder.top+D(9)};
+        COLORREF fill=FolderIconPixel(0,(POINT){layout.folder.left+D(3),center.y});
+        assert(FolderIconPixel(0,center)==fill&&"The unavailable folder has a clear interior");
+        assert(GetRValue(fill)-GetGValue(fill)<40&&"The warning should use a soft tint");
+        int right=layout.folder.left+D(1)+D(13);
+        POINT edge={right,layout.folder.top+D(7)},lower_edge={right,layout.folder.top+D(10)};
+        COLORREF outline=FolderIconPixel(0,edge);
+        assert(outline!=fill&&FolderIconPixel(0,lower_edge)==outline&&"The warning keeps a continuous outline");
+    }
+    g_dark=warning_theme;RecreateBrushes();
+    COLORREF folder_tint=FolderIconPixel(0,(POINT){layout.folder.left+D(3),layout.folder.top+D(9)});
+    wchar_t tip[MAX_PATH+64];BOOL old_language=g_russian;g_russian=TRUE;
+    assert(TaskFolderInfoTip(0,tip,_countof(tip))&&wcsstr(tip,L"Папка недоступна\n")&&wcsstr(tip,path));
+    int previous_warnings=warnings;
+    SendMessageW(g_list,WM_LBUTTONDOWN,MK_LBUTTON,click);SendMessageW(g_list,WM_LBUTTONUP,0,click);
+    HWND notice=g_folder_notice.window;
+    assert(warnings==previous_warnings&&folder_opens==1&&notice&&IsWindowVisible(notice)&&GetParent(notice)==g_window);
+    assert((GetWindowLongPtrW(g_list,GWL_STYLE)&WS_CLIPSIBLINGS)&&"Repainting the task list must leave the overlapping notice visible");
+    wchar_t warning_title[96],shown_path[MAX_PATH];
+    GetWindowTextW(notice,warning_title,_countof(warning_title));
+    GetWindowTextW(GetWindow(notice,GW_CHILD),shown_path,_countof(shown_path));
+    assert(!wcscmp(warning_title,L"Не удалось найти папку :(")&&!wcscmp(shown_path,path));
+    HDC notice_dc=GetDC(notice);
+    assert(notice_dc);
+    SendMessageW(notice,WM_CTLCOLORSTATIC,(WPARAM)notice_dc,(LPARAM)GetWindow(notice,GW_CHILD));
+    assert(GetBkColor(notice_dc)==folder_tint&&"The warning path background must match the folder tint");
+    ReleaseDC(notice,notice_dc);
+    RECT anchor,notice_bounds,window_client;
+    assert(FindTaskFolderNoticeAnchor(index,&anchor)&&GetWindowRect(notice,&notice_bounds));
+    MapWindowPoints(NULL,g_window,(POINT*)&notice_bounds,2);GetClientRect(g_window,&window_client);
+    assert(notice_bounds.top==anchor.bottom&&notice_bounds.left>=0&&notice_bounds.right<=window_client.right);
+    HRGN outline_region=CreateRectRgn(0,0,0,0);
+    assert(outline_region&&GetWindowRgn(notice,outline_region)!=ERROR);
+    int tip_x=(anchor.left+anchor.right)/2-notice_bounds.left;
+    assert(PtInRegion(outline_region,tip_x,D(2))&&!PtInRegion(outline_region,tip_x+D(16),D(2)));
+    DeleteObject(outline_region);
+    MSG escape={.hwnd=g_list,.message=WM_KEYDOWN,.wParam=VK_ESCAPE};
+    assert(HandleTaskFolderNoticeMessage(&escape)&&!g_folder_notice.window);
+    OpenTaskFolder(index);assert(g_folder_notice.window);
+    assert(MoveFileW(moved,path));
+    WaitForFolderNotification();
+    FinishTaskFolderProbe(WaitForFolderProbe());
+    assert(!g_folder_notice.window&&!g_tasks[index].folder_unavailable&&FolderIconPixels(0,icon_area)==normal);
+    assert(TaskFolderInfoTip(0,tip,_countof(tip))&&!wcscmp(tip,L"Открыть папку · Материалы 日本語"));
+    folder_fixture_reduce_motion=TRUE;
+    assert(RemoveDirectoryW(path));
+    WaitForFolderNotification();
+    FinishTaskFolderProbe(WaitForFolderProbe());
+    assert(g_tasks[index].folder_unavailable&&!g_folder_shake_active);
+    folder_fixture_reduce_motion=FALSE;
+    folder_fixture_time+=TASK_FOLDER_PROBE_INTERVAL_MS;
+    CheckVisibleTaskFolders();assert(g_task_folder_probe_pending);
+    TaskFolderProbe *stale=WaitForFolderProbe();
+    assert(SaveTaskFolder(g_tasks[index].key,directory)&&!wcscmp(TaskFolderPath(&g_tasks[index]),directory));
+    FinishTaskFolderProbe(stale);
+    assert(!g_tasks[index].folder_unavailable);
+    g_russian=old_language;
+    expect_folder_menu=TRUE;UINT previous_command=command;command=IDM_TASK_FOLDER_CLEAR;ShowTaskContextMenu(target);
+    command=previous_command;expect_folder_menu=FALSE;
+    assert(!TaskFolderPath(&g_tasks[index]));
+    reloaded=(TaskItem){.key=g_tasks[index].key};assert(!TaskFolderPath(&reloaded));
+    folder_fixture_time=5000;
+    assert(SaveTaskFolder(g_tasks[index].key,directory));
+    assert(!FindWindowExW(NULL,NULL,L"Tasklet.FolderLinkNotice",NULL));
+    assert(NameIndicatorsForRow(0,&layout)&&layout.has_folder);
+    icon_area=layout.folder;InflateRect(&icon_area,D(2),D(1));
+    DWORD initial=FolderIconPixels(0,icon_area);
+    POINT interior={layout.folder.left+D(8),layout.folder.top+D(1)};
+    COLORREF before_lift=FolderIconPixel(0,interior),ink,paper;
+    PaperIndicatorColors(FALSE,FALSE,FALSE,&ink,&paper);
+    folder_fixture_time+=180;
+    DWORD combined=FolderIconPixels(0,icon_area);
+    assert(before_lift!=FolderIconPixel(0,interior));
+    assert(FolderIconPixel(0,interior)==ProgressBlend(paper,ink,0.28)&&"The open folder reveals its interior while lifted");
+    folder_fixture_time=5000+TASK_FOLDER_REVEAL_MS;
+    DWORD shown=FolderIconPixels(0,icon_area);
+    assert(initial==shown&&combined!=shown&&"The folder returns to its resting shape");
+    SendMessageW(g_list,WM_TIMER,TASK_FOLDER_REVEAL_TIMER,0);
+    assert(!g_folder_reveal.started);
+    NameIndicatorLayout settled;assert(NameIndicatorsForRow(0,&settled));
+    assert(EqualRect(&layout.folder,&settled.folder)&&EqualRect(&layout.note,&settled.note)&&layout.title_end==settled.title_end);
+    source.first=directory;effect=DROPEFFECT_LINK;
+    assert(SUCCEEDED(FolderDropEnter(drop,&source.object,0,point,&effect))&&effect==DROPEFFECT_LINK);
+    assert(SUCCEEDED(FolderDropCommit(drop,&source.object,0,point,&effect))&&effect==DROPEFFECT_LINK);
+    assert(g_folder_reveal.started==folder_fixture_time);
+    folder_fixture_time+=180;
+    assert(FolderIconPixels(0,icon_area)==combined);
+    folder_fixture_time+=TASK_FOLDER_REVEAL_MS;
+    SendMessageW(g_list,WM_TIMER,TASK_FOLDER_REVEAL_TIMER,0);
+    assert(!g_folder_reveal.started&&FolderIconPixels(0,icon_area)==shown);
+    assert(SaveTaskFolder(g_tasks[index].key,NULL));
+    folder_fixture_reduce_motion=TRUE;
+    assert(SaveTaskFolder(g_tasks[index].key,directory)&&!g_folder_reveal.started&&FolderIconPixels(0,icon_area)==shown);
+    folder_fixture_reduce_motion=FALSE;
+    folder_fixture_time=0;
+    ShowWindow(g_window,SW_HIDE);
+    assert(SaveTaskFolder(g_tasks[index].key,NULL));
+    assert(SUCCEEDED(RevokeDragDrop(g_list)));OleUninitialize();
+    free(g_tasks[index].local_note);g_tasks[index].local_note=NULL;g_tasks[index].latest_comment_id=NULL;
+}
 static void SwitchAccount(void){wcscpy_s(g_snapshot.identity.account_id,256,L"another-account");RefreshTaskList();}
 static void PaintRows(void){
     check_title_font=TRUE;
@@ -218,6 +521,29 @@ static void TestTaskDragAutoScroll(void)
     assert(ListView_GetTopIndex(g_list)>0&&ListView_GetSelectedCount(g_list)>before);
     SendMessageW(g_list,WM_LBUTTONUP,0,MAKELPARAM(x,area.bottom+3));
     assert(!g_task_drag.active);
+    RECT list;GetWindowRect(g_list,&list);MapWindowPoints(NULL,g_window,(POINT*)&list,2);
+    WindowProcedure(g_window,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(D(110),list.bottom+D(12)));
+    assert(!ListView_GetSelectedCount(g_list)&&"A footer click must clear selection even when the list is full");
+    ListView_SetItemState(g_list,0,LVIS_SELECTED,LVIS_SELECTED);
+    WindowProcedure(g_window,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(D(8),D(4)));
+    assert(!ListView_GetSelectedCount(g_list)&&"A click above the list must clear selection");
+    ListView_SetItemState(g_list,0,LVIS_SELECTED,LVIS_SELECTED);
+    WindowProcedure(g_window,WM_NCLBUTTONDOWN,HTCAPTION,0);
+    assert(!ListView_GetSelectedCount(g_list)&&nonclient_clicks==1&&"A caption click clears selection and still reaches Windows");
+    for(int i=0;i<2;i++){
+        HWND target=i?g_timer:g_search;
+        ListView_SetItemState(g_list,0,LVIS_SELECTED,LVIS_SELECTED);
+        ListView_SetItemState(g_list,1,LVIS_SELECTED,LVIS_SELECTED);
+        ListView_SetSelectionMark(g_list,1);
+        g_task_click_pending=TRUE;
+        MSG escape={.hwnd=target,.message=WM_KEYDOWN,.wParam=VK_ESCAPE};
+        assert(HandleTaskSelectionKeyMessage(&escape)&&!ListView_GetSelectedCount(g_list));
+        assert(!g_task_click_pending&&ListView_GetSelectionMark(g_list)==-1);
+        assert(!HandleTaskSelectionKeyMessage(&escape));
+    }
+    ListView_SetItemState(g_list,0,LVIS_SELECTED,LVIS_SELECTED);
+    MSG edit_escape={.hwnd=g_start_edit,.message=WM_KEYDOWN,.wParam=VK_ESCAPE};
+    assert(!HandleTaskSelectionKeyMessage(&edit_escape)&&ListView_GetSelectedCount(g_list)==1);
     g_tasks=original;g_task_count=count;RefreshTaskList();
 }
 int main(int argc,char **argv){
@@ -236,6 +562,8 @@ int main(int argc,char **argv){
         {.key=L"TEST-2",.summary=L"Long-running task",.status=STATUS_HOLD,.assigned_to_me=TRUE}
     };
     g_tasks=tasks;g_task_count=2;g_status_count=STATUS_COUNT;g_sort_column=-1;RefreshTaskList();
+    expect_folder_menu=TRUE;ShowTaskContextMenu(PointFor(0));expect_folder_menu=FALSE;
+    TestTaskFolder(folder);
     assert(!(GetWindowLongPtrW(g_list,GWL_STYLE)&LVS_SINGLESEL)&&"Task rows must support native Ctrl and Shift selection");
     wcscpy_s(g_status_names[STATUS_TODO],128,L"To Do");wcscpy_s(g_status_names[STATUS_HOLD],128,L"On Hold");
     assert(TaskStatusDisplayText(&tasks[1])[0]);

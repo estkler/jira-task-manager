@@ -404,6 +404,61 @@ static void test_frame(void){
     }
     g_dpi=96;g_dark=FALSE;g_density=1;RecreateBrushes();UpdateFonts();
 }
+static LRESULT CALLBACK FixtureIndicatorOwner(HWND window,UINT message,WPARAM wp,LPARAM lp,UINT_PTR id,DWORD_PTR data)
+{
+    if(message==WM_NOTIFY&&((NMHDR*)lp)->idFrom==IDC_TASKS){
+        UINT code=((NMHDR*)lp)->code;
+        if(code==NM_CLICK||code==NM_DBLCLK)return WindowProcedure(window,message,wp,lp);
+    }
+    return DefSubclassProc(window,message,wp,lp);
+}
+
+static void test_task_row_controls(void)
+{
+    CloseTaskPopover();
+    TaskItem *task=&g_tasks[0];
+    free(task->local_note);task->local_note=DuplicateWide(L"Anchor fixture");
+    task->latest_comment_id=L"comment-fixture";
+    task->folder_path=DuplicateWide(L"C:\\Folder fixture");task->folder_loaded=TRUE;
+    assert(SetWindowSubclass(g_window,FixtureIndicatorOwner,1,0));
+    for(int narrow=0;narrow<2;narrow++){
+        ListView_SetColumnWidth(g_list,2,D(narrow?160:300));
+        for(int kind=1;kind<=2;kind++){
+            ClearTaskSelection();
+            NameIndicatorLayout layout;assert(NameIndicatorsForRow(0,&layout)&&layout.has_folder&&layout.has_note&&layout.has_comment);
+            RECT indicator=kind==1?layout.comment:layout.note;
+            LPARAM click=MAKELPARAM((indicator.left+indicator.right)/2,(indicator.top+indicator.bottom)/2);
+            /* The native list may consume the queued release in its tracking loop. */
+            PostMessageW(g_list,WM_LBUTTONUP,0,click);
+            SendMessageW(g_list,WM_LBUTTONDOWN,MK_LBUTTON,click);
+            assert(!ListView_GetSelectedCount(g_list)&&"An indicator press must not select the row or reveal quick marks");
+            MSG release;
+            if(PeekMessageW(&release,g_list,WM_LBUTTONUP,WM_LBUTTONUP,PM_REMOVE))DispatchMessageW(&release);
+            assert(!ListView_GetSelectedCount(g_list)&&g_popover.window&&g_popover.kind==kind);
+            if(kind==2){
+                RECT anchor;assert(FindPopoverAnchorRect(&g_popover,&anchor));
+                MapWindowPoints(NULL,g_list,(POINT*)&anchor,2);
+                assert(anchor.left==layout.title_end&&anchor.right<=layout.folder.left&&"The note pointer must be anchored beside the title, even when opened from its icon");
+            }
+            CloseTaskPopover();
+        }
+    }
+    RECT key,pill;
+    assert(ListView_GetSubItemRect(g_list,0,1,LVIR_BOUNDS,&key)&&StatusPillRectForRow(0,&pill));
+    LPARAM link_click=MAKELPARAM((key.left+key.right)/2,(key.top+key.bottom)/2);
+    opened_url[0]=0;
+    SendMessageW(g_list,WM_LBUTTONDOWN,MK_LBUTTON,link_click);
+    SendMessageW(g_list,WM_LBUTTONUP,0,link_click);
+    assert(wcsstr(opened_url,L"/browse/PDES-6513")&&!ListView_GetSelectedCount(g_list));
+    LPARAM status_click=MAKELPARAM((pill.left+pill.right)/2,(pill.top+pill.bottom)/2);
+    SendMessageW(g_list,WM_LBUTTONDOWN,MK_LBUTTON,status_click);
+    assert(g_pressed_indicator_kind==TASK_ROW_ACTION_STATUS_MENU&&g_pressed_status_task==0&&!ListView_GetSelectedCount(g_list));
+    SendMessageW(g_list,WM_LBUTTONUP,0,MAKELPARAM(0,0));
+    assert(g_pressed_indicator_kind==TASK_ROW_ACTION_NONE&&g_pressed_status_task==-1&&!ListView_GetSelectedCount(g_list));
+    RemoveWindowSubclass(g_window,FixtureIndicatorOwner,1);
+    free(task->folder_path);task->folder_path=NULL;task->latest_comment_id=NULL;
+}
+
 int main(int argc,char **argv){
     g_instance=GetModuleHandleW(NULL);g_dpi=96;g_density=1;g_russian=TRUE;RecreateBrushes();UpdateFonts();
     INITCOMMONCONTROLSEX controls={sizeof(controls),ICC_LISTVIEW_CLASSES|ICC_STANDARD_CLASSES};assert(InitCommonControlsEx(&controls));
@@ -425,6 +480,7 @@ int main(int argc,char **argv){
     if(!strcmp(mode,"frame")||!strcmp(mode,"all"))test_frame();
     if(!strcmp(mode,"long-note")||!strcmp(mode,"all"))test_long_note();
     if(!strcmp(mode,"locked-note")||!strcmp(mode,"all"))test_locked_note_refresh();
+    if(!strcmp(mode,"note-anchor")||!strcmp(mode,"all"))test_task_row_controls();
     if(g_detached_popovers)g_active_popover=g_detached_popovers;CloseTaskPopover();g_active_popover=&g_attached_popover;
     free(task.local_note);g_tasks=NULL;g_task_count=0;g_jira_busy=FALSE;DestroyWindow(g_window);
     wchar_t pattern[MAX_PATH+64],sidecar[MAX_PATH+64];WIN32_FIND_DATAW found;

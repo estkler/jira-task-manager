@@ -248,11 +248,35 @@ static void desktop_widget_contract(void){
     WindowProcedure(g_window,WM_CLOSE,0,0);
     assert(!IsWindowVisible(widget)&&!IsWindowVisible(g_window));
     WindowProcedure(g_window,WM_TRAYICON,1,WM_LBUTTONUP);
+    RECT main_outer;
+    assert(GetWindowRect(g_window,&main_outer));
+    RECT main_frame=DesktopWindowFrame(g_window,main_outer);
     SendMessageW(g_window,WM_SYSCOMMAND,SC_MINIMIZE,0);
     assert(IsWindowVisible(widget)&&IsIconic(g_window));
     GetWindowRect(widget,&after);assert(after.right-after.left==compact.right-compact.left);
+    SetWindowPos(widget,NULL,after.left+38,after.top+24,0,0,SWP_NOACTIVATE|SWP_NOSIZE|SWP_NOZORDER);
+    assert(GetWindowRect(widget,&after));
     SendMessageW(open,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(14,14));
     SendMessageW(open,WM_LBUTTONUP,0,MAKELPARAM(14,14));
+    if(CommentAnimationEnabled()){
+        HWND transition=g_widget_transition.window;
+        RECT first,middle;
+        assert(transition&&g_widget_transition.opening&&IsIconic(g_window)&&IsWindowVisible(transition)&&"Opening must start at the widget");
+        assert(GetWindowRect(transition,&first)&&EqualRect(&first,&after));
+        assert(EqualRect(&g_widget_transition.to,&main_frame)&&"Expand toward the window's previous visible frame");
+        RECT icon;
+        assert(GetWindowRect(open,&icon));
+        OffsetRect(&icon,-after.left,-after.top);
+        int x=(icon.left+icon.right-WidgetScale(18))/2,y=(icon.top+icon.bottom-WidgetScale(18))/2;
+        COLORREF badge=g_dark?RGB(174,185,202):RGB(82,97,116);
+        assert(GetPixel(g_widget_transition.image_dc,x+WidgetScale(9),y+WidgetScale(5))==badge&&"The initial frame contains the widget controls");
+        DesktopWidgetTransitionTick(g_widget_transition.started+WIDGET_TRANSITION_MS/2);
+        assert(IsIconic(g_window)&&GetWindowRect(transition,&middle)&&middle.right-middle.left>first.right-first.left);
+        DesktopWidgetTransitionTick(g_widget_transition.started+WIDGET_TRANSITION_MS);
+        assert(!IsWindow(transition)&&!IsIconic(g_window));
+        RECT restored;
+        assert(GetWindowRect(g_window,&restored)&&EqualRect(&restored,&main_outer));
+    }
     assert(!IsWindowVisible(widget)&&IsWindowVisible(g_window)&&tray_test_menus==menus+1);
     WindowProcedure(g_window,WM_CLOSE,0,0);
     assert(!IsWindowVisible(widget)&&!IsWindowVisible(g_window));
@@ -272,7 +296,7 @@ static void desktop_widget_contract(void){
         assert(GetLayeredWindowAttributes(widget,NULL,&alpha,NULL)&&alpha==0);
         RECT target;
         assert(GetWindowRect(widget,&target)&&EqualRect(&target,&g_widget_transition.to));
-        RECT midway=DesktopWidgetTransitionBounds(g_widget_transition.from,target,90),actual;
+        RECT midway=DesktopWidgetTransitionBounds(g_widget_transition.from,target,90,FALSE),actual;
         assert(midway.bottom-midway.top<g_widget_transition.from.bottom-g_widget_transition.from.top);
         DesktopWidgetTransitionTick(g_widget_transition.started+90);
         assert(GetWindowRect(transition,&actual)&&EqualRect(&actual,&midway));
@@ -293,6 +317,8 @@ static void desktop_widget_contract(void){
     BYTE instant_alpha;
     assert(!g_widget_transition.window&&!g_widget_fade_started&&IsWindowVisible(widget));
     assert(GetLayeredWindowAttributes(widget,NULL,&instant_alpha,NULL)&&instant_alpha==255);
+    SendMessageW(open,BM_CLICK,0,0);
+    assert(!g_widget_transition.window&&!IsWindowVisible(widget)&&!IsIconic(g_window));
     tray_test_reduce_motion=FALSE;
     WindowProcedure(g_window,WM_TRAYICON,1,WM_LBUTTONUP);
     tray_test_foreground_window=CreateWindowW(L"STATIC",L"",WS_POPUP,30000,30000,200,100,NULL,NULL,g_instance,NULL);
