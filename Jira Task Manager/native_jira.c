@@ -322,6 +322,16 @@ BOOL JiraHasAccount(void)
     BOOL found=CredReadW(TASK_MANAGER_CREDENTIAL,CRED_TYPE_GENERIC,0,&c);
     if(c){if(c->CredentialBlob)SecureZeroMemory(c->CredentialBlob,c->CredentialBlobSize);CredFree(c);}return found;
 }
+ULONGLONG JiraSavedCredentialStamp(void)
+{
+    if(account_signed_out())return 0;
+    PCREDENTIALW credential=NULL;
+    if(!CredReadW(TASK_MANAGER_CREDENTIAL,CRED_TYPE_GENERIC,0,&credential))return 0;
+    ULONGLONG stamp=((ULONGLONG)credential->LastWritten.dwHighDateTime<<32)|credential->LastWritten.dwLowDateTime;
+    if(credential->CredentialBlob)SecureZeroMemory(credential->CredentialBlob,credential->CredentialBlobSize);
+    CredFree(credential);
+    return stamp;
+}
 BOOL JiraSignOut(void)
 {
     wchar_t path[MAX_PATH];if(!account_settings_path(path)||!WritePrivateProfileStringW(L"Jira",L"SignedOut",L"1",path))return FALSE;

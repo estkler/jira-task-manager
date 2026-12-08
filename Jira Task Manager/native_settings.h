@@ -16,8 +16,8 @@ static HWND s_window,s_url,s_token,s_interval,s_note;
 static BOOL s_replacing_token;
 static void UpdateSettingsConnectionCaption(void);
 static const wchar_t *SettingsRefreshGuidance(void){return g_russian?
-    L"По умолчанию — 30 минут. Чем меньше интервал, тем чаще приложение проверяет изменения в Jira.":
-    L"The default is 30 minutes. A shorter interval checks Jira for changes more often.";}
+    L"Интервал для обновления задач Jira и проверки версии Tasklet. По умолчанию — 30 минут.":
+    L"Interval for refreshing Jira tasks and checking the Tasklet version. Default: 30 minutes.";}
 static int SettingsTrayCount(void){return (int)SendMessageW(GetDlgItem(s_window,213),TBM_GETPOS,0,0);}
 static const wchar_t *SettingsTrayLabel(void){return g_russian?L"Задач в меню значка рядом с часами":L"Tasks in the notification area menu";}
 static const wchar_t *SettingsWorkdayHint(void){return g_russian?
@@ -493,7 +493,7 @@ static void UpdateSettingsLanguage(void)
     UpdateSettingsTrayReadout();
     SetWindowTextW(GetDlgItem(s_window,247),g_russian?L"Запуск и трей":L"Startup and tray");
     SetWindowTextW(GetDlgItem(s_window,248),g_russian?L"Список задач":L"Task list");
-    SetWindowTextW(SettingsItem(IDC_SETTINGS_DESKTOP_WIDGET),g_russian?L"Показывать виджет при сворачивании":L"Show widget when minimized");
+    SetWindowTextW(SettingsItem(IDC_SETTINGS_DESKTOP_WIDGET),g_russian?L"Показывать виджет с уведомлениями":L"Show desktop notification widget");
     SetWindowTextW(SettingsItem(IDC_SETTINGS_WORKDAY_SECTION),g_russian?L"Рабочий день":L"Workday");
     SetWindowTextW(SettingsItem(IDC_SETTINGS_WORKDAY_LABEL),g_russian?L"Длительность по умолчанию":L"Default workday length");
     SetWindowTextW(SettingsItem(IDC_SETTINGS_WORKDAY_HINT),SettingsWorkdayHint());
@@ -573,9 +573,14 @@ static BOOL SaveNativePreferences(void)
     g_show_tab_task_counts=SendMessageW(SettingsItem(224),BM_GETCHECK,0,0)==BST_CHECKED;
     g_show_all_tab=SendMessageW(SettingsItem(225),BM_GETCHECK,0,0)==BST_CHECKED;
     g_show_done_tab=SendMessageW(SettingsItem(246),BM_GETCHECK,0,0)==BST_CHECKED;
+    BOOL widget_changed=g_desktop_widget_enabled!=desktop_widget;
     g_desktop_widget_enabled=desktop_widget;
     if(g_workday_default_minutes!=workday_minutes){g_workday_default_minutes=workday_minutes;UpdateTimer();}
-    if(!desktop_widget)HideDesktopWidget();
+    if(widget_changed){
+        g_widget_dismissed=FALSE;
+        if(desktop_widget)ShowDesktopWidget();
+        else HideDesktopWidget();
+    }
     s_original_all_tab=g_show_all_tab;s_original_done_tab=g_show_done_tab;s_hidden_tab_fallback=-1;
     s_original_task_alerts=g_notifications.tasks;s_original_comment_alerts=g_notifications.comments;s_original_status_alerts=g_notifications.statuses;s_original_tab_counts=g_show_tab_task_counts;s_preferences_saved=TRUE;
     for(int i=0;i<g_snapshot.count;i++)if(NativeEmailExcluded(preferences.excluded,g_snapshot.items[i].latest_comment_email)){
@@ -717,7 +722,7 @@ static LRESULT CALLBACK SettingsProcedure(HWND window,UINT message,WPARAM wp,LPA
         SettingsControl(L"STATIC",g_russian?L"Запуск и трей":L"Startup and tray",SS_CENTERIMAGE,0,0,0,0,247,3);
         SettingsControl(L"BUTTON",g_russian?L"Запускать вместе с Windows":L"Start with Windows",WS_TABSTOP|BS_AUTOCHECKBOX,0,0,0,0,214,3);
         s_original_startup=NativeStartupEnabled();SendMessageW(GetDlgItem(window,214),BM_SETCHECK,s_original_startup?BST_CHECKED:BST_UNCHECKED,0);
-        SettingsControl(L"BUTTON",g_russian?L"Показывать виджет при сворачивании":L"Show widget when minimized",
+        SettingsControl(L"BUTTON",g_russian?L"Показывать виджет с уведомлениями":L"Show desktop notification widget",
             WS_TABSTOP|BS_AUTOCHECKBOX,0,0,0,0,IDC_SETTINGS_DESKTOP_WIDGET,3);
         SendMessageW(SettingsItem(IDC_SETTINGS_DESKTOP_WIDGET),BM_SETCHECK,g_desktop_widget_enabled?BST_CHECKED:BST_UNCHECKED,0);
         SettingsControl(L"STATIC",SettingsTrayLabel(),SS_CENTERIMAGE,0,0,0,0,222,3);
@@ -814,6 +819,7 @@ static LRESULT CALLBACK SettingsProcedure(HWND window,UINT message,WPARAM wp,LPA
             for(int i=0;i<3;i++)g_filter_masks[i]=~0ull;
             wcscpy_s(g_jira_message,256,g_russian?L"Вы вышли из Jira. Подключитесь в настройках.":L"Signed out of Jira. Connect in settings.");RefreshTaskList();UpdateLastUpdated();
             SetInitialView(INITIAL_SIGNED_OUT);
+            SetActivityScope(NULL);
             ApplySignedOutSettingsUi(signed_out_url);return 0;
         }
         if(LOWORD(wp)==234){
@@ -840,7 +846,7 @@ static LRESULT CALLBACK SettingsProcedure(HWND window,UINT message,WPARAM wp,LPA
         if(check->ok&&!SaveNativePreferences()){check->ok=FALSE;GetWindowTextW(s_note,check->error,256);}
         if(check->ok&&check->replace){
             if(!JiraSaveAccount(check->url,check->token)){check->ok=FALSE;wcscpy_s(check->error,256,L"Could not save account in Windows Credential Manager.");}
-            else{s_saved=s_reload_tasks=TRUE;g_jira_stale=TRUE;}
+            else{s_saved=s_reload_tasks=TRUE;g_jira_stale=TRUE;SetActivityScope(NULL);}
         }
         if(check->ok)s_saved=TRUE;
         if(!check->ok){SetWindowTextW(s_note,check->error);SettingsTab(0);FreezeSettings(FALSE);}

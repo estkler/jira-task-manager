@@ -27,7 +27,7 @@
 #include "native_refresh_interval.h"
 #include "native_auto_refresh.h"
 
-#define APP_VERSION L"0.9.91"
+#define APP_VERSION L"0.9.104"
 #define TASK_FOLDER_PATH_CAP 4096
 #define APP_TITLE TASK_MANAGER_TITLE
 #define WM_TRAYICON (WM_APP + 1)
@@ -78,6 +78,7 @@
 #define IDM_TIMER_DURATION 2204
 #define IDM_TRAY_OPEN    2301
 #define IDM_TRAY_EXIT    2302
+#define IDM_TRAY_WIDGET  2303
 #define IDM_TASK_NOTE    2350
 #define IDM_TASK_COMMENTS 2351
 #define IDM_TASK_BOOKMARK 2352
@@ -149,6 +150,7 @@ static int g_completion_active_count;
 static BOOL g_status_sync_warning;
 #define WM_JIRA_RESULT (WM_APP+20)
 #include "native_status_activity.h"
+#include "native_activity_feed.h"
 #include "native_status_marks.h"
 static NativeStatusMarks g_status_marks;
 static HWND g_status_mark_window;
@@ -306,8 +308,7 @@ static HBRUSH g_panel_brush;
 static HBRUSH g_popover_brush;
 static BOOL g_dark;
 static BOOL g_russian = TRUE;
-static BOOL g_text_time;
-static BOOL g_bar_time;
+static BOOL g_bar_time,g_timer_countdown,g_timer_click_modified;
 static int g_comments_mode; /* 0 hidden, 1 Jira, 2 local */
 static int g_comments_visual_mode,g_comments_reveal; /* visual transition, 0..1000 */
 static int g_tab = 1;
@@ -348,6 +349,7 @@ static ULONGLONG g_bookmark_identity_generation;
 static int g_folder_drop_row=-1;
 static BOOL g_footer_pinned,g_footer_animating,g_footer_hold_during_resize;
 static int g_footer_right,g_footer_target_right,g_footer_deferred_width,g_window_expand_target,g_compact_width_dip;
+enum { POPOVER_MOTION_TIMER=3,POPOVER_RETRACT_MS=120,POPOVER_SNAP_MS=150 };
 typedef struct TaskPopover {
     HWND window,text,input,send,title_tip,key_button,pin_button,close_button;
     struct TaskPopover *next;
@@ -356,8 +358,8 @@ typedef struct TaskPopover {
     int comment_scroll,comment_scroll_max;
     BOOL updating_scroll,scroll_to_latest;
     BOOL pointer_left,detached,retired,pinned;
-    BOOL resizing,dragging,transitioning;
-    BOOL pointer_retiring;
+    BOOL resizing,dragging;
+    BOOL pointer_retiring,snapping;
     int pointer_extent;
     ULONGLONG pointer_started;
     int callback_depth;
@@ -365,6 +367,7 @@ typedef struct TaskPopover {
     RECT resize_initial;
     POINT drag_start;
     RECT drag_initial;
+    POINT snap_from,snap_to;
     wchar_t key[80],summary[1024],error[256];
     BOOL loading,sending,updating_note,note_save_failed;
     JiraComments comments;
@@ -424,11 +427,18 @@ static ULONGLONG CurrentFileTime(void);
 static void UpdateTimer(void);
 static void RefreshDesktopWidgetTask(void);
 static void UpdateDesktopWidgetTime(void);
+static void RefreshDesktopWidgetFeed(void);
+static void RefreshDesktopWidgetActivityCaption(void);
+static void ShowDesktopWidget(void);
+static void HideDesktopWidget(void);
+static BOOL DesktopWidgetVisible(void);
+static void ToggleDesktopWidgetVisibility(void);
+static void OpenWidgetUpdateSettings(void);
 static void UpdateSettingsLanguage(void);
 static void RefreshSettingsAccountInfo(void);
 static void BeginWorkdayEdit(WorkdayEdit mode);
 static void ShowTimerMenu(void);
-static void ToggleTimerFormat(void);
+static void ToggleTimerFormat(BOOL modified);
 static BOOL StartJiraJob(int action,const wchar_t *key,const wchar_t *transition,POINT anchor);
 static BOOL StartJiraJobWithInput(int action,const wchar_t *key,const wchar_t *transition,
     const wchar_t *field,const wchar_t *option,const wchar_t *comment,POINT anchor);
@@ -595,8 +605,8 @@ static BOOL SaveSettings(void)
     saved=WritePrivateProfileStringW(L"Interface", L"Dark", g_dark ? L"1" : L"0", g_settings_path)&&saved;
     saved=WritePrivateProfileStringW(L"Interface", L"Russian", g_russian ? L"1" : L"0", g_settings_path)&&saved;
     saved=WritePrivateProfileStringW(L"Interface",L"DueDateBar",g_due_bar_mode?L"1":L"0",g_settings_path)&&saved;
-    saved=WritePrivateProfileStringW(L"Timer", L"Text", g_text_time ? L"1" : L"0", g_settings_path)&&saved;
-    saved=WritePrivateProfileStringW(L"Timer", L"Format", g_bar_time?L"2":g_text_time?L"1":L"0", g_settings_path)&&saved;
+    saved=WritePrivateProfileStringW(L"Timer",L"Format",g_bar_time?L"2":L"0",g_settings_path)&&saved;
+    saved=WritePrivateProfileStringW(L"Timer",L"Countdown",g_timer_countdown?L"1":L"0",g_settings_path)&&saved;
     swprintf(value,64,L"%d",g_comments_mode);
     saved=WritePrivateProfileStringW(L"Interface",L"CommentsMode",value,g_settings_path)&&saved;
     swprintf(value, 64, L"%llu", (unsigned long long)g_workday_started);
@@ -624,10 +634,8 @@ static void LoadSettings(void)
     g_dark = GetPrivateProfileIntW(L"Interface", L"Dark", 0, g_settings_path) != 0;
     g_russian = GetPrivateProfileIntW(L"Interface", L"Russian", 1, g_settings_path) != 0;
     g_due_bar_mode=GetPrivateProfileIntW(L"Interface",L"DueDateBar",0,g_settings_path)!=0;
-    g_text_time = GetPrivateProfileIntW(L"Timer", L"Text", 0, g_settings_path) != 0;
-    int timer_mode=GetPrivateProfileIntW(L"Timer",L"Format",g_text_time?1:0,g_settings_path);
-    if(timer_mode<0||timer_mode>2)timer_mode=g_text_time?1:0;
-    g_bar_time=timer_mode==2;g_text_time=timer_mode==1;
+    g_bar_time=GetPrivateProfileIntW(L"Timer",L"Format",0,g_settings_path)==2;
+    g_timer_countdown=GetPrivateProfileIntW(L"Timer",L"Countdown",0,g_settings_path)!=0;
     g_comments_mode=GetPrivateProfileIntW(L"Interface",L"CommentsMode",0,g_settings_path);
     if(g_comments_mode<0||g_comments_mode>2)g_comments_mode=0;
     GetPrivateProfileStringW(L"Timer", L"Started", L"0", value, 64, g_settings_path);
@@ -932,19 +940,30 @@ static void SelectTaskScope(BOOL reported)
     InvalidateRect(g_tab_assigned,NULL,TRUE);
 }
 
+static void FormatWorkdayTime(wchar_t *text,size_t capacity,ULONGLONG seconds)
+{
+    swprintf(text,capacity,L"%02llu:%02llu:%02llu",seconds/3600ULL,seconds/60ULL%60ULL,seconds%60ULL);
+}
+
 #include "native_timer_render.h"
 static const wchar_t *TimerTooltipText(void)
 {
     static wchar_t text[256];
+    wchar_t summary[96];
     unsigned minutes=WorkdayDurationMinutes();
     wchar_t duration[32];
     if(minutes==WORKDAY_DEFAULT_MINUTES)
         wcscpy_s(duration,_countof(duration),g_russian?L"9 часов":L"9 hours");
     else swprintf(duration,_countof(duration),g_russian?L"%02u:%02u ч":L"%02u:%02u h",minutes/60,minutes%60);
-    if(g_bar_time)
-        swprintf(text,_countof(text),g_russian?L"%d%% рабочего дня\nЛКМ — цифры / слова / бар\nПКМ — меню таймера":L"%d%% of the workday\nLeft-click — digital / text / bar\nRight-click — timer menu",g_timer_bar_amount/10);
+    if(g_timer_countdown)
+        swprintf(summary,_countof(summary),g_russian?L"Осталось %ls":L"Remaining %ls",g_timer_numbers);
+    else if(g_bar_time)
+        swprintf(summary,_countof(summary),g_russian?L"%d%% рабочего дня":L"%d%% of the workday",g_timer_bar_amount/10);
     else
-        swprintf(text,_countof(text),g_russian?L"Прошло %ls из %ls\nЛКМ — цифры / слова / бар\nПКМ — меню таймера":L"Elapsed %ls of %ls\nLeft-click — digital / text / bar\nRight-click — timer menu",g_timer_numbers,duration);
+        swprintf(summary,_countof(summary),g_russian?L"Прошло %ls из %ls":L"Elapsed %ls of %ls",g_timer_numbers,duration);
+    swprintf(text,_countof(text),
+        g_russian?L"%ls\nЛКМ — цифры / проценты\nCtrl + ЛКМ — обратный отсчёт\nПКМ — меню таймера":
+            L"%ls\nLeft-click — time / percent\nCtrl + left-click — countdown\nRight-click — timer menu",summary);
     return text;
 }
 
@@ -958,7 +977,7 @@ static void RefreshVisibleTimerTooltip(void)
 
 static void UpdateTimer(void)
 {
-    BOOL was_overrun=g_timer_overrun;
+    BOOL was_overrun=TimerShowsOverrun();
     ULONGLONG now = CurrentFileTime();
     if(g_workday_started){
         SYSTEMTIME now_local,start_local;GetLocalTime(&now_local);
@@ -970,23 +989,17 @@ static void UpdateTimer(void)
     ULONGLONG duration_seconds=WorkdayDurationMinutes()*60ULL;
     g_workday_elapsed_seconds=elapsed_seconds;
     g_timer_bar_amount=elapsed_seconds>=duration_seconds?1000:(int)(elapsed_seconds*1000/duration_seconds);
-    unsigned long long hours = elapsed_seconds / 3600ULL;
-    unsigned long long minutes = (elapsed_seconds / 60ULL) % 60ULL;
-    unsigned long long seconds = elapsed_seconds % 60ULL;
-    wchar_t text[96];
-    if (g_text_time) {
-        swprintf(text, 96, g_russian ? L"%lluч %lluм %lluс" : L"%lluh %llum %llus", hours, minutes, seconds);
-    } else {
-        swprintf(text, 96, L"%02llu:%02llu:%02llu", hours, minutes, seconds);
-    }
-    wcscpy_s(g_timer_numbers,_countof(g_timer_numbers),text);
+    ULONGLONG seconds=g_timer_countdown?duration_seconds-min(elapsed_seconds,duration_seconds):elapsed_seconds;
+    FormatWorkdayTime(g_timer_numbers,_countof(g_timer_numbers),seconds);
     g_timer_overrun=g_workday_started&&elapsed_seconds>=duration_seconds;
-    if(g_timer_overrun)
+    wchar_t text[96];
+    wcscpy_s(text,_countof(text),g_timer_numbers);
+    if(TimerShowsOverrun())
         wcscat_s(text,_countof(text),g_russian?L" · Пора домой \xD83E\xDD17":L" · Time to go home \xD83E\xDD17");
     SetWindowTextW(g_timer, text);
     UpdateDesktopWidgetTime();
     RefreshVisibleTimerTooltip();
-    if(was_overrun!=g_timer_overrun&&g_window&&g_settings){
+    if(was_overrun!=TimerShowsOverrun()&&g_window&&g_settings){
         RECT client;GetClientRect(g_window,&client);LayoutFooterControls(client.right,client.bottom);
     }
 }
@@ -1168,7 +1181,7 @@ static void LayoutFooterControls(int width,int height)
         SIZE minimum_stamp;GetTextExtentPoint32W(measure,L"88:88:88",8,&minimum_stamp);
         SelectObject(measure,saved);
         int bar_slot=min(TimerBarWidth(measure),max(0,right-D(8)-margin-D(10)-minimum_stamp.cx-D(4)));
-        int number_slot=max(bar_slot,max(TimerNumberSlotWidthForMode(measure,FALSE),TimerNumberSlotWidthForMode(measure,TRUE)))+D(1);
+        int number_slot=max(bar_slot,TimerDigitalSlotWidth(measure))+D(1);
         available=min(size.cx+D(3),max(0,right-D(8)-margin-D(10)-number_slot));
         label_left=right-D(8)-available;
         timer_width=min(timer_width,max(0,label_left-margin-D(10)));
@@ -1656,6 +1669,13 @@ static LRESULT CALLBACK ButtonProcedure(HWND window, UINT message, WPARAM wp, LP
         if(message==WM_RBUTTONUP||((DWORD)lp==MAXDWORD))ShowTimerMenu();
         return 0;
     }
+    if(message==WM_LBUTTONUP&&window==g_timer&&(wp&MK_CONTROL)){
+        // The native button sends BN_CLICKED synchronously for a completed click.
+        g_timer_click_modified=TRUE;
+        LRESULT result=DefSubclassProc(window,message,wp,lp);
+        g_timer_click_modified=FALSE;
+        return result;
+    }
     if(message==WM_LBUTTONDBLCLK){
         int control=GetDlgCtrlID(window);
         if(control>=IDC_TAB_ALL&&control<=IDC_TAB_DONE){
@@ -2000,8 +2020,11 @@ static BOOL FindTaskFolderNoticeAnchor(int task,RECT *anchor)
 static BOOL TaskPopoverAnchorForRow(int row,int kind,RECT *anchor)
 {
     if(kind==1)return CommentIndicatorRectForRow(row,anchor)||PopoverFallbackAnchorForRow(row,anchor);
-    NameIndicatorLayout layout;RECT cell;
-    if(!NameIndicatorsForRow(row,&layout)||!ListView_GetSubItemRect(g_list,row,2,LVIR_BOUNDS,&cell)||cell.right<=cell.left)return FALSE;
+    NameIndicatorLayout layout;
+    if(!anchor||!NameIndicatorsForRow(row,&layout))return FALSE;
+    if(layout.has_note){*anchor=layout.note;return TRUE;}
+    RECT cell;
+    if(!ListView_GetSubItemRect(g_list,row,2,LVIR_BOUNDS,&cell)||cell.right<=cell.left)return FALSE;
     int title_end=min(layout.title_end,cell.right-1);
     *anchor=(RECT){title_end,cell.top,min(title_end+D(4),cell.right),cell.bottom-1};
     return TRUE;
@@ -4022,13 +4045,13 @@ static void RefreshTaskPopover(void)
 static BOOL PopoverResizeGripAt(int x,int y,RECT client)
 {
     if(y<client.bottom-D(22)||y>=client.bottom)return FALSE;
-    return g_popover.detached||g_popover.pointer_left?x>=client.right-D(22):x<D(22);
+    if(x<g_popover.body_left||x>=g_popover.body_right)return FALSE;
+    return g_popover.detached||g_popover.pointer_left?x>=g_popover.body_right-D(22):x<g_popover.body_left+D(22);
 }
 
-static int PopoverPointerGutter(void){return !g_popover.detached||g_popover.pointer_retiring?D(16):0;}
 static BOOL PopoverPointerShape(POINT shape[3])
 {
-    int extent=!g_popover.detached?D(16):(g_popover.pointer_retiring?g_popover.pointer_extent:0);
+    int extent=!g_popover.detached?D(16):g_popover.pointer_extent;
     if(extent<=0)return FALSE;
     int base=g_popover.pointer_left?g_popover.body_left:g_popover.body_right-1;
     int tip=base+(g_popover.pointer_left?-extent:extent);
@@ -4060,10 +4083,12 @@ static void LayoutTaskPopoverContents(void)
 {
     if(!g_popover.window)return;
     RECT client;GetClientRect(g_popover.window,&client);
-    int width=client.right,height=client.bottom,pointer_width=PopoverPointerGutter();
-    int body_width=width-pointer_width;
-    g_popover.body_left=g_popover.pointer_left?pointer_width:0;
-    g_popover.body_right=g_popover.body_left+body_width;
+    int width=client.right,height=client.bottom;
+    /* Keep both arrow gutters outside the visible region. The editor and
+       buttons never move inside the window when the arrow changes sides. */
+    g_popover.body_left=D(16);
+    g_popover.body_right=width-D(16);
+    int body_width=g_popover.body_right-g_popover.body_left;
     g_popover.pointer_y=max(D(20),min(g_popover.pointer_y,height-D(20)));
     UpdatePopoverTitleTooltip();
     UpdateTaskPopoverRegion();
@@ -4112,6 +4137,27 @@ static BOOL FindPopoverAnchorRect(const TaskPopover *popover,RECT *screen_icon)
     return FALSE;
 }
 
+static POINT TaskPopoverDockOrigin(RECT icon,RECT work,int width,int height,BOOL pointer_left)
+{
+    int x=pointer_left?icon.right-D(2):icon.left+D(2)-width;
+    x=max(work.left+D(8),min(x,work.right-D(8)-width));
+    int y=max(work.top+D(8),min((icon.top+icon.bottom)/2-D(48),work.bottom-D(8)-height));
+    RECT owner;GetWindowRect(g_window,&owner);
+    if(x<owner.right&&x+width>owner.left){
+        int above_footer=owner.bottom-D(48)-height;
+        if(above_footer>=work.top+D(8))y=min(y,above_footer);
+    }
+    return (POINT){x,y};
+}
+
+static void StopTaskPopoverMotion(TaskPopover *panel)
+{
+    KillTimer(panel->window,POPOVER_MOTION_TIMER);
+    panel->pointer_retiring=FALSE;
+    panel->snapping=FALSE;
+    panel->pointer_extent=0;
+}
+
 /* Retaining an independent panel and physically undocking it are separate actions. */
 static TaskPopover *RetainTaskPopover(void)
 {
@@ -4132,27 +4178,17 @@ static TaskPopover *RetainTaskPopover(void)
 static void FinishTaskPopoverDetachment(void)
 {
     if(!g_popover.window)return;
-    RECT old_bounds;GetWindowRect(g_popover.window,&old_bounds);
-    int old_body_left=g_popover.body_left;
-    int body_width=g_popover.body_right-g_popover.body_left;
-    KillTimer(g_popover.window,3);
-    g_popover.detached=TRUE;g_popover.pointer_retiring=FALSE;g_popover.pointer_extent=0;g_popover.transitioning=TRUE;
-    /* Trim only the transparent gutter. Body and child screen positions stay fixed. */
-    g_popover.body_left=0;g_popover.body_right=body_width;
+    StopTaskPopoverMotion(g_active_popover);
+    g_popover.detached=TRUE;
     UpdateTaskPopoverRegion();
-    SetWindowPos(g_popover.window,NULL,old_bounds.left+old_body_left,old_bounds.top,
-        body_width,old_bounds.bottom-old_bounds.top,SWP_NOZORDER|SWP_NOACTIVATE|SWP_NOREDRAW);
-    OffsetRect(&g_popover.drag_initial,old_body_left,0);
-    g_popover.transitioning=FALSE;
-    LayoutTaskPopoverContents();
-    RedrawWindow(g_popover.window,NULL,NULL,RDW_INVALIDATE|RDW_ALLCHILDREN|RDW_UPDATENOW);
+    InvalidateRect(g_popover.window,NULL,FALSE);
 }
 
 static TaskPopover *DetachTaskPopover(void)
 {
     TaskPopover *previous=g_active_popover,*detached=RetainTaskPopover();if(!detached)return NULL;
     g_active_popover=detached;
-    if(!detached->detached||detached->pointer_retiring)FinishTaskPopoverDetachment();
+    if(!detached->detached||detached->pointer_retiring||detached->snapping)FinishTaskPopoverDetachment();
     g_active_popover=previous;
     InvalidateRect(g_list,NULL,FALSE);
     return detached;
@@ -4163,7 +4199,7 @@ static TaskPopover *BeginTaskPopoverDragDetach(void)
     TaskPopover *panel=RetainTaskPopover();if(!panel)return NULL;
     if(panel->detached)return panel;
     panel->detached=TRUE;panel->pointer_retiring=TRUE;panel->pointer_extent=D(16);panel->pointer_started=GetTickCount64();
-    if(!SetTimer(panel->window,3,16,NULL)){
+    if(!CommentAnimationEnabled()||!SetTimer(panel->window,POPOVER_MOTION_TIMER,16,NULL)){
         TaskPopover *previous=g_active_popover;g_active_popover=panel;FinishTaskPopoverDetachment();g_active_popover=previous;
     }
     return panel;
@@ -4173,8 +4209,11 @@ static void AdvanceTaskPopoverDetachment(ULONGLONG now)
 {
     if(!g_popover.pointer_retiring||!g_popover.window)return;
     ULONGLONG elapsed=now>=g_popover.pointer_started?now-g_popover.pointer_started:0;
-    if(elapsed>=120){FinishTaskPopoverDetachment();return;}
-    g_popover.pointer_extent=max(1,MulDiv(D(16),(int)(120-elapsed),120));
+    if(elapsed>=POPOVER_RETRACT_MS){FinishTaskPopoverDetachment();return;}
+    int time=POPOVER_RETRACT_MS-(int)elapsed;
+    int extent=MulDiv(D(16),time*time,POPOVER_RETRACT_MS*POPOVER_RETRACT_MS);
+    if(extent==g_popover.pointer_extent)return;
+    g_popover.pointer_extent=extent;
     UpdateTaskPopoverRegion();InvalidateRect(g_popover.window,NULL,FALSE);
 }
 
@@ -4192,53 +4231,104 @@ static BOOL AttachTaskPopover(TaskPopover *detached,BOOL show_error)
     if(detached->pinned){
         /* A pinned panel keeps its independent lifetime and topmost state when docked. */
         TaskPopover *previous=g_active_popover;g_active_popover=detached;
-        RECT bounds;GetWindowRect(detached->window,&bounds);
-        int extra=detached->detached&&!detached->pointer_retiring?D(16):0;
-        KillTimer(detached->window,3);
-        detached->detached=detached->pointer_retiring=FALSE;detached->pointer_extent=0;detached->transitioning=TRUE;
-        SetWindowPos(detached->window,HWND_TOPMOST,bounds.left-(detached->pointer_left?extra:0),bounds.top,
-            bounds.right-bounds.left+extra,bounds.bottom-bounds.top,SWP_NOACTIVATE|SWP_NOREDRAW);
-        detached->transitioning=FALSE;LayoutTaskPopoverContents();RepositionTaskPopover();
-        RedrawWindow(detached->window,NULL,NULL,RDW_INVALIDATE|RDW_ALLCHILDREN|RDW_UPDATENOW);
+        StopTaskPopoverMotion(detached);
+        detached->detached=FALSE;
+        SetWindowPos(detached->window,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
+        RepositionTaskPopover();
         g_active_popover=previous;return TRUE;
     }
     TaskPopover *previous=g_active_popover;g_active_popover=&g_attached_popover;
     if(g_attached_popover.window)CloseTaskPopover();
     if(g_attached_popover.window){g_active_popover=previous;return FALSE;}
-    RECT old_bounds;GetWindowRect(detached->window,&old_bounds);
-    int extra_pointer=detached->detached&&!detached->pointer_retiring?D(16):0;
-    KillTimer(detached->window,3);
+    StopTaskPopoverMotion(detached);
     if(detached->title_tip)SendMessageW(detached->title_tip,TTM_POP,0,0);
     UnlinkDetachedPopover(detached);
     g_attached_popover=*detached;
     g_attached_popover.detached=g_attached_popover.retired=FALSE;
-    g_attached_popover.pointer_retiring=FALSE;g_attached_popover.pointer_extent=0;
     g_attached_popover.next=NULL;g_attached_popover.callback_depth=0;
-    g_attached_popover.transitioning=TRUE;
     SetWindowLongPtrW(g_attached_popover.window,GWLP_HWNDPARENT,(LONG_PTR)g_window);
     SetWindowLongPtrW(g_attached_popover.window,GWLP_USERDATA,(LONG_PTR)&g_attached_popover);
     detached->retired=TRUE;
-    SetWindowPos(g_popover.window,NULL,old_bounds.left-(g_popover.pointer_left?extra_pointer:0),old_bounds.top,
-        old_bounds.right-old_bounds.left+extra_pointer,old_bounds.bottom-old_bounds.top,
-        SWP_NOZORDER|SWP_NOACTIVATE|SWP_NOREDRAW);
-    g_popover.transitioning=FALSE;
-    LayoutTaskPopoverContents();RepositionTaskPopover();
-    RedrawWindow(g_popover.window,NULL,NULL,RDW_INVALIDATE|RDW_ALLCHILDREN|RDW_UPDATENOW);
+    RepositionTaskPopover();
     g_active_popover=previous==detached?&g_attached_popover:previous;
     if(detached->callback_depth==0)free(detached);
     InvalidateRect(g_list,NULL,FALSE);
     return TRUE;
 }
 
-static BOOL SnapDetachedPopover(TaskPopover *popover)
+typedef struct PopoverMagnet { POINT origin; int distance; BOOL pointer_left; } PopoverMagnet;
+
+static BOOL TaskPopoverMagnet(const TaskPopover *popover,RECT bounds,PopoverMagnet *match)
 {
     if(!popover||!popover->detached)return FALSE;
     if(!IsWindowVisible(g_window)||IsIconic(g_window))return FALSE;
-    RECT icon,window;
-    if(!FindPopoverAnchorRect(popover,&icon)||!GetWindowRect(popover->window,&window))return FALSE;
-    int edge_distance=min(abs(window.left-icon.right),abs(window.right-icon.left));
-    int vertical_distance=abs(window.top+D(48)-(icon.top+icon.bottom)/2);
-    return edge_distance<=D(28)&&vertical_distance<=D(42)&&AttachTaskPopover(popover,FALSE);
+    RECT icon;
+    MONITORINFO monitor={sizeof(monitor)};
+    if(!FindPopoverAnchorRect(popover,&icon)||
+        !GetMonitorInfoW(MonitorFromRect(&icon,MONITOR_DEFAULTTONEAREST),&monitor))return FALSE;
+    int width=bounds.right-bounds.left,height=bounds.bottom-bounds.top;
+    match->distance=D(42)+1;
+    for(int left=0;left<=1;left++){
+        POINT origin=TaskPopoverDockOrigin(icon,monitor.rcWork,width,height,left);
+        int distance=max(abs(bounds.left-origin.x),abs(bounds.top-origin.y));
+        if(distance<match->distance)*match=(PopoverMagnet){origin,distance,left};
+    }
+    return match->distance<=D(42);
+}
+
+static POINT PreviewTaskPopoverMagnet(const TaskPopover *panel,RECT raw)
+{
+    PopoverMagnet match;
+    POINT origin={raw.left,raw.top};
+    if(TaskPopoverMagnet(panel,raw,&match)){
+        int reach=D(42);
+        int phase=MulDiv(match.distance,1000,reach);
+        int weight=MulDiv(phase*phase,3000-2*phase,1000000);
+        origin.x=match.origin.x+MulDiv(raw.left-match.origin.x,weight,1000);
+        origin.y=match.origin.y+MulDiv(raw.top-match.origin.y,weight,1000);
+    }
+    return origin;
+}
+
+static BOOL SnapDetachedPopover(TaskPopover *panel)
+{
+    PopoverMagnet match;RECT bounds;
+    if(!panel||!GetWindowRect(panel->window,&bounds)||!TaskPopoverMagnet(panel,bounds,&match)||
+        match.distance>D(28))return FALSE;
+    StopTaskPopoverMotion(panel);
+    panel->pointer_left=match.pointer_left;
+    if(!CommentAnimationEnabled()||!SetTimer(panel->window,POPOVER_MOTION_TIMER,16,NULL))
+        return AttachTaskPopover(panel,FALSE);
+    panel->snap_from=(POINT){bounds.left,bounds.top};
+    panel->snap_to=match.origin;
+    panel->snapping=TRUE;
+    panel->pointer_started=GetTickCount64();
+    return TRUE;
+}
+
+static void AdvanceTaskPopoverSnap(ULONGLONG now)
+{
+    ULONGLONG elapsed=now>=g_popover.pointer_started?now-g_popover.pointer_started:0;
+    if(elapsed>=POPOVER_SNAP_MS){
+        if(IsWindowVisible(g_window)&&!IsIconic(g_window)&&AttachTaskPopover(g_active_popover,FALSE))return;
+        FinishTaskPopoverDetachment();return;
+    }
+    int remaining=MulDiv((int)(POPOVER_SNAP_MS-elapsed),1000,POPOVER_SNAP_MS);
+    int weight=1000-remaining*remaining*remaining/1000000;
+    POINT from=g_popover.snap_from,to=g_popover.snap_to;
+    SetWindowPos(g_popover.window,NULL,from.x+MulDiv(to.x-from.x,weight,1000),from.y+MulDiv(to.y-from.y,weight,1000),
+        0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);
+    int arrow_y=g_popover.pointer_y;
+    RECT icon;
+    if(FindPopoverAnchorRect(g_active_popover,&icon)){
+        RECT bounds;GetWindowRect(g_popover.window,&bounds);
+        arrow_y=max(D(20),min((icon.top+icon.bottom)/2-bounds.top,bounds.bottom-bounds.top-D(20)));
+    }
+    int extent=MulDiv(D(16),weight,1000);
+    if(extent==g_popover.pointer_extent&&arrow_y==g_popover.pointer_y)return;
+    g_popover.pointer_extent=extent;
+    g_popover.pointer_y=arrow_y;
+    UpdateTaskPopoverRegion();InvalidateRect(g_popover.window,NULL,FALSE);
 }
 
 static void ToggleTaskPopoverPin(void)
@@ -4299,7 +4389,7 @@ static LRESULT TaskPopoverProcedureInner(HWND window,UINT message,WPARAM wp,LPAR
         }
         break;
     case WM_SIZE:
-        if(window==g_popover.window&&!g_popover.transitioning){
+        if(window==g_popover.window){
             LayoutTaskPopoverContents();
         }
         return 0;
@@ -4316,6 +4406,7 @@ static LRESULT TaskPopoverProcedureInner(HWND window,UINT message,WPARAM wp,LPAR
         break;
     }
     case WM_LBUTTONDOWN: {
+        if(g_popover.snapping)FinishTaskPopoverDetachment();
         RECT client;GetClientRect(window,&client);
         if(PopoverResizeGripAt((short)LOWORD(lp),(short)HIWORD(lp),client)){
             g_popover.resizing=TRUE;GetCursorPos(&g_popover.resize_start);
@@ -4338,9 +4429,13 @@ static LRESULT TaskPopoverProcedureInner(HWND window,UINT message,WPARAM wp,LPAR
                 if(!BeginTaskPopoverDragDetach())return 0;
             }
             TaskPopover *moving=(TaskPopover*)GetWindowLongPtrW(window,GWLP_USERDATA);
-            if(moving&&moving->detached&&moving->dragging)
-                SetWindowPos(window,NULL,moving->drag_initial.left+dx,moving->drag_initial.top+dy,
-                    0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);
+            if(moving&&moving->detached&&moving->dragging){
+                RECT raw=moving->drag_initial,current;OffsetRect(&raw,dx,dy);
+                POINT origin=PreviewTaskPopoverMagnet(moving,raw);
+                GetWindowRect(window,&current);
+                if(origin.x!=current.left||origin.y!=current.top)
+                    SetWindowPos(window,NULL,origin.x,origin.y,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);
+            }
             return 0;
         }
         if(g_popover.resizing){
@@ -4351,7 +4446,7 @@ static LRESULT TaskPopoverProcedureInner(HWND window,UINT message,WPARAM wp,LPAR
             int height=initial.bottom-initial.top+dy;
             MONITORINFO monitor={sizeof(monitor)};
             GetMonitorInfoW(MonitorFromWindow(window,MONITOR_DEFAULTTONEAREST),&monitor);
-            width=max(D(g_popover.kind==1?310:260),min(width,
+            width=max(D(g_popover.kind==1?326:276),min(width,
                 g_popover.detached||g_popover.pointer_left?monitor.rcWork.right-initial.left-D(8):initial.right-monitor.rcWork.left-D(8)));
             height=max(D(g_popover.kind==1?250:160),min(height,monitor.rcWork.bottom-initial.top-D(8)));
             int x=g_popover.detached||g_popover.pointer_left?initial.left:initial.right-width;
@@ -4394,7 +4489,13 @@ static LRESULT TaskPopoverProcedureInner(HWND window,UINT message,WPARAM wp,LPAR
             g_popover.note_save_failed=!saved;
             if(saved){
                 int index=TaskByKey(g_popover.key);
-                if(index>=0){free(g_tasks[index].local_note);g_tasks[index].local_note=note;note=NULL;}
+                if(index>=0){
+                    wchar_t *previous=g_tasks[index].local_note;
+                    BOOL had_note=previous&&previous[0];
+                    free(previous);
+                    g_tasks[index].local_note=note;note=NULL;
+                    if(had_note!=(g_tasks[index].local_note[0]!=0))RepositionTaskPopover();
+                }
                 InvalidateRect(g_list,NULL,FALSE);
             }
             free(note);InvalidateRect(window,NULL,FALSE);return 0;
@@ -4413,7 +4514,12 @@ static LRESULT TaskPopoverProcedureInner(HWND window,UINT message,WPARAM wp,LPAR
         }
         break;
     case WM_TIMER:
-        if(wp==3){AdvanceTaskPopoverDetachment(GetTickCount64());return 0;}
+        if(wp==POPOVER_MOTION_TIMER){
+            ULONGLONG now=GetTickCount64();
+            if(g_popover.snapping)AdvanceTaskPopoverSnap(now);
+            else AdvanceTaskPopoverDetachment(now);
+            return 0;
+        }
         if(wp==2&&g_popover.kind==1&&g_popover.loading&&!g_jira_busy){
             if(StartJiraJob(4,g_popover.key,NULL,(POINT){0}))KillTimer(window,2);
         }
@@ -4434,7 +4540,7 @@ static LRESULT TaskPopoverProcedureInner(HWND window,UINT message,WPARAM wp,LPAR
             if(!g_popover.detached&&g_window&&g_settings){RECT owner;GetClientRect(g_window,&owner);LayoutFooterControls(owner.right,owner.bottom);}
             RECT size;GetWindowRect(window,&size);
             int scale=(int)g_dpi*(g_density==1?100:90);
-            g_popover_width_dip[g_popover.kind]=MulDiv(size.right-size.left-PopoverPointerGutter(),9600,scale);
+            g_popover_width_dip[g_popover.kind]=MulDiv(size.right-size.left-2*D(16),9600,scale);
             g_popover_height_dip[g_popover.kind]=MulDiv(size.bottom-size.top,9600,scale);
             return 0;
         }
@@ -4572,17 +4678,10 @@ static void OpenTaskPopover(int task_index,int kind,RECT icon_rect)
     RECT icon={corners[0].x,corners[0].y,corners[1].x,corners[1].y};
     MONITORINFO monitor={sizeof(monitor)};GetMonitorInfoW(MonitorFromRect(&icon,MONITOR_DEFAULTTONEAREST),&monitor);
     RECT work=monitor.rcWork;
-    int pointer_width=D(16),body_width=min(D(g_popover_width_dip[kind]),work.right-work.left-D(32));
-    int width=body_width+pointer_width,height=min(D(g_popover_height_dip[kind]),work.bottom-work.top-D(16));
+    int pointer_width=D(16),body_width=min(D(g_popover_width_dip[kind]),work.right-work.left-D(48));
+    int width=body_width+2*pointer_width,height=min(D(g_popover_height_dip[kind]),work.bottom-work.top-D(16));
     BOOL right=icon.right+D(2)+width<=work.right-D(8);
-    int x=right?icon.right-D(2):icon.left+D(2)-width;
-    x=max(work.left+D(8),min(x,work.right-D(8)-width));
-    int y=max(work.top+D(8),min((icon.top+icon.bottom)/2-D(48),work.bottom-D(8)-height));
-    RECT owner;GetWindowRect(g_window,&owner);
-    if(x<owner.right&&x+width>owner.left){
-        int above_footer=owner.bottom-D(48)-height;
-        if(above_footer>=work.top+D(8))y=min(y,above_footer);
-    }
+    POINT origin=TaskPopoverDockOrigin(icon,work,width,height,right);
     WNDCLASSW wc={0};wc.lpfnWndProc=TaskPopoverProcedure;wc.hInstance=g_instance;
     wc.hCursor=LoadCursorW(NULL,IDC_ARROW);wc.hbrBackground=NULL;
     wc.style=CS_DROPSHADOW;wc.lpszClassName=L"Task Manager.TaskPopover";
@@ -4594,15 +4693,15 @@ static void OpenTaskPopover(int task_index,int kind,RECT icon_rect)
     g_popover.kind=kind;g_popover.generation=++g_next_popover_generation;wcscpy_s(g_popover.key,_countof(g_popover.key),key);
     wcsncpy_s(g_popover.summary,_countof(g_popover.summary),g_tasks[task_index].summary?g_tasks[task_index].summary:L"",_TRUNCATE);
     g_popover.pointer_left=right;
-    g_popover.body_left=right?pointer_width:0;
+    g_popover.body_left=pointer_width;
     g_popover.body_right=g_popover.body_left+body_width;
-    g_popover.pointer_y=(icon.top+icon.bottom)/2-y;
+    g_popover.pointer_y=(icon.top+icon.bottom)/2-origin.y;
     g_popover.pointer_y=max(D(20),min(g_popover.pointer_y,height-D(20)));
     g_popover.loading=kind==1;g_popover.sending=g_popover.note_save_failed=FALSE;
     g_popover.scroll_to_latest=kind==1;
     g_popover.error[0]=0;
     HWND panel=CreateWindowExW(WS_EX_TOOLWINDOW,wc.lpszClassName,APP_TITLE,
-        WS_POPUP|WS_CLIPCHILDREN,x,y,width,height,g_window,NULL,g_instance,NULL);
+        WS_POPUP|WS_CLIPCHILDREN,origin.x,origin.y,width,height,g_window,NULL,g_instance,NULL);
     if(!panel){g_popover.kind=0;g_popover.key[0]=0;return;}
     g_popover.window=panel;
     SetWindowLongPtrW(panel,GWLP_USERDATA,(LONG_PTR)&g_attached_popover);
@@ -4651,19 +4750,12 @@ static void RepositionTaskPopover(void)
     RECT panel;GetWindowRect(g_popover.window,&panel);
     int width=panel.right-panel.left,height=panel.bottom-panel.top;
     MONITORINFO monitor={sizeof(monitor)};
-    GetMonitorInfoW(MonitorFromRect(&screen_icon,MONITOR_DEFAULTTONEAREST),&monitor);
-    RECT work=monitor.rcWork;
-    int x=g_popover.pointer_left?screen_icon.right-D(2):screen_icon.left+D(2)-width;
-    x=max(work.left+D(8),min(x,work.right-D(8)-width));
-    int y=max(work.top+D(8),min((screen_icon.top+screen_icon.bottom)/2-D(48),work.bottom-D(8)-height));
-    RECT owner;GetWindowRect(g_window,&owner);
-    if(x<owner.right&&x+width>owner.left){
-        int above_footer=owner.bottom-D(48)-height;
-        if(above_footer>=work.top+D(8))y=min(y,above_footer);
-    }
-    g_popover.pointer_y=max(D(20),min((screen_icon.top+screen_icon.bottom)/2-y,height-D(20)));
+    if(!GetMonitorInfoW(MonitorFromRect(&screen_icon,MONITOR_DEFAULTTONEAREST),&monitor))return;
+    POINT origin=TaskPopoverDockOrigin(screen_icon,monitor.rcWork,width,height,g_popover.pointer_left);
+    g_popover.pointer_y=max(D(20),min((screen_icon.top+screen_icon.bottom)/2-origin.y,height-D(20)));
     UpdateTaskPopoverRegion();
-    SetWindowPos(g_popover.window,NULL,x,y,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE|SWP_NOREDRAW);
+    if(origin.x!=panel.left||origin.y!=panel.top)
+        SetWindowPos(g_popover.window,NULL,origin.x,origin.y,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);
     if(g_window&&g_settings){RECT client;GetClientRect(g_window,&client);LayoutFooterControls(client.right,client.bottom);}
     InvalidateRect(g_popover.window,NULL,FALSE);
 }
@@ -4869,22 +4961,29 @@ static void RefreshWindowsPresence(void)
     if(g_refresh_presence.locked!=locked){g_refresh_presence.locked=locked;RefreshPresenceChanged();}
 }
 
+#include "native_activity_history.h"
+
 static BOOL InstallSnapshot(JiraSnapshot *snapshot)
 {
     NativeStatusActivity statuses;
-    if(!NativeStatusCollect(&g_snapshot,snapshot,&g_status_writes,&statuses))return FALSE;
+    JiraActivityBatch activity={.detected=CurrentFileTime()};
+    if(!NativeStatusCollectWithVisitor(&g_snapshot,snapshot,&g_status_writes,&statuses,
+        g_notifications.statuses?StageStatusActivity:NULL,&activity))return FALSE;
     TaskItem *items=calloc((size_t)(snapshot->count+1),sizeof(*items));if(!items)return FALSE;
     const wchar_t **keys=calloc((size_t)(snapshot->count+1),sizeof(*keys));
     BOOL *new_flags=calloc((size_t)(snapshot->count+1),sizeof(*new_flags));
     BOOL *reporter_only=calloc((size_t)(snapshot->count+1),sizeof(*reporter_only));
-    if(!keys||!new_flags||!reporter_only){free(items);free(keys);free(new_flags);free(reporter_only);return FALSE;}
+    BOOL *new_arrivals=calloc((size_t)(snapshot->count+1),sizeof(*new_arrivals));
+    if(!keys||!new_flags||!reporter_only||!new_arrivals){
+        free(items);free(keys);free(new_flags);free(reporter_only);free(new_arrivals);return FALSE;
+    }
     for(int i=0;i<snapshot->count;i++){
         keys[i]=snapshot->items[i].key;
         reporter_only[i]=snapshot->items[i].reported_by_me&&!snapshot->items[i].assigned_to_me;
     }
     int newly_arrived=0,first_arrival=-1,comment_arrivals=0,first_comment=-1;
     BOOL new_state_loaded=NativeNewTasksSeedReporter(g_settings_path,snapshot->account,keys,reporter_only,snapshot->count)&&
-        NativeNewTasksObserve(g_settings_path,snapshot->account,keys,snapshot->count,new_flags,&newly_arrived,&first_arrival);
+        NativeNewTasksObserveWithArrivals(g_settings_path,snapshot->account,keys,snapshot->count,new_flags,&newly_arrived,&first_arrival,new_arrivals);
     if(!new_state_loaded)newly_arrived=0;
     free(keys);free(reporter_only);
     int status_count=g_status_count;
@@ -4896,7 +4995,7 @@ static BOOL InstallSnapshot(JiraSnapshot *snapshot)
         JiraItem *source=&snapshot->items[i];int status=-1;
         for(int j=0;j<status_count;j++)if(!wcscmp(source->status_id,status_ids[j])){status=j;break;}
         if(status<0){
-            if(status_count==64){free(items);free(new_flags);return FALSE;}
+            if(status_count==64){free(items);free(new_flags);free(new_arrivals);return FALSE;}
             status=status_count++;
             wcscpy_s(status_ids[status],80,source->status_id);
         }
@@ -4905,6 +5004,8 @@ static BOOL InstallSnapshot(JiraSnapshot *snapshot)
         items[i]=(TaskItem){source->key,source->summary,(TaskStatus)status,
             source->assigned_to_me&&!_wcsicmp(source->status_name,L"In Progress"),source->latest_comment,NULL};
         items[i].is_new=new_state_loaded&&new_flags[i];
+        if(g_notifications.tasks&&new_state_loaded&&new_arrivals[i])
+            StageJiraActivity(&activity.feed,ACTIVITY_TASK,source,NULL,activity.detected);
         items[i].assigned_to_me=source->assigned_to_me;
         items[i].reported_by_me=source->reported_by_me;
         items[i].latest_comment_id=source->latest_comment_id;
@@ -4924,7 +5025,12 @@ static BOOL InstallSnapshot(JiraSnapshot *snapshot)
         BOOL own_comment=JiraLatestCommentIsOwn(source,snapshot),comment_arrived=FALSE;
         if(!NativeCommentObserveArrival(g_settings_path,snapshot->account,source->key,source->latest_comment_id,own_comment,&items[i].unread_comment,&comment_arrived))
             items[i].unread_comment=FALSE;
-        if(comment_arrived){if(first_comment<0)first_comment=i;comment_arrivals++;}
+        if(comment_arrived){
+            if(first_comment<0)first_comment=i;
+            comment_arrivals++;
+            if(g_notifications.comments)
+                StageJiraActivity(&activity.feed,ACTIVITY_COMMENT,source,NULL,activity.detected);
+        }
         if(old_index>=0){
             if(items[i].unread_comment&&g_tasks[old_index].latest_comment_id&&
                !wcscmp(g_tasks[old_index].latest_comment_id,items[i].latest_comment_id))
@@ -4937,6 +5043,7 @@ static BOOL InstallSnapshot(JiraSnapshot *snapshot)
         }
     }
     free(new_flags);
+    free(new_arrivals);
     g_status_count=status_count;
     memcpy(g_status_ids,status_ids,sizeof(status_ids));memcpy(g_status_names,status_names,sizeof(status_names));
     memcpy(g_status_categories,categories,sizeof(categories));
@@ -4953,6 +5060,15 @@ static BOOL InstallSnapshot(JiraSnapshot *snapshot)
     g_pressed_indicator_task=-1;g_pressed_indicator_kind=TASK_ROW_ACTION_NONE;g_context_task=-1;
     g_hover_row=-1;g_hover_status=g_hover_key=g_hover_title=g_hover_note=g_hover_comment=g_hover_folder=FALSE;
     GetLocalTime(&g_updated_time);RefreshTaskList();UpdateTooltips();
+    SetActivityScope(&g_snapshot);
+    g_activity_checked=activity.detected;
+    BOOL activity_changed=FALSE;
+    for(UINT i=activity.feed.count;i>0;i--)
+        activity_changed|=ActivityInsert(&g_activity_feed,&activity.feed.entries[i-1]);
+    g_activity_dirty|=activity_changed;
+    SaveActivityHistory();
+    if(activity_changed)RefreshDesktopWidgetFeed();
+    else RefreshDesktopWidgetActivityCaption();
     for(TaskPopover *popover=g_detached_popovers;popover;popover=popover->next){
         if(popover->kind!=1)continue;
         TaskPopover *previous=g_active_popover;g_active_popover=popover;
@@ -5106,14 +5222,16 @@ static POINT TimerMenuAnchor(RECT timer_rect,RECT visible_frame)
     POINT anchor={visible_frame.left,timer_rect.bottom};return anchor;
 }
 
-static void ToggleTimerFormat(void)
+static void ToggleTimerFormat(BOOL modified)
 {
     if(g_update_handoff)return;
-    if(g_bar_time){g_bar_time=g_text_time=FALSE;}
-    else if(g_text_time){g_text_time=FALSE;g_bar_time=TRUE;}
-    else g_text_time=TRUE;
+    if(modified)g_timer_countdown=!g_timer_countdown;
+    else{
+        g_bar_time=g_timer_countdown||!g_bar_time;
+        g_timer_countdown=FALSE;
+    }
     SaveSettings();UpdateTimer();
-    RECT client;GetClientRect(g_window,&client);LayoutControls(client.right,client.bottom);
+    RECT client;GetClientRect(g_window,&client);LayoutFooterControls(client.right,client.bottom);
 }
 
 static int TrackWorkdayMenu(HWND owner,POINT anchor,UINT alignment)
@@ -5300,6 +5418,11 @@ static void ShowTrayMenu(void)
     }
     if(count)AddNativeMenuItem(menu,MF_SEPARATOR,0,NULL);
     AddNativeMenuItem(menu, MF_STRING, IDM_TRAY_OPEN, g_russian ? L"Открыть " APP_TITLE : L"Open " APP_TITLE);
+    if(g_desktop_widget_enabled){
+        const wchar_t *label=DesktopWidgetVisible()?(g_russian?L"Скрыть виджет":L"Hide widget"):
+            (g_russian?L"Показать виджет":L"Show widget");
+        AddNativeMenuItem(menu,MF_STRING,IDM_TRAY_WIDGET,label);
+    }
     AddNativeMenuItem(menu, MF_STRING, IDM_TRAY_EXIT, g_russian ? L"Выйти" : L"Exit");
     POINT cursor;
     GetCursorPos(&cursor);
@@ -5311,6 +5434,8 @@ static void ShowTrayMenu(void)
     if (command == IDM_TRAY_OPEN) {
         ShowWindow(g_window, SW_RESTORE);
         SetForegroundWindow(g_window);
+    } else if (command == IDM_TRAY_WIDGET) {
+        ToggleDesktopWidgetVisibility();
     } else if (command == IDM_TRAY_EXIT) {
         g_shutdown_reason = L"user_tray_exit";
         g_allow_close = TRUE;
@@ -5471,8 +5596,8 @@ static void UpdateTooltips(void)
             L"%ls\nTasks with updates: %d\nNew tasks: %d\nTasks with unread comments: %d",
             name,counts.updates,counts.new_tasks,counts.unread_tasks);
     }
-    const wchar_t *ru[]={L"Фильтр статусов этой вкладки",L"Обновить задачи Jira",g_comments_mode==0?L"Без комментариев → комментарии Jira":g_comments_mode==1?L"Комментарии Jira → локальные заметки":L"Локальные заметки → без комментариев",L"Переключить светлую / тёмную тему",L"Switch language / Язык",L"О приложении и подключении",L"ЛКМ — меню таймера\nПКМ — переключить цифры / слова",g_scope_tip[0],g_scope_tip[1]};
-    const wchar_t *en[]={L"Status filter for this tab",L"Refresh Jira tasks",g_comments_mode==0?L"No comments → Jira comments":g_comments_mode==1?L"Jira comments → local notes":L"Local notes → no comments",L"Switch light / dark theme",L"Язык / Switch language",L"About and connection",L"Left-click — timer menu\nRight-click — switch digital / text",g_scope_tip[0],g_scope_tip[1]};
+    const wchar_t *ru[]={L"Фильтр статусов этой вкладки",L"Обновить задачи Jira",g_comments_mode==0?L"Без комментариев → комментарии Jira":g_comments_mode==1?L"Комментарии Jira → локальные заметки":L"Локальные заметки → без комментариев",L"Переключить светлую / тёмную тему",L"Switch language / Язык",L"О приложении и подключении",NULL,g_scope_tip[0],g_scope_tip[1]};
+    const wchar_t *en[]={L"Status filter for this tab",L"Refresh Jira tasks",g_comments_mode==0?L"No comments → Jira comments":g_comments_mode==1?L"Jira comments → local notes":L"Local notes → no comments",L"Switch light / dark theme",L"Язык / Switch language",L"About and connection",NULL,g_scope_tip[0],g_scope_tip[1]};
     for(int i=0;i<9;i++){
         TOOLINFOW tip={0};tip.cbSize=sizeof(tip)-sizeof(void*);tip.uFlags=TTF_IDISHWND|TTF_SUBCLASS;tip.hwnd=g_window;tip.uId=(UINT_PTR)buttons[i];tip.lpszText=buttons[i]==g_timer?LPSTR_TEXTCALLBACKW:(wchar_t*)(g_russian?ru[i]:en[i]);
         SendMessageW(g_tooltips,TTM_DELTOOLW,0,(LPARAM)&tip);
@@ -5485,6 +5610,12 @@ static void UpdateTooltips(void)
 #include "native_settings.h"
 
 #include "native_bookmark_ui.h"
+
+static void OpenWidgetUpdateSettings(void)
+{
+    OpenSettingsWindow();
+    if(s_window)SettingsTab(1);
+}
 
 static LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM w_param, LPARAM l_param)
 {
@@ -5516,29 +5647,8 @@ static LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM w_para
         if(w_param==WTS_SESSION_LOGON||w_param==WTS_SESSION_UNLOCK)StartWorkdayForInteractiveSession();
         return 0;
 
-    case WM_SYSCOMMAND:
-        if((w_param&0xfff0)==SC_MINIMIZE)RememberDesktopWidgetMainFrame(window);
-        if((w_param&0xfff0)==SC_MINIMIZE&&CaptureDesktopWidgetTransition(window)){
-            BOOL disable=TRUE;
-            if(SUCCEEDED(DwmSetWindowAttribute(window,DWMWA_TRANSITIONS_FORCEDISABLED,&disable,sizeof(disable)))){
-                g_widget_transition.system_transition_owner=window;
-                LRESULT result=DefWindowProcW(window,message,w_param,l_param);
-                if(!g_widget_transition.window)CancelDesktopWidgetTransition();
-                return result;
-            }
-            CancelDesktopWidgetTransition();
-        }
-        break;
-
     case WM_SIZE:{
         CloseTaskFolderNotice();
-        BOOL minimized=w_param==SIZE_MINIMIZED;
-        BOOL just_minimized=minimized&&g_desktop_widget_main_shown&&IsWindowVisible(window);
-        g_desktop_widget_main_shown=!minimized&&!IsIconic(window)&&IsWindowVisible(window);
-        if(g_desktop_widget_main_shown){
-            RememberDesktopWidgetMainFrame(window);
-            HideDesktopWidget();
-        }
         if(g_popover.window)SendMessageW(g_popover.window,WM_CLOSE,0,0);
         if(g_list)SendMessageW(g_list,WM_SETREDRAW,FALSE,0);
         LayoutControls(LOWORD(l_param), HIWORD(l_param));
@@ -5546,14 +5656,12 @@ static LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM w_para
         RedrawWindow(window,NULL,NULL,RDW_INVALIDATE|RDW_ERASE|RDW_ALLCHILDREN);
         UpdateCommentAttention(GetTickCount64());
         RepositionAnchoredTaskPopovers();
-        if(just_minimized)ShowDesktopWidget();
         return 0;
     }
 
     case WM_SHOWWINDOW:
-        g_desktop_widget_main_shown=w_param&&!IsIconic(window);
         if(w_param){
-            if(g_desktop_widget_main_shown)HideDesktopWidget();
+            ShowDesktopWidget();
             PostMessageW(window,WM_INITIAL_LOAD,0,0);LayoutInitialView();
         }
         if(!w_param){
@@ -5585,7 +5693,6 @@ static LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM w_para
         return 0;
 
     case WM_MOVE:
-        RememberDesktopWidgetMainFrame(window);
         CloseStatusMark();
         if(g_popover.window)SendMessageW(g_popover.window,WM_CLOSE,0,0);
         RepositionAnchoredTaskPopovers();
@@ -5679,7 +5786,7 @@ static LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM w_para
             InvalidateRect(g_tab_done, NULL, TRUE);
             InvalidateRect(g_tab_reported, NULL, TRUE);
             if(code==BN_DOUBLECLICKED)JumpToNextTaskActivity();
-        } else if (id == IDC_TIMER) ToggleTimerFormat();
+        } else if (id == IDC_TIMER&&code==BN_CLICKED) ToggleTimerFormat(g_timer_click_modified);
         else if (id == IDC_REFRESH){if(StartJiraJob(0,NULL,NULL,(POINT){0})){
             g_auto_was_allowed=NativeAutoRefreshAllowed(g_pause_when_locked,&g_refresh_presence);ResetAutomaticRefresh(FALSE);
         }}
@@ -5837,7 +5944,6 @@ static LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM w_para
 
     case WM_TRAYICON:
         if (l_param == WM_LBUTTONUP || l_param == WM_LBUTTONDBLCLK || l_param == NIN_BALLOONUSERCLICK) {
-            HideDesktopWidget();
             ShowWindow(window, SW_RESTORE);
             SetForegroundWindow(window);
             if(l_param==NIN_BALLOONUSERCLICK&&g_update_notice){g_update_notice=FALSE;OpenSettingsWindow();if(s_window)SettingsTab(1);}
@@ -5871,7 +5977,6 @@ static LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM w_para
             }
         }
         if (!g_allow_close) {
-            HideDesktopWidget();
             NativeLifecycleEvent(&g_lifecycle,L"window_hidden",L"reason=close_button; application_remains_in_tray");
             ShowWindow(window, SW_HIDE);
             return 0;
@@ -5883,7 +5988,7 @@ static LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM w_para
         StopTaskFolderReveal();
         StopTaskFolderShake();
         if(g_folder_drop_registered){RevokeDragDrop(g_list);g_folder_drop_registered=FALSE;}
-        CancelDesktopWidgetTransition();
+        SaveActivityHistory();
         if(g_desktop_widget)DestroyWindow(g_desktop_widget);
         CloseStatusMark();
         if(g_status_marks.ready&&g_status_marks.dirty)StatusMarksSave(&g_status_marks,g_settings_path);
@@ -6005,7 +6110,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR command_line, 
 
     BOOL ole_ready=SUCCEEDED(OleInitialize(NULL));
     if(ole_ready)g_folder_drop_registered=SUCCEEDED(RegisterDragDrop(g_list,&g_folder_drop_target.target));
+    RestoreActivityScope();
     ShowWindow(g_window, wcsstr(command_line,L"--startup")?SW_HIDE:SW_SHOWNORMAL);
+    ShowDesktopWidget();
     UpdateWindow(g_window);
 
     MSG message;

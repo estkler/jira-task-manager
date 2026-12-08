@@ -3,7 +3,7 @@
 A native Windows desktop client for personal Jira tasks, built with the Win32 API.
 No third-party UI or runtime libraries are required.
 
-Version: **0.9.91**.
+Version: **0.9.104**.
 
 Application updates show release notes before downloading, byte-based progress and a separate verification phase. Downloads can be cancelled; installation remains a user action.
 
@@ -50,9 +50,13 @@ reduces detail loading after restarts; interface changes do not trigger Jira rea
 Automatic refresh pauses on Windows lock/sleep by default. Token fragments and
 local token labels are not displayed; credentials stay in Windows Credential Manager.
 
-Since 0.9.33, the app checks stable releases in this repository shortly after startup
-and once per 24 hours while running. It defers while the computer is locked/asleep
-or Jira/account/updater work is busy. Offline failures retry quietly after an hour.
+The app checks stable releases in this repository shortly after startup and then
+at the interval selected in Settings → Jira (15–45 minutes, default 30).
+It defers while the computer is locked/asleep or Jira/account/updater work is busy.
+Diagnostics record check times, outcomes and whether Windows accepted the notice.
+The desktop notification widget can stay visible while the main window is open.
+Drag it to any edge of the usable screen to dock it. The bell opens the local
+history, which uses the regular Jira refresh and the existing alert preferences.
 One quiet Windows notice is shown per newer version; clicking it opens About.
 Use Settings → About → Update for manual checking, download and confirmed installation.
 Older versions require their existing Check for updates action once to obtain 0.9.33.

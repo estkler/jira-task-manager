@@ -13,6 +13,7 @@ static void statuses(const wchar_t *first_id,const wchar_t *first_name,const wch
     wcscpy_s(one->status_id,80,first_id);wcscpy_s(one->status_name,128,first_name);wcscpy_s(one->category,32,L"indeterminate");one->assigned_to_me=TRUE;
     if(!wcscmp(first_id,L"done"))wcscpy_s(one->category,32,L"done");
     wcscpy_s(one->latest_comment_id,80,status_comment_id);wcscpy_s(one->latest_comment,2048,L"An external comment");
+    wcscpy_s(one->latest_comment_created,64,L"2026-12-07T14:07:00.000+0300");
     wcscpy_s(one->latest_comment_identity.key,256,L"colleague");
     wcscpy_s(two->key,80,L"PDES-6527");wcscpy_s(two->summary,1024,L"Other issue");
     wcscpy_s(two->status_id,80,second_id);wcscpy_s(two->status_name,128,L"In Progress");wcscpy_s(two->category,32,L"indeterminate");two->assigned_to_me=TRUE;
@@ -28,9 +29,11 @@ int STATUS_ALERT_ENTRY(void)
     INITCOMMONCONTROLSEX common={sizeof(common),ICC_LISTVIEW_CLASSES|ICC_STANDARD_CLASSES};assert(InitCommonControlsEx(&common));
     g_window=CreateWindowExW(0,L"STATIC",L"",WS_POPUP,30000,30000,740,550,NULL,NULL,g_instance,NULL);assert(g_window);CreateControls();
     wchar_t temporary[MAX_PATH];assert(GetTempPathW(MAX_PATH,temporary));assert(GetTempFileNameW(temporary,L"sta",0,g_settings_path));
-    statuses(L"review",L"In Review",L"progress",FALSE);assert(notices==0);
+    statuses(L"review",L"In Review",L"progress",FALSE);assert(notices==0&&!g_activity_feed.count);
     active_fixture=TRUE;statuses(L"upload",L"Upload project",L"progress",TRUE);
     assert(notices==1); /* Missing status notification OR foreground suppression must fail here. */
+    assert(g_activity_feed.count==1&&g_activity_feed.entries[0].kind==ACTIVITY_STATUS);
+    assert(!g_activity_feed.entries[0].occurred&&g_activity_feed.entries[0].detected==g_activity_checked);
     assert(wcsstr(last_notice.szInfo,L"PDES-6487")&&wcsstr(last_notice.szInfo,L"In Review")&&wcsstr(last_notice.szInfo,L"Upload project"));
     statuses(L"upload",L"Upload project",L"progress",FALSE);assert(notices==1);
     statuses(L"upload",L"Renamed status",L"progress",TRUE);assert(notices==1); /* Names are not status identity. */
@@ -57,10 +60,30 @@ int STATUS_ALERT_ENTRY(void)
     assert(wcsstr(last_notice.szInfo,L"Новых задач: 1")&&wcsstr(last_notice.szInfo,L"С комментариями: 1")&&wcsstr(last_notice.szInfo,L"Смен статуса: 1"));
     active_fixture=TRUE;status_comment_id=L"901";statuses(L"upload",L"Upload project",L"hold",TRUE);assert(notices==7);
     assert(wcsstr(last_notice.szInfo,L"PDES-6487")&&!wcsstr(last_notice.szInfo,L"С комментариями"));
+    BOOL found_task=FALSE,found_comment=FALSE;
+    for(UINT i=0;i<g_activity_feed.count;i++){
+        const ActivityEntry *entry=&g_activity_feed.entries[i];
+        if(entry->kind==ACTIVITY_TASK&&!wcscmp(entry->key,L"PDES-9999"))found_task=TRUE;
+        if(entry->kind==ACTIVITY_COMMENT&&!wcscmp(entry->reference,L"901")){
+            assert(entry->occurred==NativeCommentUtcTime(L"2026-12-07T14:07:00.000+0300")&&entry->occurred);
+            assert(entry->detected==g_activity_checked);
+            found_comment=TRUE;
+        }
+    }
+    assert(found_task&&found_comment&&"The feed records each event, even when Windows balloons are suppressed");
     statuses(L"upload",L"Upload project",L"hold",FALSE);assert(notices==7);
     assert(NativeStatusRemember(&g_status_writes,L"PDES-6487",L"",L"In Review"));
     g_status_writes.scope=g_snapshot;g_status_writes.scope.items=NULL;g_status_writes.scope.count=0;
     statuses(L"different-review",L"In Review",L"hold",FALSE);assert(notices==8); /* Unknown IDs cannot suppress by name. */
+    ActivityFeed restored={0};
+    assert(ActivityLoad(&restored,g_activity_path)&&restored.count==g_activity_feed.count);
+    assert(ActivityUnread(&restored)==ActivityUnread(&g_activity_feed));
+    wchar_t activity_path[MAX_PATH];wcscpy_s(activity_path,MAX_PATH,g_activity_path);
+    JiraSnapshot another={0};
+    wcscpy_s(another.server,800,g_snapshot.server);wcscpy_s(another.identity.key,256,L"another");
+    SetActivityScope(&another);assert(!g_activity_feed.count);
+    SetActivityScope(&g_snapshot);assert(g_activity_feed.count==restored.count);
     FreeTaskItems();JiraFreeSnapshot(&g_snapshot);DestroyWindow(g_window);assert(DeleteFileW(g_settings_path));
-    puts("Status alerts: baseline, foreground, same-category changes, stable IDs, reorder, aggregation and account/server safety passed");return 0;
+    assert(DeleteFileW(activity_path));
+    puts("Status alerts and activity feed: baseline, exact comment time, detected status time, per-event history, suppression and account isolation passed");return 0;
 }

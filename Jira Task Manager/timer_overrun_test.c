@@ -56,24 +56,24 @@ int main(void)
     wchar_t temp[MAX_PATH];assert(GetTempPathW(MAX_PATH,temp));assert(GetTempFileNameW(temp,L"tov",0,g_settings_path));
     g_instance=GetModuleHandleW(NULL);INITCOMMONCONTROLSEX common={sizeof(common),ICC_LISTVIEW_CLASSES|ICC_WIN95_CLASSES};assert(InitCommonControlsEx(&common));
     g_window=CreateWindowW(L"STATIC",L"",WS_POPUP,0,0,740,550,NULL,NULL,g_instance,NULL);assert(g_window);CreateControls();
-    for(int dpi=96;dpi<=192;dpi+=48)for(int ru=0;ru<2;ru++)for(int text=0;text<2;text++)for(int dark=0;dark<2;dark++){
-        g_dpi=dpi;g_russian=ru;g_text_time=text;g_dark=dark;UpdateFonts();RecreateBrushes();
+    for(int dpi=96;dpi<=192;dpi+=48)for(int ru=0;ru<2;ru++)for(int dark=0;dark<2;dark++){
+        g_dpi=dpi;g_russian=ru;g_dark=dark;UpdateFonts();RecreateBrushes();
         int widths[]={300,478,740};for(int w=0;w<_countof(widths);w++){
             int width=widths[w];
             SetWindowPos(g_window,NULL,0,0,D(width),D(550),SWP_NOMOVE|SWP_NOZORDER);g_footer_right=0;
-            elapsed_text(9*3600-1,text?(ru?L"8ч 59м 59с":L"8h 59m 59s"):L"08:59:59");LayoutFooterControls(D(width),D(550));
+            elapsed_text(9*3600-1,L"08:59:59");LayoutFooterControls(D(width),D(550));
             RECT before=bounds(g_timer);paint_timer();assert(painted_count==1&&emoji_count==0);LONG normal_height=painted[0].height;
             HDC measure=GetDC(g_window);HGDIOBJ saved_font=SelectObject(measure,g_timer_font);SIZE ordinary_size;
             GetTextExtentPoint32W(measure,g_timer_numbers,(int)wcslen(g_timer_numbers),&ordinary_size);
             SelectObject(measure,saved_font);ReleaseDC(g_window,measure);
             assert(before.right-before.left==ordinary_size.cx+D(4)); /* No unused home-caption reservation before nine hours. */
             RECT overtime={0};
-            struct {int elapsed;const wchar_t *digital,*en,*ru;} cases[]={
-                {9*3600,L"09:00:00",L"9h 0m 0s",L"9ч 0м 0с"},
-                {9*3600+1,L"09:00:01",L"9h 0m 1s",L"9ч 0м 1с"},
-                {9*3600+60,L"09:01:00",L"9h 1m 0s",L"9ч 1м 0с"}};
+            struct {int elapsed;const wchar_t *digital;} cases[]={
+                {9*3600,L"09:00:00"},
+                {9*3600+1,L"09:00:01"},
+                {9*3600+60,L"09:01:00"}};
             for(int i=0;i<_countof(cases);i++){
-                const wchar_t *number=text?(ru?cases[i].ru:cases[i].en):cases[i].digital;elapsed_text(cases[i].elapsed,number);
+                const wchar_t *number=cases[i].digital;elapsed_text(cases[i].elapsed,number);
                 if(i==0){RECT automatic=bounds(g_timer);assert(automatic.right>before.right);} /* The threshold tick, without resizing, reveals the caption. */
                 LayoutFooterControls(D(width),D(550));
                 RECT actual=bounds(g_timer);if(i==0)overtime=actual;else assert(EqualRect(&overtime,&actual));
@@ -87,7 +87,7 @@ int main(void)
                 if(width==740)assert(emoji_count==1); /* Exact embedded artwork is drawn when it fits. */
             }
             g_workday_started=0;UpdateTimer();LayoutFooterControls(D(width),D(550));paint_timer();assert(painted_count==1&&painted[0].color==TextColor());
-            elapsed_text(3600,text?(ru?L"1ч 0м 0с":L"1h 0m 0s"):L"01:00:00");paint_timer();assert(painted_count==1);
+            elapsed_text(3600,L"01:00:00");paint_timer();assert(painted_count==1);
         }
     }
     HBITMAP cached=g_timer_emoji.bitmap;assert(cached);DWORD gdi=GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS);

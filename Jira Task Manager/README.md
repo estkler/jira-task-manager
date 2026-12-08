@@ -41,9 +41,9 @@ column disappears when no valid dates exist. At narrow widths, dates use a compa
 numeric format with `!` for overdue; hover retains the full date. Date-only values
 are never shifted through UTC, and day rollover updates labels locally.
 
-Right-click the workday timer to switch directly between digital and text formats;
-the choice persists without changing the workday start. Left-click opens the start-time
-and work-time analysis menu. Task-row hover includes the free space after the last column;
+Left-click the workday timer to switch between digital time and percentage.
+Ctrl+left-click toggles the countdown and restores the previous format on a second click.
+Right-click opens the timer menu. Task-row hover includes the free space after the last column;
 status, issue-key and note/comment action targets remain precise.
 
 The interface and Windows display metadata use Jira Tasklet. Existing owned Desktop,
@@ -51,7 +51,7 @@ Programs and Startup shortcuts migrate to Jira Tasklet.lnk while retaining launc
 The installed EXE, internal resource identity and update asset names remain compatible with Jira Task Manager;
 no data or credential migration is needed.
 
-## Current version — 0.9.41
+## Version 0.9.41
 
 Unseen external status changes have a small persistent dot. Click it to see the
 previous and current statuses, then acknowledge with Got it. A confirmed local
@@ -73,15 +73,17 @@ existing worker. Pending/loading, real error+Retry and signed-out states are exp
 unknown counts are hidden. The loading indicator stops when hidden or finished.
 Local notes accept plain Enter; mouse task-key links no longer draw a focus rectangle.
 
-The workday bar matches the localized text timer (for example `7ч 22м 21с`)
-and displays a centered percentage in a single readable foreground color over a soft fill. It scales with DPI/density; nine hours means
-100%, and the actual elapsed time continues beyond that threshold.
-The bar tooltip shows only the workday percentage; text/digital tooltips tick
+The workday bar displays a centered percentage over a soft fill. It scales with
+DPI and UI density. The configured workday duration corresponds to 100%, and
+elapsed time continues beyond that threshold.
+The bar tooltip shows the workday percentage; digital time and countdown tooltips tick
 while open using the existing one-second timer, without Jira requests.
 
 Native updates are available in Settings → About → Update. Discovery checks run
-shortly after startup and once per 24 hours, defer while locked/asleep or busy,
-and retry quietly after an hour on network failure. One quiet Windows notice
+shortly after startup and then at the interval set in Settings → Jira (15–45
+minutes, default 30). Checks defer while locked/asleep or busy. Diagnostics
+record the start and result of each check, reasons for deferral and Windows
+notification acceptance. One quiet Windows notice
 per newer version opens About when clicked. A newer stable GitHub release offers a download,
 then a separately confirmed install/restart. Installation is blocked by active
 Jira/account requests, completion dialogs, comment drafts (including detached

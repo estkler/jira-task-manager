@@ -1,0 +1,94 @@
+/* Main-thread notification history, isolated by the Jira server and account. */
+static ActivityFeed g_activity_feed;
+static ULONGLONG g_activity_checked,g_activity_saved_stamp;
+static wchar_t g_activity_path[MAX_PATH];
+static BOOL g_activity_dirty;
+
+static void SaveActivityHistory(void)
+{
+    if(g_activity_dirty&&ActivitySave(&g_activity_feed,g_activity_path))g_activity_dirty=FALSE;
+}
+
+static ULONGLONG ActivityScopeHash(ULONGLONG hash,const wchar_t *text)
+{
+    for(;*text;text++){hash^=(WORD)*text;hash*=1099511628211ULL;}
+    return (hash^0xff)*1099511628211ULL;
+}
+
+static void SelectActivityHistory(ULONGLONG hash)
+{
+    if(!g_settings_path[0])return;
+    wchar_t path[MAX_PATH];
+    int size=swprintf(path,_countof(path),L"%ls.activity-%016llx.bin",g_settings_path,hash);
+    if(size<0||size>=_countof(path)||!wcscmp(path,g_activity_path))return;
+    SaveActivityHistory();
+    wcscpy_s(g_activity_path,_countof(g_activity_path),path);
+    ActivityLoad(&g_activity_feed,g_activity_path);
+    g_activity_checked=0;g_activity_dirty=FALSE;
+    RefreshDesktopWidgetFeed();
+}
+
+static void SetActivityScope(const JiraSnapshot *snapshot)
+{
+    if(!snapshot){g_activity_saved_stamp=0;SelectActivityHistory(0);return;}
+    const JiraUserIdentity *identity=&snapshot->identity;
+    const wchar_t *account=identity->account_id[0]?identity->account_id:
+        identity->key[0]?identity->key:identity->name[0]?identity->name:snapshot->account;
+    ULONGLONG hash=ActivityScopeHash(ActivityScopeHash(1469598103934665603ULL,snapshot->server),account);
+    SelectActivityHistory(hash);
+    if(snapshot->credential_stamp&&snapshot->credential_stamp!=g_activity_saved_stamp){
+        wchar_t value[40];
+        swprintf(value,_countof(value),L"%016llx,%016llx",snapshot->credential_stamp,hash);
+        if(WritePrivateProfileStringW(L"DesktopWidget",L"ActivityScope",value,g_settings_path))
+            g_activity_saved_stamp=snapshot->credential_stamp;
+    }
+}
+
+static void RestoreActivityScope(void)
+{
+    ULONGLONG credential_stamp=JiraSavedCredentialStamp(),stamp=0,hash=0;
+    wchar_t value[40],extra;
+    GetPrivateProfileStringW(L"DesktopWidget",L"ActivityScope",L"",value,_countof(value),g_settings_path);
+    if(credential_stamp&&swscanf(value,L"%16llx,%16llx%lc",&stamp,&hash,&extra)==2&&stamp==credential_stamp&&hash){
+        g_activity_saved_stamp=stamp;SelectActivityHistory(hash);
+    }else SetActivityScope(NULL);
+}
+
+static void StageJiraActivity(ActivityFeed *batch,ActivityKind kind,const JiraItem *item,
+    const wchar_t *previous,ULONGLONG detected)
+{
+    ActivityEntry entry={.kind=kind,.unread=TRUE,.detected=detected};
+    wcscpy_s(entry.key,_countof(entry.key),item->key);
+    if(kind==ACTIVITY_STATUS)
+        swprintf(entry.detail,_countof(entry.detail),L"%.88ls → %.88ls",previous,item->status_name);
+    else wcsncpy_s(entry.detail,_countof(entry.detail),item->summary,_TRUNCATE);
+    if(kind==ACTIVITY_COMMENT){
+        wcscpy_s(entry.reference,_countof(entry.reference),item->latest_comment_id);
+        entry.occurred=NativeCommentUtcTime(item->latest_comment_created);
+    }
+    if(kind==ACTIVITY_TASK)wcscpy_s(entry.reference,_countof(entry.reference),item->key);
+    ActivityInsert(batch,&entry);
+}
+
+typedef struct JiraActivityBatch {
+    ActivityFeed feed;
+    ULONGLONG detected;
+} JiraActivityBatch;
+
+static void StageStatusActivity(void *context,const JiraItem *item,const wchar_t *previous)
+{
+    JiraActivityBatch *batch=context;
+    StageJiraActivity(&batch->feed,ACTIVITY_STATUS,item,previous,batch->detected);
+}
+
+static void RecordAvailableAppVersion(UpdateVersion version)
+{
+    if(!g_activity_path[0])SetActivityScope(NULL);
+    ActivityEntry entry={.kind=ACTIVITY_UPDATE,.unread=TRUE,.occurred=CurrentFileTime()};
+    swprintf(entry.reference,_countof(entry.reference),L"%lu.%lu.%lu",version.major,version.minor,version.patch);
+    if(ActivityInsert(&g_activity_feed,&entry)){
+        g_activity_dirty=TRUE;
+        SaveActivityHistory();
+        RefreshDesktopWidgetFeed();
+    }
+}

@@ -81,7 +81,7 @@ static void test_update_about_controls(HWND settings){
         g_russian=language;UpdateSettingsLanguage();GetWindowTextW(GetDlgItem(settings,242),text,256);
         assert(!wcscmp(text,language?L"Обновить":L"Update"));
         GetWindowTextW(GetDlgItem(settings,235),text,256);
-        assert(!wcscmp(text,language?L"Обновления проверяются при запуске и раз в сутки.":L"Updates are checked on startup and once a day."));
+        assert(!wcscmp(text,language?L"Проверка при запуске и по интервалу во вкладке Jira.":L"Checks run on startup and at the interval set in Jira settings."));
     }
     update_fixture_gate=CreateEventW(NULL,TRUE,FALSE,NULL);assert(update_fixture_gate);
     UpdateUiBeginCheck(settings);assert(u_state==UPDATE_UI_CHECKING&&u_work);UpdateWork *first=u_work;
@@ -250,9 +250,9 @@ int main(void) {
         g_density=mode;UpdateFonts();
         assert((HFONT)SendMessageW(g_updated,WM_GETFONT,0,0)==g_small_font);
         assert((GetWindowLongPtrW(g_updated,GWL_STYLE)&SS_TYPEMASK)==SS_OWNERDRAW);
-        g_russian=TRUE;g_text_time=TRUE;g_workday_started=CurrentFileTime()-3600ULL*10000000ULL;UpdateTimer();
+        g_russian=TRUE;g_workday_started=CurrentFileTime()-3600ULL*10000000ULL;UpdateTimer();
         wchar_t timer_text[96];GetWindowTextW(g_timer,timer_text,96);
-        assert(wcsstr(timer_text,L"1ч 0м ")!=NULL);
+        assert(wcsstr(timer_text,L"01:00:")!=NULL);
         g_jira_stale=FALSE;g_updated_time.wHour=16;g_updated_time.wMinute=35;g_updated_time.wSecond=46;
         UpdateLastUpdated();LayoutControls(510,550);
         RECT search_position,assigned_position,reporter_position,filter_position,all_tab_position;
@@ -608,7 +608,7 @@ int main(void) {
     RECT note_input_detached;GetWindowRect(detached_note->input,&note_input_detached);
     assert(EqualRect(&note_input_attached,&note_input_detached));
     RECT detached_bounds;GetClientRect(detached_note->window,&detached_bounds);
-    assert(detached_note->body_left==0&&detached_note->body_right==detached_bounds.right);
+    assert(detached_note->body_left==D(16)&&detached_note->body_right==detached_bounds.right-D(16));
     LayoutControls(740,550);assert(IsWindow(detached_note->window));
     assert(CommentIndicatorRectForRow(0,&comment_indicator));
     g_jira_busy=TRUE;OpenTaskPopover(noted_task,1,comment_indicator);
@@ -630,11 +630,11 @@ int main(void) {
     SetWindowPos(g_popover.window,NULL,popover_before.left,popover_before.top,0,0,
         SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);
     RECT popover_client;GetClientRect(g_popover.window,&popover_client);
-    assert(PopoverResizeGripAt(popover_client.right-D(8),popover_client.bottom-D(8),popover_client));
+    assert(PopoverResizeGripAt(g_popover.body_right-D(8),popover_client.bottom-D(8),popover_client));
     assert(!PopoverResizeGripAt(popover_client.right/2,popover_client.bottom/2,popover_client));
     HRGN resize_region=CreateRectRgn(0,0,1,1);assert(resize_region);
     assert(GetWindowRgn(g_popover.window,resize_region)!=ERROR);
-    SendMessageW(g_popover.window,WM_LBUTTONDOWN,0,MAKELPARAM(popover_client.right-D(8),popover_client.bottom-D(8)));
+    SendMessageW(g_popover.window,WM_LBUTTONDOWN,0,MAKELPARAM(g_popover.body_right-D(8),popover_client.bottom-D(8)));
     assert(g_popover.resizing&&GetWindowRgn(g_popover.window,resize_region)!=ERROR);
     assert(!PtInRegion(resize_region,D(2),popover_client.bottom/2));
     SetWindowPos(g_popover.window,NULL,0,0,popover_client.right+D(70),popover_client.bottom+D(40),

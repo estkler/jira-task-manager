@@ -54,6 +54,8 @@ static BOOL TimerEmojiLoad(void)
     g_timer_emoji.bitmap=bitmap;g_timer_emoji.width=width;g_timer_emoji.height=height;return TRUE;
 }
 static const wchar_t *TimerHomeCaption(void){return g_russian?L" · Пора домой ":L" · Time to go home ";}
+static BOOL TimerShowsProgress(void){return g_bar_time&&!g_timer_countdown;}
+static BOOL TimerShowsOverrun(void){return g_timer_overrun&&!g_timer_countdown;}
 static int TimerBarWidth(HDC dc)
 {
     const wchar_t *sample=g_russian?L"0ч 00м 00с":L"0h 00m 00s";
@@ -61,19 +63,19 @@ static int TimerBarWidth(HDC dc)
     GetTextExtentPoint32W(dc,sample,(int)wcslen(sample),&digits);SelectObject(dc,old);
     return digits.cx;
 }
-static int TimerNumberSlotWidthForMode(HDC dc,BOOL text)
+static int TimerDigitalSlotWidth(HDC dc)
 {
-    const wchar_t *sample=text?(g_russian?L"88ч 88м 88с":L"88h 88m 88s"):L"88:88:88";
+    const wchar_t *sample=L"88:88:88";
     HGDIOBJ old=SelectObject(dc,g_timer_font);SIZE normal,bold;
     GetTextExtentPoint32W(dc,sample,(int)wcslen(sample),&normal);SelectObject(dc,g_timer_bold_font);
     GetTextExtentPoint32W(dc,sample,(int)wcslen(sample),&bold);SelectObject(dc,old);
     return max(normal.cx,bold.cx)+D(3);
 }
-static int TimerNumberSlotWidth(HDC dc){return g_bar_time?TimerBarWidth(dc):TimerNumberSlotWidthForMode(dc,g_text_time);}
+static int TimerNumberSlotWidth(HDC dc){return TimerShowsProgress()?TimerBarWidth(dc):TimerDigitalSlotWidth(dc);}
 static int TimerReservedWidth(HDC dc)
 {
-    if(!g_timer_overrun){
-        if(g_bar_time)return TimerBarWidth(dc)+D(4);
+    if(!TimerShowsOverrun()){
+        if(TimerShowsProgress())return TimerBarWidth(dc)+D(4);
         HGDIOBJ old=SelectObject(dc,g_timer_font);SIZE number={0};
         GetTextExtentPoint32W(dc,g_timer_numbers,(int)wcslen(g_timer_numbers),&number);SelectObject(dc,old);
         return number.cx+D(4);
@@ -121,12 +123,13 @@ static void DrawWorkdayProgress(HDC dc,RECT rect,int height)
 
 static void DrawTimerCaption(HDC dc,RECT rect,COLORREF ordinary)
 {
-    HGDIOBJ old=SelectObject(dc,g_timer_overrun?g_timer_bold_font:g_timer_font);
+    BOOL overrun=TimerShowsOverrun();
+    HGDIOBJ old=SelectObject(dc,overrun?g_timer_bold_font:g_timer_font);
     int number_width=TimerNumberSlotWidth(dc);RECT numbers=rect;numbers.right=min(rect.right,rect.left+number_width);
-    SetTextColor(dc,g_timer_overrun?(g_dark?RGB(255,111,116):RGB(190,30,40)):ordinary);
-    if(g_bar_time)DrawWorkdayProgress(dc,numbers,D(16));
+    SetTextColor(dc,overrun?(g_dark?RGB(255,111,116):RGB(190,30,40)):ordinary);
+    if(TimerShowsProgress())DrawWorkdayProgress(dc,numbers,D(16));
     else DrawTextW(dc,g_timer_numbers,-1,&numbers,DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
-    if(g_timer_overrun){
+    if(overrun){
         SelectObject(dc,g_small_font);SetTextColor(dc,TextColor());
         RECT caption=rect;caption.left=min(rect.right,rect.left+number_width);
         const wchar_t *text=TimerHomeCaption();SIZE measured;GetTextExtentPoint32W(dc,text,(int)wcslen(text),&measured);

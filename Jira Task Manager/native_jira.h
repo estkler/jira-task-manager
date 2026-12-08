@@ -76,6 +76,7 @@ BOOL JiraGetUrl(wchar_t *url,size_t capacity);
 BOOL JiraConnectWithToken(JiraConnection *client,const wchar_t *url,const wchar_t *token);
 BOOL JiraSaveAccount(const wchar_t *url,const wchar_t *token);
 BOOL JiraHasAccount(void);
+ULONGLONG JiraSavedCredentialStamp(void);
 BOOL JiraSignOut(void);
 BOOL JiraVerifyAccount(JiraConnection *client,wchar_t *account,size_t capacity);
 BOOL JiraSeedAccount(JiraConnection *client,const JiraSnapshot *verified);

@@ -6,6 +6,8 @@
 /* The first successful list is a baseline. Later unseen issue keys stay new until opened. */
 BOOL NativeNewTasksObserve(const wchar_t *settings_path,const wchar_t *account,
     const wchar_t *const *keys,int count,BOOL *is_new,int *newly_arrived,int *first_arrival);
+BOOL NativeNewTasksObserveWithArrivals(const wchar_t *path,const wchar_t *account,
+    const wchar_t *const *keys,int count,BOOL *is_new,int *newly_arrived,int *first_arrival,BOOL *arrivals);
 BOOL NativeNewTaskMarkSeen(const wchar_t *settings_path,const wchar_t *account,const wchar_t *key);
 BOOL NativeNewTasksSeedReporter(const wchar_t *settings_path,const wchar_t *account,
     const wchar_t *const *keys,const BOOL *reporter_only,int count);

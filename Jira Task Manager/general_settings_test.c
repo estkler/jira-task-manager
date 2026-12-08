@@ -67,7 +67,7 @@ static void layout_contract(HWND settings){
     RECT all=relative(SettingsItem(225),settings),done=relative(SettingsItem(246),settings);
     assert(all.right<=done.left&&all.top==done.top&&all.bottom==done.bottom);
     named(SettingsItem(278),g_russian?L"Рабочий день":L"Workday");
-    named(SettingsItem(275),g_russian?L"Показывать виджет при сворачивании":L"Show widget when minimized");
+    named(SettingsItem(275),g_russian?L"Показывать виджет с уведомлениями":L"Show desktop notification widget");
     named(SettingsItem(257),g_russian?L"Кэш аватаров…":L"Avatar cache…");
     assert(visible(s_note)&&!(GetWindowLongPtrW(settings,GWL_STYLE)&(WS_VSCROLL|WS_HSCROLL)));
     HDC dc=GetDC(s_note);HGDIOBJ font=SelectObject(dc,(HFONT)SendMessageW(s_note,WM_GETFONT,0,0));

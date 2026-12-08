@@ -21,13 +21,14 @@ static BOOL StateNames(const wchar_t *account,const wchar_t *key,wchar_t *sectio
     return TRUE;
 }
 
-BOOL NativeNewTasksObserve(const wchar_t *path,const wchar_t *account,
-    const wchar_t *const *keys,int count,BOOL *is_new,int *newly_arrived,int *first_arrival)
+BOOL NativeNewTasksObserveWithArrivals(const wchar_t *path,const wchar_t *account,
+    const wchar_t *const *keys,int count,BOOL *is_new,int *newly_arrived,int *first_arrival,BOOL *arrivals)
 {
     if(!path||!*path||!account||!*account||!keys||count<0||!is_new||!newly_arrived||!first_arrival)return FALSE;
     *newly_arrived=0;
     *first_arrival=-1;
     for(int i=0;i<count;i++)is_new[i]=FALSE;
+    if(arrivals)ZeroMemory(arrivals,(size_t)count*sizeof(*arrivals));
     wchar_t section[64],entry[64],value[8];
     if(count&&!StateNames(account,keys[0],section,entry))return FALSE;
     if(!count){
@@ -40,10 +41,21 @@ BOOL NativeNewTasksObserve(const wchar_t *path,const wchar_t *account,
         if(value[0]==L'2'&&value[1]==0){is_new[i]=TRUE;continue;}
         if(value[0]==L'1'&&value[1]==0)continue;
         if(!WritePrivateProfileStringW(section,entry,initialized?L"2":L"1",path))return FALSE;
-        if(initialized){is_new[i]=TRUE;if(*first_arrival<0)*first_arrival=i;(*newly_arrived)++;}
+        if(initialized){
+            is_new[i]=TRUE;
+            if(arrivals)arrivals[i]=TRUE;
+            if(*first_arrival<0)*first_arrival=i;
+            (*newly_arrived)++;
+        }
     }
     if(!initialized&&!WritePrivateProfileStringW(section,L"Initialized",L"1",path))return FALSE;
     return TRUE;
+}
+
+BOOL NativeNewTasksObserve(const wchar_t *path,const wchar_t *account,
+    const wchar_t *const *keys,int count,BOOL *is_new,int *newly_arrived,int *first_arrival)
+{
+    return NativeNewTasksObserveWithArrivals(path,account,keys,count,is_new,newly_arrived,first_arrival,NULL);
 }
 
 BOOL NativeNewTaskMarkSeen(const wchar_t *path,const wchar_t *account,const wchar_t *key)

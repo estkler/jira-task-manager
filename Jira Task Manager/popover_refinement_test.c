@@ -11,11 +11,25 @@ static BOOL FixtureNoteSave(const wchar_t *path,const wchar_t *account,const wch
     note_save_calls++;return NativeNoteSave(path,account,key,text);
 }
 static HDC capture_dc;
-static int detach_geometry_checks;
+static BOOL fixture_popover_animation=TRUE;
+static BOOL WINAPI FixturePopoverAnimation(UINT action,UINT value,PVOID output,UINT flags){
+    if(action==SPI_GETCLIENTAREAANIMATION){*(BOOL*)output=fixture_popover_animation;return TRUE;}
+    return SystemParametersInfoW(action,value,output,flags);
+}
 static BOOL fixture_cursor_active;
 static POINT fixture_cursor;
+static HWND pinned_snap_window;
+static int pinned_snap_topmost_requests;
+static BOOL WINAPI FixtureSetWindowPos(HWND window,HWND after,int x,int y,int width,int height,UINT flags){
+    BOOL result=SetWindowPos(window,after,x,y,width,height,flags);
+    if(window==pinned_snap_window&&after==HWND_TOPMOST){
+        const UINT stable=SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE;
+        assert(result&&(flags&stable)==stable&&!(flags&SWP_NOZORDER));
+        pinned_snap_topmost_requests++;
+    }
+    return result;
+}
 static BOOL WINAPI FixtureCursor(LPPOINT point){if(fixture_cursor_active){*point=fixture_cursor;return TRUE;}return GetCursorPos(point);}
-static BOOL WINAPI FixtureSetWindowPos(HWND,HWND,int,int,int,int,UINT);
 static HDC WINAPI FixtureBeginPaint(HWND window,LPPAINTSTRUCT paint){
     if(!capture_dc)return BeginPaint(window,paint);
     ZeroMemory(paint,sizeof(*paint));paint->hdc=capture_dc;GetClientRect(window,&paint->rcPaint);return capture_dc;
@@ -34,6 +48,7 @@ static BOOL WINAPI FixtureHide(HWND window,INT show){(void)window;(void)show;ret
 #define MessageBoxW FixtureMessageBox
 #define BeginPaint FixtureBeginPaint
 #define EndPaint FixtureEndPaint
+#define SystemParametersInfoW FixturePopoverAnimation
 #define SetWindowPos FixtureSetWindowPos
 #define GetCursorPos FixtureCursor
 #define DrawFocusRect FixtureFocusRect
@@ -44,22 +59,10 @@ static BOOL WINAPI FixtureHide(HWND window,INT show){(void)window;(void)show;ret
 #undef MessageBoxW
 #undef BeginPaint
 #undef EndPaint
+#undef SystemParametersInfoW
 #undef SetWindowPos
 #undef GetCursorPos
 #include "image_fixture.h"
-static BOOL WINAPI FixtureSetWindowPos(HWND window,HWND after,int x,int y,int width,int height,UINT flags){
-    BOOL result=SetWindowPos(window,after,x,y,width,height,flags);
-    if(window==g_popover.window&&g_popover.detached&&g_popover.transitioning&&!(flags&SWP_NOSIZE)){
-        RECT client;GetClientRect(window,&client);HRGN region=CreateRectRgn(0,0,0,0);
-        assert(GetWindowRgn(window,region)!=ERROR);
-        /* The first detached resize must already have its rectangular region;
-           the attached pointer must never survive until the next layout. */
-        assert(PtInRegion(region,D(2),client.bottom/2));
-        assert(PtInRegion(region,client.right-D(3),client.bottom/2));
-        DeleteObject(region);detach_geometry_checks++;
-    }
-    return result;
-}
 static RECT relative_bounds(HWND parent,HWND child){RECT rect;assert(GetWindowRect(child,&rect));MapWindowPoints(NULL,parent,(POINT*)&rect,2);return rect;}
 static void test_link(void){
     HWND key=GetDlgItem(g_popover.window,1045);assert(key);
@@ -131,7 +134,6 @@ static void test_media(void){
     g_dpi=96;UpdateFonts();
 }
 static void test_glyph(void){
-    int geometry_before=detach_geometry_checks;
     for(int dpi=96;dpi<=192;dpi+=48)for(int dark=0;dark<2;dark++){
         g_dpi=dpi;g_dark=dark;RecreateBrushes();UpdateFonts();LayoutTaskPopoverContents();
         HWND popup=g_popover.window,edit=g_popover.input;assert(popup&&edit);
@@ -164,27 +166,71 @@ static void test_glyph(void){
         assert(AttachTaskPopover(panel,FALSE));
         SelectObject(memory,previous);DeleteObject(bitmap);DeleteDC(memory);ReleaseDC(NULL,screen);
     }
-    assert(detach_geometry_checks==geometry_before);g_hover_button=NULL;g_dpi=96;g_dark=FALSE;RecreateBrushes();UpdateFonts();
+    g_hover_button=NULL;g_dpi=96;g_dark=FALSE;RecreateBrushes();UpdateFonts();
 }
 static void test_pinned_snap(void){
     if(g_popover.window)CloseTaskPopover();g_dpi=96;UpdateFonts();
+    RECT main_before;GetWindowRect(g_window,&main_before);
+    MONITORINFO display={sizeof(display)};
+    assert(GetMonitorInfoW(MonitorFromWindow(g_window,MONITOR_DEFAULTTONEAREST),&display));
+    SetWindowPos(g_window,NULL,display.rcWork.left+D(24),display.rcWork.top+D(100),0,0,
+        SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);
     OpenTaskPopover(0,1,(RECT){200,30,215,45});HWND popup=g_popover.window,edit=g_popover.input;
     SetWindowTextW(edit,L"Pinned snap draft");SendMessageW(popup,WM_COMMAND,1043,0);
     TaskPopover *panel=FindDetachedPopover(1,L"PDES-6513");assert(panel&&panel->pinned);
     g_active_popover=panel;assert(DetachTaskPopover()==panel);g_active_popover=&g_attached_popover;
     OpenTaskPopover(0,2,(RECT){200,30,215,45});HWND other=g_popover.window;assert(other&&other!=popup);
     RECT icon,bounds;assert(FindPopoverAnchorRect(panel,&icon));GetWindowRect(popup,&bounds);
-    SetWindowPos(popup,NULL,icon.right,(icon.top+icon.bottom)/2-D(48),0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);
     ShowWindow(g_window,SW_SHOWNOACTIVATE);
+    int width=bounds.right-bounds.left,height=bounds.bottom-bounds.top;
+    POINT target=TaskPopoverDockOrigin(icon,display.rcWork,width,height,TRUE);
+    RECT raw={target.x+D(24),target.y,target.x+D(24)+width,target.y+height};
+    POINT preview=PreviewTaskPopoverMagnet(panel,raw);
+    assert(preview.x>target.x&&preview.x<raw.left&&preview.y==target.y);
+    SetWindowPos(popup,NULL,target.x+D(24),target.y,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);
     LONG_PTR snap_style_before=GetWindowLongPtrW(popup,GWL_EXSTYLE);
+    pinned_snap_window=popup;pinned_snap_topmost_requests=0;
     assert(SnapDetachedPopover(panel)&&"Pinned panels must snap back without unpinning");
+    assert(panel->detached&&panel->snapping);
+    g_active_popover=panel;
+    ULONGLONG started=panel->pointer_started;
+    AdvanceTaskPopoverSnap(started+POPOVER_SNAP_MS/2);
+    RECT during,input_during;GetWindowRect(popup,&during);GetWindowRect(edit,&input_during);
+    assert(during.left>target.x&&during.left<raw.left&&during.right-during.left==width);
+    assert(input_during.left-during.left==panel->body_left+D(19)&&panel->pointer_extent>0);
+    AdvanceTaskPopoverSnap(started+POPOVER_SNAP_MS);
+    GetWindowRect(popup,&during);assert(during.left==target.x&&during.top==target.y&&during.right-during.left==width);
+    assert(!panel->snapping);
+    g_active_popover=&g_attached_popover;
     assert(!panel->detached&&panel->pinned&&FindDetachedPopover(1,L"PDES-6513")==panel);
     assert(g_attached_popover.window==other&&"Docking a pinned panel must preserve other open editors");
     assert(GetWindow(popup,GW_OWNER)==NULL);
-    if(!(GetWindowLongPtrW(popup,GWL_EXSTYLE)&WS_EX_TOPMOST))fprintf(stderr,"Snap styles before=%llx after=%llx\n",(unsigned long long)snap_style_before,(unsigned long long)GetWindowLongPtrW(popup,GWL_EXSTYLE));
-    assert(GetWindowLongPtrW(popup,GWL_EXSTYLE)&WS_EX_TOPMOST);
+    /* A background test process may be denied the initial Z-order change.
+       Verify the snap still reasserts pinning without resizing or activating. */
+    assert(pinned_snap_topmost_requests==1);
+    if(snap_style_before&WS_EX_TOPMOST)assert(GetWindowLongPtrW(popup,GWL_EXSTYLE)&WS_EX_TOPMOST);
     assert(panel->input==edit);wchar_t draft[64];GetWindowTextW(edit,draft,64);assert(!wcscmp(draft,L"Pinned snap draft"));
+    int grab=panel->body_left+D(30);
+    fixture_cursor_active=TRUE;
+    fixture_cursor=(POINT){target.x+grab,target.y+D(18)};
+    SendMessageW(popup,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(grab,D(18)));
+    fixture_cursor.x+=D(18);
+    SendMessageW(popup,WM_MOUSEMOVE,MK_LBUTTON,0);
+    GetWindowRect(popup,&during);
+    assert(panel->detached&&during.left>target.x&&during.left<target.x+D(18));
+    fixture_cursor.x+=D(45);
+    SendMessageW(popup,WM_MOUSEMOVE,MK_LBUTTON,0);
+    SendMessageW(popup,WM_LBUTTONUP,0,0);
+    GetWindowRect(popup,&during);
+    assert(!panel->snapping&&during.left==target.x+D(63)&&during.right-during.left==width);
+    fixture_cursor_active=FALSE;
+    fixture_popover_animation=FALSE;
+    SetWindowPos(popup,NULL,target.x+D(24),target.y,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);
+    assert(SnapDetachedPopover(panel)&&!panel->snapping&&!panel->detached);
+    fixture_popover_animation=TRUE;
+    pinned_snap_window=NULL;
     ShowWindow(g_window,SW_HIDE);CloseTaskPopover();g_active_popover=panel;CloseTaskPopover();g_active_popover=&g_attached_popover;
+    SetWindowPos(g_window,NULL,main_before.left,main_before.top,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);
     OpenTaskPopover(0,1,(RECT){200,30,215,45});
 }
 static void test_drag_pointer(void){
@@ -213,8 +259,8 @@ static void test_drag_pointer(void){
         SendMessageW(popup,WM_LBUTTONUP,0,0);assert(panel->pointer_retiring);
         AdvanceTaskPopoverDetachment(start+120);assert(!panel->pointer_retiring&&!panel->pointer_extent);
         GetWindowRect(edit,&input_after);GetWindowRect(popup,&after);
-        assert(EqualRect(&expected,&input_after)&&"Final gutter trim must preserve every child screen coordinate");
-        assert(after.right-after.left==before.right-before.left-D(16));
+        assert(EqualRect(&expected,&input_after)&&"Hiding the arrow must preserve every child screen coordinate");
+        assert(after.right-after.left==before.right-before.left&&"Undocking must keep the native window size to avoid flashing its controls");
         RECT settled=after;SendMessageW(popup,WM_TIMER,3,0);GetWindowRect(popup,&after);assert(EqualRect(&settled,&after));
         wchar_t draft[40];GetWindowTextW(edit,draft,40);assert(!wcscmp(draft,L"Drag draft"));
         fixture_cursor_active=FALSE;CloseTaskPopover();g_active_popover=&g_attached_popover;
@@ -421,6 +467,11 @@ static void test_task_row_controls(void)
     task->latest_comment_id=L"comment-fixture";
     task->folder_path=DuplicateWide(L"C:\\Folder fixture");task->folder_loaded=TRUE;
     assert(SetWindowSubclass(g_window,FixtureIndicatorOwner,1,0));
+    RECT original_window;GetWindowRect(g_window,&original_window);
+    MONITORINFO display={sizeof(display)};
+    assert(GetMonitorInfoW(MonitorFromWindow(g_window,MONITOR_DEFAULTTONEAREST),&display));
+    SetWindowPos(g_window,NULL,display.rcWork.left+D(24),display.rcWork.top+D(100),0,0,
+        SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);
     for(int narrow=0;narrow<2;narrow++){
         ListView_SetColumnWidth(g_list,2,D(narrow?160:300));
         for(int kind=1;kind<=2;kind++){
@@ -435,11 +486,12 @@ static void test_task_row_controls(void)
             MSG release;
             if(PeekMessageW(&release,g_list,WM_LBUTTONUP,WM_LBUTTONUP,PM_REMOVE))DispatchMessageW(&release);
             assert(!ListView_GetSelectedCount(g_list)&&g_popover.window&&g_popover.kind==kind);
-            if(kind==2){
-                RECT anchor;assert(FindPopoverAnchorRect(&g_popover,&anchor));
-                MapWindowPoints(NULL,g_list,(POINT*)&anchor,2);
-                assert(anchor.left==layout.title_end&&anchor.right<=layout.folder.left&&"The note pointer must be anchored beside the title, even when opened from its icon");
-            }
+            RECT anchor;assert(FindPopoverAnchorRect(&g_popover,&anchor));
+            MapWindowPoints(NULL,g_list,(POINT*)&anchor,2);
+            assert(EqualRect(&anchor,&indicator)&&"The pointer must follow the clicked icon, even with other icons beside it");
+            POINT shape[3];assert(PopoverPointerShape(shape));
+            MapWindowPoints(g_popover.window,g_list,shape,1);
+            assert(PtInRect(&indicator,shape[0]));
             CloseTaskPopover();
         }
     }
@@ -456,6 +508,8 @@ static void test_task_row_controls(void)
     SendMessageW(g_list,WM_LBUTTONUP,0,MAKELPARAM(0,0));
     assert(g_pressed_indicator_kind==TASK_ROW_ACTION_NONE&&g_pressed_status_task==-1&&!ListView_GetSelectedCount(g_list));
     RemoveWindowSubclass(g_window,FixtureIndicatorOwner,1);
+    SetWindowPos(g_window,NULL,original_window.left,original_window.top,0,0,
+        SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);
     free(task->folder_path);task->folder_path=NULL;task->latest_comment_id=NULL;
 }
 

@@ -27,7 +27,8 @@ static UpdateStage u_stage;
 static UpdateStatus u_error;
 static BOOL u_no_release,u_lock_initialized;
 static BOOL u_local_newer;
-static ULONGLONG u_auto_due;
+static ULONGLONG u_auto_startup_due,u_last_check_finished;
+static const wchar_t *u_auto_block_reason;
 static wchar_t u_notified_memory[64];
 #define u_handoff g_update_handoff
 static volatile LONG u_shutdown;
@@ -46,6 +47,22 @@ static void LogUpdateFailure(const wchar_t *step,UpdateStatus status,DWORD windo
     swprintf(details,_countof(details),L"step=%ls | status=%u | win32=%lu | helper_exit=%lu | target_version=%lu.%lu.%lu",
         step,(unsigned)status,windows_error,helper_exit,version.major,version.minor,version.patch);
     NativeLifecycleEvent(&g_lifecycle,L"update_failed",details);
+}
+static void LogUpdateCheckFinished(BOOL background,const wchar_t *result,const UpdateRelease *release)
+{
+    wchar_t latest[64]=L"unknown",details[200];
+    if(release&&release->asset_id)
+        swprintf(latest,_countof(latest),L"%lu.%lu.%lu",release->version.major,release->version.minor,release->version.patch);
+    swprintf(details,_countof(details),L"source=%ls | result=%ls | latest_version=%ls",
+        background?L"background":L"manual",result,latest);
+    NativeLifecycleEvent(&g_lifecycle,L"update_check_finished",details);
+    u_last_check_finished=GetTickCount64();
+}
+static void LogUpdateNotification(const wchar_t *version,const wchar_t *result)
+{
+    wchar_t details[120];
+    swprintf(details,_countof(details),L"result=%ls | version=%ls",result,version);
+    NativeLifecycleEvent(&g_lifecycle,L"update_notification",details);
 }
 static BOOL UpdateCanRetryInstall(void){
     return u_state==UPDATE_UI_ERROR&&u_failed_action==2&&u_stage.executable[0];
@@ -98,7 +115,7 @@ static void UpdateUiCancel(void){
         }
         u_settings=NULL;u_reason[0]=0;return;
     }
-    if(u_work&&u_work->action==0)u_auto_due=GetTickCount64()+3600000ULL;
+    if(u_work&&u_work->action==0)LogUpdateCheckFinished(u_work->background,L"cancelled",NULL);
     ++u_generation;
     if(u_work){InterlockedExchange(&u_work->cancel.cancelled,1);UpdateStopHelper(u_work->helper);UpdateWorkRelease(u_work);u_work=NULL;}
     if(!u_handoff){UpdateStageCleanup(&u_stage);u_state=UPDATE_UI_IDLE;u_reason[0]=0;}
@@ -177,27 +194,59 @@ static BOOL UpdateUiStart(UpdateWork *work,HWND settings){
 static void UpdateUiBeginCheckMode(HWND settings,BOOL background){
     if(UpdateUiBusy()||u_work||u_handoff||u_shutdown)return;
     if(UpdateSettingsAccountBusy()){if(!background){u_state=UPDATE_UI_ERROR;u_error=UPDATE_BUSY;UpdateUiRender(settings);}return;}
-    UpdateWork *work=calloc(1,sizeof(*work));if(!work)return;
+    u_auto_block_reason=NULL;
+    NativeLifecycleEvent(&g_lifecycle,L"update_check_started",background?
+        L"source=background | current_version=" APP_VERSION:L"source=manual | current_version=" APP_VERSION);
+    UpdateWork *work=calloc(1,sizeof(*work));
+    if(!work){LogUpdateCheckFinished(background,L"out_of_memory",NULL);return;}
     UpdateStageCleanup(&u_stage);work->action=0;work->background=background;UpdateParseVersion(APP_VERSION,&work->current);u_reason[0]=0;
-    UpdateUiState previous=u_state;work->previous_state=previous;u_state=UPDATE_UI_CHECKING;u_auto_due=GetTickCount64()+24ULL*60*60*1000;
-    if(!UpdateUiStart(work,settings)){u_auto_due=GetTickCount64()+3600000ULL;if(background){u_state=previous;UpdateUiRender(u_settings);}}
+    UpdateUiState previous=u_state;work->previous_state=previous;u_state=UPDATE_UI_CHECKING;
+    if(!UpdateUiStart(work,settings)){
+        LogUpdateCheckFinished(background,L"worker_start_failed",NULL);
+        if(background){u_state=previous;UpdateUiRender(u_settings);}
+    }
 }
 static void UpdateUiBeginCheck(HWND settings){UpdateUiBeginCheckMode(settings,FALSE);}
-static void UpdateUiAutoInit(void){u_auto_due=GetTickCount64()+30000;u_notified_memory[0]=0;}
+static void UpdateUiAutoInit(void){
+    u_auto_startup_due=GetTickCount64()+30000;
+    u_last_check_finished=0;u_auto_block_reason=NULL;u_notified_memory[0]=0;
+}
 static void UpdateUiAutoTick(void){
-    if(u_shutdown||u_handoff||!u_auto_due||GetTickCount64()<u_auto_due||u_work||g_jira_busy||g_refresh_presence.locked||g_refresh_presence.suspended||
-        u_state==UPDATE_UI_READY||u_state==UPDATE_UI_DOWNLOADING||u_state==UPDATE_UI_APPLYING||UpdateCanRetryInstall()||UpdateSettingsAccountBusy())return;
+    if(u_shutdown||u_handoff||!u_auto_startup_due)return;
+    ULONGLONG due=u_last_check_finished?u_last_check_finished+(ULONGLONG)g_refresh_minutes*60000:u_auto_startup_due;
+    if(GetTickCount64()<due){u_auto_block_reason=NULL;return;}
+    if(u_work&&u_work->action==0)return;
+    const wchar_t *reason=NULL;
+    if(g_refresh_presence.locked)reason=L"windows_locked";
+    else if(g_refresh_presence.suspended)reason=L"windows_sleep";
+    else if(g_jira_busy)reason=L"jira_busy";
+    else if(UpdateSettingsAccountBusy())reason=L"jira_account_busy";
+    else if(u_work||u_state==UPDATE_UI_READY||u_state==UPDATE_UI_DOWNLOADING||u_state==UPDATE_UI_APPLYING||UpdateCanRetryInstall())reason=L"updater_busy";
+    if(reason){
+        if(!u_auto_block_reason||wcscmp(reason,u_auto_block_reason)){
+            wchar_t details[80];swprintf(details,_countof(details),L"reason=%ls",reason);
+            NativeLifecycleEvent(&g_lifecycle,L"update_check_deferred",details);
+            u_auto_block_reason=reason;
+        }
+        return;
+    }
     UpdateUiBeginCheckMode(u_settings,TRUE);
 }
 static void UpdateUiNotifyAvailable(void){
     wchar_t version[64],previous[64];swprintf(version,64,L"%lu.%lu.%lu",u_release.version.major,u_release.version.minor,u_release.version.patch);
     GetPrivateProfileStringW(L"Updates",L"NotifiedVersion",L"",previous,64,g_settings_path);
-    if(!wcscmp(version,previous)){wcscpy_s(u_notified_memory,64,version);return;}
-    if(!wcscmp(version,u_notified_memory)){WritePrivateProfileStringW(L"Updates",L"NotifiedVersion",version,g_settings_path);return;}
+    if(!wcscmp(version,previous)){
+        wcscpy_s(u_notified_memory,64,version);LogUpdateNotification(version,L"already_notified");return;
+    }
+    if(!wcscmp(version,u_notified_memory)){
+        WritePrivateProfileStringW(L"Updates",L"NotifiedVersion",version,g_settings_path);LogUpdateNotification(version,L"already_notified");return;
+    }
     NOTIFYICONDATAW notice=g_tray;notice.uFlags=NIF_INFO;notice.dwInfoFlags=NIIF_INFO|NIIF_NOSOUND;
     wcscpy_s(notice.szInfoTitle,_countof(notice.szInfoTitle),g_russian?APP_TITLE L": доступно обновление":APP_TITLE L": update available");
     swprintf(notice.szInfo,_countof(notice.szInfo),g_russian?L"Версия %ls. Нажмите, чтобы открыть обновление приложения.":L"Version %ls. Click to open application updates.",version);
-    if(Shell_NotifyIconW(NIM_MODIFY,&notice)){g_update_notice=TRUE;wcscpy_s(u_notified_memory,64,version);WritePrivateProfileStringW(L"Updates",L"NotifiedVersion",version,g_settings_path);}
+    BOOL accepted=Shell_NotifyIconW(NIM_MODIFY,&notice);
+    LogUpdateNotification(version,accepted?L"accepted_by_windows":L"not_accepted_by_windows");
+    if(accepted){g_update_notice=TRUE;wcscpy_s(u_notified_memory,64,version);WritePrivateProfileStringW(L"Updates",L"NotifiedVersion",version,g_settings_path);}
 }
 static void UpdateUiBeginDownload(HWND settings){
     if(u_state!=UPDATE_UI_AVAILABLE||u_work||UpdateSettingsAccountBusy()||u_handoff||u_shutdown)return;
@@ -251,7 +300,14 @@ static BOOL UpdateUiHandleMessage(UINT message,WPARAM wp,LPARAM lp){
         u_error=work->status;u_reason[0]=0;
         if(work->status!=UPDATE_OK&&work->status!=UPDATE_NONE){
             u_failed_action=work->action;
-            u_auto_due=GetTickCount64()+3600000ULL;u_state=work->background?work->previous_state:UPDATE_UI_ERROR;UpdateStopHelper(work->helper);
+            u_state=work->background?work->previous_state:UPDATE_UI_ERROR;UpdateStopHelper(work->helper);
+            if(work->action==0){
+                const wchar_t *result=L"failed";
+                if(work->status==UPDATE_NETWORK)result=L"network_error";
+                else if(work->status==UPDATE_INVALID)result=L"invalid_release";
+                else if(work->status==UPDATE_CANCELLED)result=L"cancelled";
+                LogUpdateCheckFinished(work->background,result,NULL);
+            }
             if(work->status!=UPDATE_CANCELLED)LogUpdateFailure(work->step?work->step:L"update_worker",
                 work->status,work->windows_error,work->helper_exit,work->release.version);
             if(work->action==1&&work->status!=UPDATE_CANCELLED){
@@ -267,8 +323,10 @@ static BOOL UpdateUiHandleMessage(UINT message,WPARAM wp,LPARAM lp){
         }
         else if(work->action==0){u_release=work->release;wcscpy_s(u_notes,UPDATE_NOTES_CAP,work->notes);u_no_release=work->status==UPDATE_NONE&&!work->release.asset_id;
             u_local_newer=work->status==UPDATE_NONE&&work->release.asset_id&&UpdateCompareVersion(work->current,work->release.version)>0;
-            u_auto_due=GetTickCount64()+24ULL*60*60*1000;u_state=work->status==UPDATE_OK?UPDATE_UI_AVAILABLE:UPDATE_UI_CURRENT;
+            u_state=work->status==UPDATE_OK?UPDATE_UI_AVAILABLE:UPDATE_UI_CURRENT;
+            LogUpdateCheckFinished(work->background,work->status==UPDATE_OK?L"update_available":u_no_release?L"no_release":L"no_update",&work->release);
             g_update_available=work->status==UPDATE_OK;
+            if(g_update_available)RecordAvailableAppVersion(work->release.version);
             if(g_settings){
                 SetWindowTextW(g_settings,g_update_available?(g_russian?L"Доступно обновление":L"Update available"):(g_russian?L"Настройки":L"Settings"));
                 InvalidateRect(g_settings,NULL,FALSE);
@@ -318,7 +376,7 @@ static void UpdateUiRender(HWND settings){
     case UPDATE_UI_READY:wcscpy_s(status,256,u_reason[0]?u_reason:(g_russian?L"Файл проверен. Нажмите «Обновить» для установки и перезапуска.":L"Verified. Click Update to install and restart."));break;
     case UPDATE_UI_APPLYING:wcscpy_s(status,256,g_russian?L"Подготовка безопасного перезапуска…":L"Preparing a safe restart…");break;
     case UPDATE_UI_ERROR:wcscpy_s(status,256,u_reason[0]?u_reason:u_error==UPDATE_BUSY?(g_russian?L"Дождитесь завершения текущей операции.":L"Wait for the current operation."):u_error==UPDATE_INVALID?(g_russian?L"Файл или данные версии не прошли проверку.":L"Release or file verification failed."):u_error==UPDATE_NETWORK?(g_russian?L"Не удалось проверить обновления. Повторите позже.":L"Update request failed. Try again later."):(g_russian?L"Не удалось подготовить обновление.":L"Could not prepare the update."));break;
-    default:wcscpy_s(status,256,g_russian?L"Обновления проверяются при запуске и раз в сутки.":L"Updates are checked on startup and once a day.");break;
+    default:wcscpy_s(status,256,g_russian?L"Проверка при запуске и по интервалу во вкладке Jira.":L"Checks run on startup and at the interval set in Jira settings.");break;
     }
     wcscpy_s(button,128,label);SetWindowTextW(GetDlgItem(settings,235),status);SetWindowTextW(GetDlgItem(settings,242),button);EnableWindow(GetDlgItem(settings,242),!u_work&&!UpdateUiBusy()&&!UpdateSettingsAccountBusy());
     LayoutSettings();

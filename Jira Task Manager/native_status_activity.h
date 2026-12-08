@@ -43,7 +43,9 @@ static BOOL NativeStatusIsOwnWrite(const NativeStatusWrites *writes,const JiraSn
         if(writes->items[i].status_id[0]&&!wcscmp(writes->items[i].key,item->key)&&!wcscmp(writes->items[i].status_id,item->status_id))return TRUE;
     return FALSE;
 }
-static BOOL NativeStatusCollect(const JiraSnapshot *before,const JiraSnapshot *after,const NativeStatusWrites *writes,NativeStatusActivity *activity)
+typedef void (*NativeStatusVisitor)(void *context,const JiraItem *item,const wchar_t *previous);
+static BOOL NativeStatusCollectWithVisitor(const JiraSnapshot *before,const JiraSnapshot *after,
+    const NativeStatusWrites *writes,NativeStatusActivity *activity,NativeStatusVisitor visitor,void *context)
 {
     *activity=(NativeStatusActivity){.first=-1};
     if(!before->count||!NativeStatusSameScope(before,after))return TRUE;
@@ -55,9 +57,13 @@ static BOOL NativeStatusCollect(const JiraSnapshot *before,const JiraSnapshot *a
         const JiraItem **found=bsearch(&item,ordered,(size_t)before->count,sizeof(*ordered),NativeStatusKeyOrder);
         if(!found||!(*found)->status_id[0]||!item->status_id[0]||!wcscmp((*found)->status_id,item->status_id))continue;
         if(NativeStatusIsOwnWrite(writes,after,item))continue;
+        if(visitor)visitor(context,item,(*found)->status_name);
         if(activity->first<0){activity->first=i;wcscpy_s(activity->previous,128,(*found)->status_name);}
         activity->count++;
     }
     free(ordered);return TRUE;
 }
+static BOOL NativeStatusCollect(const JiraSnapshot *before,const JiraSnapshot *after,
+    const NativeStatusWrites *writes,NativeStatusActivity *activity)
+{return NativeStatusCollectWithVisitor(before,after,writes,activity,NULL,NULL);}
 #endif
