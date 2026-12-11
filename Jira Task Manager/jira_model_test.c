@@ -20,8 +20,27 @@ static void due_fields(void){
         assert(snapshot.items[0].created_utc==(i<2?value.QuadPart:0));JiraFreeSnapshot(&snapshot);
     }
 }
+static void localized_statuses(void){
+    const char *page="{\"startAt\":0,\"total\":2,\"issues\":["
+        "{\"key\":\"A-1\",\"fields\":{\"summary\":\"Active\",\"status\":{\"id\":\"3\",\"name\":\"В работе\",\"statusCategory\":{\"key\":\"indeterminate\"}}}},"
+        "{\"key\":\"A-2\",\"fields\":{\"summary\":\"Custom\",\"status\":{\"id\":\"307\",\"name\":\"Загрузка проекта\",\"untranslatedName\":\"Upload project\",\"statusCategory\":{\"key\":\"indeterminate\"}}}}]}";
+    JiraSnapshot snapshot={0};int total,start;
+    assert(JiraParsePage(page,strlen(page),&snapshot,&total,&start));
+    assert(!wcscmp(snapshot.items[0].status_name,L"In Progress"));
+    assert(!wcscmp(snapshot.items[1].status_name,L"Upload project"));
+    JiraFreeSnapshot(&snapshot);
+    const char *json="{\"transitions\":[{\"id\":\"19\",\"name\":\"Начать\",\"to\":{\"name\":\"В работе\"}},"
+        "{\"id\":\"23\",\"name\":\"Передать\",\"to\":{\"name\":\"Передано\",\"untranslatedName\":\"Handoff to QA\"}},"
+        "{\"id\":\"29\",\"name\":\"Escalate\",\"to\":{\"name\":\"Требует решения\"}}]}";
+    JiraTransitions transitions;
+    assert(JiraParseTransitions(json,strlen(json),&transitions)&&transitions.count==3);
+    assert(!wcscmp(transitions.items[0].status_name,L"In Progress")&&!wcscmp(transitions.items[0].id,L"19"));
+    assert(!wcscmp(transitions.items[1].status_name,L"Handoff to QA"));
+    assert(!wcscmp(transitions.items[2].status_name,L"Требует решения"));
+}
 int main(void){
     due_fields();
+    localized_statuses();
     const char *page="{\"startAt\":0,\"total\":1,\"issues\":[{\"key\":\"ABC-1\",\"fields\":{\"summary\":\"Test\",\"status\":{\"id\":\"91\",\"name\":\"Custom status\",\"statusCategory\":{\"key\":\"done\"}},\"comment\":{\"comments\":[{\"id\":\"10\",\"created\":\"2026-09-21T10:00:00.000+0300\",\"body\":\"older\"},{\"id\":\"11\",\"author\":{\"displayName\":\"Other User\"},\"created\":\"2026-09-22T10:00:00.000+0300\",\"body\":{\"type\":\"doc\",\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"Latest\"},{\"type\":\"text\",\"text\":\" comment\"}]}]}}]}}}]}";
     JiraSnapshot snapshot={0};int total,start;
     assert(JiraParsePage(page,strlen(page),&snapshot,&total,&start));

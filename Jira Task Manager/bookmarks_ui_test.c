@@ -115,6 +115,7 @@ static void saved_bookmark_row_markers(void){
         BookmarkRowPixels before_pixels=bookmark_row_pixels(0);
         BookmarkToggleTask(L"PDES-6507");
         assert(!g_bookmarks.editing&&!g_bookmarks.showing&&g_bookmarks.saved.count==1);
+        assert(GetWindowLongPtrW(g_bookmark_button,GWL_STYLE)&WS_VISIBLE);
         assert_favorite_star(before_pixels,bookmark_row_pixels(0));
         wchar_t accessible[64];ListView_GetItemText(g_list,0,0,accessible,64);
         assert(accessible[0]==L'1'&&wcsstr(accessible,g_russian?L"В избранном":L"In favorites"));
@@ -126,6 +127,7 @@ static void saved_bookmark_row_markers(void){
         BookmarkActivate();assert(g_bookmarks.showing&&ListView_GetItemCount(g_list)==1&&gutter_pixel(0)!=AccentColor());
         BookmarkActivate();BookmarkBegin();assert(gutter_pixel(0)==AccentColor()&&gutter_pixel(1)!=AccentColor());BookmarkCancel();
         BookmarkToggleTask(L"PDES-6507");assert(g_bookmarks.saved.count==0&&gutter_pixel(0)!=AccentColor());
+        assert(!(GetWindowLongPtrW(g_bookmark_button,GWL_STYLE)&WS_VISIBLE));
         g_bookmark_notice_until=0;KillTimer(g_window,785);
     }
     g_dark=FALSE;g_density=1;g_dpi=96;g_russian=TRUE;g_tab=0;RecreateBrushes();UpdateFonts();BookmarkRefresh();
@@ -259,17 +261,19 @@ int main(void){
     };
     g_tasks=tasks;g_task_count=4;wcscpy_s(g_snapshot.account,256,L"fixture-user");wcscpy_s(g_snapshot.identity.account_id,256,L"fixture-user");wcscpy_s(g_snapshot.server,800,L"jira.example.test:443/jira");g_status_count=STATUS_COUNT;g_status_categories[STATUS_PROGRESS]=1;
     RefreshTaskList();assert(ListView_GetItemCount(g_list)==4);
+    assert(!(GetWindowLongPtrW(g_bookmark_button,GWL_STYLE)&WS_VISIBLE)&&"Solo is only available after a task is added to favorites");
     selected_row_focus_uses_only_the_tint();
     quick_marks_follow_the_title();
     saved_bookmark_row_markers();
     bookmark_footer_counts();
     preserve_search_during_bookmark_actions();
     RECT icon=bounds(GetDlgItem(window,1046));click(1046);
+    assert(!g_bookmarks.editing&&!g_bookmarks.showing);BookmarkBegin();
     assert(ListView_GetItemCount(g_list)==4);RECT now=bounds(GetDlgItem(window,1046));assert(EqualRect(&icon,&now));
     paint_row(0,WM_LBUTTONDOWN);paint_row(2,WM_MOUSEMOVE);paint_row(2,WM_MOUSEMOVE);paint_row(2,WM_LBUTTONUP);
     wchar_t text[256];GetWindowTextW(GetDlgItem(window,1047),text,256);assert(!wcscmp(text,L"Готово"));
     now=bounds(GetDlgItem(window,1046));assert(EqualRect(&icon,&now));
-    SetWindowTextW(g_search,L"Other");assert(ListView_GetItemCount(g_list)==1);click(1046);
+    SetWindowTextW(g_search,L"Other");assert(ListView_GetItemCount(g_list)==1);click(1047);
     assert(ListView_GetItemCount(g_list)==0&&g_bookmarks.saved.count==3); /* Hidden draft choices survive; the query still applies. */
     GetWindowTextW(g_search,text,256);assert(!wcscmp(text,L"Other"));
     click(1046);assert(ListView_GetItemCount(g_list)==1); /* Saved ↔ full preserves query and membership. */
@@ -285,6 +289,7 @@ int main(void){
     assert(!wcscmp(g_bookmark_server,L"jira.example.test:443/jira"));fixture_url=L"https://jira.example.test/jira/";
     /* A different account must never inherit this set. */
     wcscpy_s(g_snapshot.identity.account_id,256,L"other-user");RefreshTaskList();click(1046);
+    assert(!g_bookmarks.editing&&!g_bookmarks.showing);BookmarkBegin();
     assert(ListView_GetItemCount(g_list)==4);GetWindowTextW(GetDlgItem(window,1047),text,256);assert(!wcscmp(text,L"Выбор"));
     SetWindowSubclass(g_search,CountMessages,99,0);SetWindowSubclass(g_bookmark_button,CountMessages,99,0);
     geometry_and_no_flicker();
@@ -312,7 +317,7 @@ int main(void){
     wchar_t locked_pattern[MAX_PATH];swprintf(locked_pattern,MAX_PATH,L"%ls\\bookmarks-*.dat",root);WIN32_FIND_DATAW locked_item;HANDLE scan=FindFirstFileW(locked_pattern,&locked_item),locks[8];int lock_count=0;assert(scan!=INVALID_HANDLE_VALUE);
     do{wchar_t path[MAX_PATH];swprintf(path,MAX_PATH,L"%ls\\%ls",root,locked_item.cFileName);assert(lock_count<8);locks[lock_count]=CreateFileW(path,GENERIC_READ,0,NULL,OPEN_EXISTING,0,NULL);assert(locks[lock_count++]!=INVALID_HANDLE_VALUE);}while(FindNextFileW(scan,&locked_item));FindClose(scan);
     g_bookmark_server[0]=0;RefreshTaskList();assert(!g_bookmark_ready&&g_bookmark_loading_failed);
-    for(int i=0;i<lock_count;i++)CloseHandle(locks[i]);BookmarkActivate();assert(g_bookmark_ready&&g_bookmarks.showing&&g_bookmarks.saved.count==2);
+    for(int i=0;i<lock_count;i++)CloseHandle(locks[i]);RefreshTaskList();BookmarkActivate();assert(g_bookmark_ready&&g_bookmarks.showing&&g_bookmarks.saved.count==2);
     drag_autoscroll();
     fixture_menu_callback=replace_account_while_menu_open;fixture_menu_command=IDM_BOOKMARK_CLEAR;BookmarkMenu();
     assert(g_bookmarks.saved.count==1&&NativeBookmarksContains(&g_bookmarks,L"PDES-6166"));

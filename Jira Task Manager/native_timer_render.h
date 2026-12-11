@@ -1,7 +1,6 @@
 #ifndef NATIVE_TIMER_RENDER_H
 #define NATIVE_TIMER_RENDER_H
-/* Timer-only trusted resource decoder: preserve PNG transparency, unlike the
-   checkerboard used for Jira attachment previews. No network or runtime assets. */
+/* Preserve transparency in trusted PNG resources embedded with the application. */
 #ifndef COBJMACROS
 #define COBJMACROS
 #endif
@@ -16,17 +15,15 @@ static void TimerEmojiFree(void)
     if(g_timer_emoji.bitmap)DeleteObject(g_timer_emoji.bitmap);
     memset(&g_timer_emoji,0,sizeof(g_timer_emoji));
 }
-static BOOL TimerEmojiLoad(void)
+static HBITMAP DecodePngResource(UINT id,UINT max_width,UINT max_height,UINT *decoded_width,UINT *decoded_height)
 {
-    if(g_timer_emoji.attempted)return g_timer_emoji.bitmap!=NULL;
-    g_timer_emoji.attempted=TRUE;
-    HRSRC resource=FindResourceW(g_instance,MAKEINTRESOURCEW(501),RT_RCDATA);
+    HRSRC resource=FindResourceW(g_instance,MAKEINTRESOURCEW(id),RT_RCDATA);
     DWORD length=resource?SizeofResource(g_instance,resource):0;
     HGLOBAL loaded=resource?LoadResource(g_instance,resource):NULL;
     const BYTE *bytes=loaded?LockResource(loaded):NULL;
-    if(!bytes||!length||length>1024*1024)return FALSE;
+    if(!bytes||!length||length>1024*1024)return NULL;
     HRESULT apartment=CoInitializeEx(NULL,COINIT_MULTITHREADED);
-    if(FAILED(apartment)&&apartment!=RPC_E_CHANGED_MODE)return FALSE;
+    if(FAILED(apartment)&&apartment!=RPC_E_CHANGED_MODE)return NULL;
     IWICImagingFactory *factory=NULL;IWICStream *stream=NULL;IWICBitmapDecoder *decoder=NULL;
     IWICBitmapFrameDecode *frame=NULL;IWICFormatConverter *converter=NULL;
     HRESULT result=CoCreateInstance(&CLSID_WICImagingFactory,NULL,CLSCTX_INPROC_SERVER,&IID_IWICImagingFactory,(void**)&factory);
@@ -36,7 +33,7 @@ static BOOL TimerEmojiLoad(void)
     if(SUCCEEDED(result))result=IWICBitmapDecoder_GetFrame(decoder,0,&frame);
     UINT width=0,height=0;
     if(SUCCEEDED(result))result=IWICBitmapFrameDecode_GetSize(frame,&width,&height);
-    if(SUCCEEDED(result)&&(!width||!height||width>256||height>256))result=E_INVALIDARG;
+    if(SUCCEEDED(result)&&(!width||!height||width>max_width||height>max_height))result=E_INVALIDARG;
     if(SUCCEEDED(result))result=IWICImagingFactory_CreateFormatConverter(factory,&converter);
     if(SUCCEEDED(result))result=IWICFormatConverter_Initialize(converter,(IWICBitmapSource*)frame,&GUID_WICPixelFormat32bppPBGRA,WICBitmapDitherTypeNone,NULL,0,WICBitmapPaletteTypeCustom);
     void *pixels=NULL;HBITMAP bitmap=NULL;
@@ -50,12 +47,22 @@ static BOOL TimerEmojiLoad(void)
     if(converter)IWICFormatConverter_Release(converter);if(frame)IWICBitmapFrameDecode_Release(frame);
     if(decoder)IWICBitmapDecoder_Release(decoder);if(stream)IWICStream_Release(stream);if(factory)IWICImagingFactory_Release(factory);
     if(SUCCEEDED(apartment))CoUninitialize();
-    if(FAILED(result)){if(bitmap)DeleteObject(bitmap);return FALSE;}
-    g_timer_emoji.bitmap=bitmap;g_timer_emoji.width=width;g_timer_emoji.height=height;return TRUE;
+    if(FAILED(result)){if(bitmap)DeleteObject(bitmap);return NULL;}
+    *decoded_width=width;*decoded_height=height;
+    return bitmap;
+}
+static BOOL TimerEmojiLoad(void)
+{
+    if(!g_timer_emoji.attempted){
+        g_timer_emoji.attempted=TRUE;
+        g_timer_emoji.bitmap=DecodePngResource(501,256,256,&g_timer_emoji.width,&g_timer_emoji.height);
+    }
+    return g_timer_emoji.bitmap!=NULL;
 }
 static const wchar_t *TimerHomeCaption(void){return g_russian?L" · Пора домой ":L" · Time to go home ";}
-static BOOL TimerShowsProgress(void){return g_bar_time&&!g_timer_countdown;}
+static BOOL TimerShowsProgress(void){return g_bar_time;}
 static BOOL TimerShowsOverrun(void){return g_timer_overrun&&!g_timer_countdown;}
+static int TimerProgressAmount(void){return g_timer_countdown?1000-g_timer_bar_amount:g_timer_bar_amount;}
 static int TimerBarWidth(HDC dc)
 {
     const wchar_t *sample=g_russian?L"0ч 00м 00с":L"0h 00m 00s";
@@ -96,15 +103,15 @@ static void DrawWorkdayProgressSurface(HDC dc,RECT rect,int rounding,COLORREF tr
     HRGN shape=CreateRoundRectRgn(rect.left,rect.top,rect.right+1,rect.bottom+1,rounding,rounding);
     if(!shape)return;
     HBRUSH track=CreateSolidBrush(track_color);
-    COLORREF fill_color=g_timer_overrun?(g_dark?RGB(115,63,70):RGB(245,183,188)):(g_dark?RGB(51,92,125):RGB(182,217,245));
+    COLORREF fill_color=TimerShowsOverrun()?(g_dark?RGB(115,63,70):RGB(245,183,188)):(g_dark?RGB(51,92,125):RGB(182,217,245));
     HBRUSH fill=CreateSolidBrush(fill_color);
     FillRgn(dc,shape,track);
     int saved=SaveDC(dc);
     if(saved){
-        IntersectClipRect(dc,rect.left,rect.top,rect.left+MulDiv(width,g_timer_bar_amount,1000),rect.bottom+1);
+        IntersectClipRect(dc,rect.left,rect.top,rect.left+MulDiv(width,TimerProgressAmount(),1000),rect.bottom+1);
         FillRgn(dc,shape,fill);RestoreDC(dc,saved);
     }
-    wchar_t percent[8];swprintf(percent,_countof(percent),L"%d%%",g_timer_bar_amount/10);
+    wchar_t percent[8];swprintf(percent,_countof(percent),L"%d%%",TimerProgressAmount()/10);
     int label_state=SaveDC(dc);
     if(label_state){
         SetBkMode(dc,TRANSPARENT);SetTextColor(dc,TextColor());

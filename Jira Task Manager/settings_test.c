@@ -315,7 +315,7 @@ int main(void) {
     assert(settings_origin.x==owner_right.right+S(2)&&settings_origin.y==owner_right.top);
     RECT owner_left={1200,100,1800,650};settings_origin=SettingsWindowOrigin(owner_left,work_area,settings_size);
     assert(settings_origin.x==owner_left.left-S(2)-settings_size.cx&&settings_origin.y==owner_left.top);
-    RECT narrow_work={0,0,1200,1080},owner_below={250,100,950,400};
+    RECT narrow_work={0,0,1200,1080},owner_below={250,100,950,1080-settings_size.cy-S(2)};
     settings_origin=SettingsWindowOrigin(owner_below,narrow_work,settings_size);
     assert(settings_origin.x==owner_below.left&&settings_origin.y==owner_below.bottom+S(2));
     RECT settings_outer={800,80,1450,650},settings_frame={810,90,1440,640};

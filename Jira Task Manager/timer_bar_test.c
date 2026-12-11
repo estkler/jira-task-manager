@@ -47,7 +47,7 @@ static void bar_pixels(int elapsed)
     }
     assert(ink>0&&"The percentage must be visible in the center of the bar");
     SelectObject(dc,old);DeleteObject(bitmap);DeleteDC(dc);ReleaseDC(g_window,screen);
-    wchar_t accessible[128];GetWindowTextW(g_timer,accessible,128);assert(wcsstr(accessible,elapsed==10*3600?L"10:00:00":elapsed==9*3600?L"09:00:00":elapsed?L"04:30:00":L"00:00:00"));
+    wchar_t accessible[128];GetWindowTextW(g_timer,accessible,128);assert(wcsstr(accessible,elapsed>=9*3600?L"100%":elapsed?L"50%":L"0%"));
 }
 int main(void)
 {
@@ -58,9 +58,10 @@ int main(void)
     g_window=CreateWindowW(cls.lpszClassName,L"",WS_POPUP,30000,30000,740,550,NULL,NULL,g_instance,NULL);assert(g_window);
     g_jira_busy=g_jira_stale=FALSE;g_updated_time=(SYSTEMTIME){.wYear=2026,.wMonth=10,.wDay=29,.wHour=16,.wMinute=20,.wSecond=30};
     g_workday_started=input_now-3600ULL*10000000;ULONGLONG start=g_workday_started;
-    g_timer_countdown=g_bar_time=FALSE;ToggleTimerFormat(FALSE);assert(TimerShowsProgress());
+    g_timer_countdown=FALSE;g_bar_time=TRUE;assert(SaveSettings());
     assert(GetPrivateProfileIntW(L"Timer",L"Format",-1,g_settings_path)==2);g_bar_time=FALSE;LoadSettings();assert(TimerShowsProgress()&&g_workday_started==start);
-    ToggleTimerFormat(FALSE);assert(!g_bar_time&&!g_timer_countdown&&g_workday_started==start);
+    ToggleWorkdayCountdown();assert(g_bar_time&&g_timer_countdown&&g_workday_started==start);
+    ToggleWorkdayCountdown();assert(g_bar_time&&!g_timer_countdown&&g_workday_started==start);
     WritePrivateProfileStringW(L"Timer",L"Text",L"1",g_settings_path);
     const wchar_t *legacy_formats[]={NULL,L"1",L"99"};
     for(size_t i=0;i<_countof(legacy_formats);i++){
@@ -73,7 +74,7 @@ int main(void)
         const int elapsed[]={0,4*3600+1800,9*3600,10*3600};for(int i=0;i<4;i++)bar_pixels(elapsed[i]);
         g_workday_started=input_now-3600ULL*10000000;g_timer_countdown=g_bar_time=FALSE;UpdateTimer();g_footer_right=0;LayoutFooterControls(D(510),D(550));RECT original;GetWindowRect(g_updated,&original);ULONGLONG pixels=StampPixels();
         wchar_t before[128],after[128];GetWindowTextW(g_updated,before,128);
-        for(int i=0;i<3;i++){ToggleTimerFormat(i==1);RECT current;GetWindowRect(g_updated,&current);GetWindowTextW(g_updated,after,128);assert(EqualRect(&original,&current)&&!wcscmp(before,after)&&StampPixels()==pixels);}
+        for(int i=0;i<3;i++){ToggleWorkdayCountdown();RECT current;GetWindowRect(g_updated,&current);GetWindowTextW(g_updated,after,128);assert(EqualRect(&original,&current)&&!wcscmp(before,after)&&StampPixels()==pixels);}
     }
     tooltip_live();
     DestroyWindow(g_window);DeleteFileW(g_settings_path);puts("Workday bar: saved modes, native pixels, stable footer and live percentage/time tooltip passed");

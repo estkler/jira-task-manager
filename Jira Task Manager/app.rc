@@ -6,10 +6,11 @@
 502 RCDATA "Assets\\noto-emoji-APACHE-2.0.txt"
 503 RCDATA "Assets\\noto-emoji-OFL-1.1.txt"
 504 RCDATA "Assets\\emoji-u1f917-NOTICE.txt"
+505 RCDATA "Assets\\widget-winter.png"
 
 1 VERSIONINFO
- FILEVERSION 0,9,104,0
- PRODUCTVERSION 0,9,104,0
+ FILEVERSION 0,9,119,0
+ PRODUCTVERSION 0,9,119,0
  FILEFLAGSMASK 0x3fL
  FILEFLAGS 0x0L
  FILEOS VOS_NT_WINDOWS32
@@ -22,11 +23,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Jira Tasklet"
             VALUE "FileDescription", "Jira Tasklet"
-            VALUE "FileVersion", "0.9.104"
+            VALUE "FileVersion", "0.9.119"
             VALUE "InternalName", "JiraTaskManager"
             VALUE "OriginalFilename", "Jira Task Manager.exe"
             VALUE "ProductName", "Jira Tasklet"
-            VALUE "ProductVersion", "0.9.104"
+            VALUE "ProductVersion", "0.9.119"
         END
     END
     BLOCK "VarFileInfo"

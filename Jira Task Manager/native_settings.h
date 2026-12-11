@@ -8,7 +8,8 @@
 #define IDC_SETTINGS_WORKDAY 277
 #define IDC_SETTINGS_WORKDAY_SECTION 278
 #define IDC_SETTINGS_WORKDAY_HINT 279
-#define SETTINGS_HEIGHT_DIP 445 /* Client height, excluding the native caption/frame. */
+#define IDC_SETTINGS_WORKDAY_PERCENT 280
+#define SETTINGS_HEIGHT_DIP 468 /* Client height, excluding the native caption/frame. */
 typedef struct AccountCheck {
     HWND window; wchar_t url[768],token[1201],account[256],error[256]; BOOL ok,replace;
 } AccountCheck;
@@ -44,7 +45,7 @@ static BOOL s_advanced_reposition_pending;
 static HWND SettingsItem(int id){return GetDlgItem((id>=258&&id<=260)||id==262?s_advanced_window:id>=250&&id<=261&&id!=257?s_notifications:s_window,id);}
 static void UpdateSettingsCheckboxThemes(void)
 {
-    const int ids[]={214,224,225,246,250,251,261,270,IDC_SETTINGS_DESKTOP_WIDGET};
+    const int ids[]={214,224,225,246,250,251,261,270,IDC_SETTINGS_DESKTOP_WIDGET,IDC_SETTINGS_WORKDAY_PERCENT};
     for(int i=0;i<_countof(ids);i++)SetWindowTheme(SettingsItem(ids[i]),g_dark?L"DarkMode_Explorer":L"Explorer",NULL);
 }
 static void LayoutNotificationPage(void);
@@ -101,6 +102,7 @@ static BOOL UpdateSettingsDirty(void){
     wchar_t exclusions[NATIVE_EXCLUDED_EMAILS_CAPACITY],avatar_days[16];GetWindowTextW(SettingsItem(252),exclusions,_countof(exclusions));GetWindowTextW(SettingsItem(259),avatar_days,_countof(avatar_days));
     return (SendMessageW(SettingsItem(270),BM_GETCHECK,0,0)==BST_CHECKED)!=g_pause_when_locked||
         ReadWorkdayDuration(SettingsItem(IDC_SETTINGS_WORKDAY))!=g_workday_default_minutes||
+        (SendMessageW(SettingsItem(IDC_SETTINGS_WORKDAY_PERCENT),BM_GETCHECK,0,0)==BST_CHECKED)!=g_bar_time||
         (SendMessageW(SettingsItem(IDC_SETTINGS_DESKTOP_WIDGET),BM_GETCHECK,0,0)==BST_CHECKED)!=g_desktop_widget_enabled||
         JiraParseInterval(avatar_days)!=(int)s_original_avatar_days||wcscmp(exclusions,g_notifications.excluded)||
         (SendMessageW(SettingsItem(250),BM_GETCHECK,0,0)==BST_CHECKED)!=s_original_task_alerts||
@@ -431,17 +433,18 @@ static void LayoutSettings(void)
     PlaceSettings(IDC_SETTINGS_WORKDAY_LABEL,26,79,field_width-75,20);
     PlaceSettings(IDC_SETTINGS_WORKDAY,width-27-60,77,60,24);
     PlaceSettings(IDC_SETTINGS_WORKDAY_HINT,26,103,field_width,17);
-    PlaceSettings(248,26,129,field_width,17);PlaceSettings(224,26,148,field_width,22);
-    PlaceSettings(225,26,171,177,22);PlaceSettings(246,210,171,field_width-185,22);
-    PlaceSettings(247,26,204,field_width,17);PlaceSettings(214,26,223,field_width,22);
-    PlaceSettings(IDC_SETTINGS_DESKTOP_WIDGET,26,246,field_width,22);
-    PlaceSettings(222,26,272,field_width-65,20);PlaceSettings(263,width-86,272,60,20);
-    PlaceSettings(213,26,294,field_width,24);SendMessageW(GetDlgItem(s_window,213),TBM_GETCHANNELRECT,0,(LPARAM)&channel);
+    PlaceSettings(IDC_SETTINGS_WORKDAY_PERCENT,26,121,field_width,22);
+    PlaceSettings(248,26,152,field_width,17);PlaceSettings(224,26,171,field_width,22);
+    PlaceSettings(225,26,194,177,22);PlaceSettings(246,210,194,field_width-185,22);
+    PlaceSettings(247,26,227,field_width,17);PlaceSettings(214,26,246,field_width,22);
+    PlaceSettings(IDC_SETTINGS_DESKTOP_WIDGET,26,269,field_width,22);
+    PlaceSettings(222,26,295,field_width-65,20);PlaceSettings(263,width-86,295,60,20);
+    PlaceSettings(213,26,317,field_width,24);SendMessageW(GetDlgItem(s_window,213),TBM_GETCHANNELRECT,0,(LPARAM)&channel);
     const int positions[]={1,15,30};for(int i=0;i<3;i++){
         int center=S(26)+channel.left+MulDiv(channel.right-channel.left,positions[i]-1,29);
-        SetWindowPos(GetDlgItem(s_window,264+i),NULL,center-S(14),S(319),S(28),S(14),SWP_NOZORDER|SWP_NOACTIVATE);
+        SetWindowPos(GetDlgItem(s_window,264+i),NULL,center-S(14),S(342),S(28),S(14),SWP_NOZORDER|SWP_NOACTIVATE);
     }
-    PlaceSettings(257,26,337,120,21);
+    PlaceSettings(257,26,360,120,21);
     PlaceSettings(223,26,height-86,field_width,32);
     PlaceSettings(267,14,height-42,118,28);PlaceSettings(IDCANCEL,width-162,height-42,66,28);PlaceSettings(IDOK,width-90,height-42,76,28);
     if(s_notifications)SetWindowPos(s_notifications,NULL,S(20),S(52),S(width-40),S(max(40,height-146)),SWP_NOZORDER|SWP_NOACTIVATE);
@@ -497,6 +500,7 @@ static void UpdateSettingsLanguage(void)
     SetWindowTextW(SettingsItem(IDC_SETTINGS_WORKDAY_SECTION),g_russian?L"Рабочий день":L"Workday");
     SetWindowTextW(SettingsItem(IDC_SETTINGS_WORKDAY_LABEL),g_russian?L"Длительность по умолчанию":L"Default workday length");
     SetWindowTextW(SettingsItem(IDC_SETTINGS_WORKDAY_HINT),SettingsWorkdayHint());
+    SetWindowTextW(SettingsItem(IDC_SETTINGS_WORKDAY_PERCENT),g_russian?L"Показывать таймер в процентах":L"Show the timer as a percentage");
     SetWindowTextW(GetDlgItem(s_window,214),g_russian?L"Запускать вместе с Windows":L"Start with Windows");
     SetWindowTextW(SettingsItem(224),g_russian?L"Показывать количество задач во вкладках":L"Show task totals in tabs");
     SetWindowTextW(SettingsItem(225),g_russian?L"Показывать вкладку «Все»":L"Show the All tab");
@@ -522,7 +526,7 @@ static void ResetSettingsDraft(void)
     BOOL initializing=s_initializing;s_initializing=TRUE;
     SendMessageW(s_interval,TBM_SETPOS,TRUE,30);SendMessageW(SettingsItem(213),TBM_SETPOS,TRUE,20);
     UpdateSettingsRefreshReadout();UpdateSettingsTrayReadout();
-    const int enabled[]={224,246,250,251,261},disabled[]={214,225,IDC_SETTINGS_DESKTOP_WIDGET};
+    const int enabled[]={224,246,250,251,261},disabled[]={214,225,IDC_SETTINGS_DESKTOP_WIDGET,IDC_SETTINGS_WORKDAY_PERCENT};
     for(int i=0;i<_countof(enabled);i++)SendMessageW(SettingsItem(enabled[i]),BM_SETCHECK,BST_CHECKED,0);
     for(int i=0;i<_countof(disabled);i++)SendMessageW(SettingsItem(disabled[i]),BM_SETCHECK,BST_UNCHECKED,0);
     SetWindowTextW(SettingsItem(252),NATIVE_EXCLUDED_EMAILS_DEFAULT);SetWindowTextW(SettingsItem(259),L"7");
@@ -555,6 +559,7 @@ static BOOL SaveNativePreferences(void)
     if(count<1||count>30){SettingsTab(3);SetWindowTextW(s_note,g_russian?L"Задач в трее: 1–30.":L"Tray tasks: 1–30.");SetFocus(GetDlgItem(s_window,213));return FALSE;}
     BOOL startup=SendMessageW(GetDlgItem(s_window,214),BM_GETCHECK,0,0)==BST_CHECKED;
     BOOL desktop_widget=SendMessageW(SettingsItem(IDC_SETTINGS_DESKTOP_WIDGET),BM_GETCHECK,0,0)==BST_CHECKED;
+    BOOL workday_percent=SendMessageW(SettingsItem(IDC_SETTINGS_WORKDAY_PERCENT),BM_GETCHECK,0,0)==BST_CHECKED;
     if(startup!=NativeStartupEnabled()&&!SetNativeStartup(startup)){SettingsTab(3);SetWindowTextW(s_note,g_russian?L"Не удалось сохранить автозапуск Native.":L"Could not save Native startup preference.");return FALSE;}
     if(!WritePrivateProfileStringW(L"Jira",L"RefreshMinutes",interval,g_settings_path)||!WritePrivateProfileStringW(L"Jira",L"TrayTaskCount",tray,g_settings_path)||
         !NativeRememberRemovedExclusions(g_settings_path,g_notifications.excluded,preferences.excluded)||!NativeNotificationsSave(g_settings_path,&preferences)||!NativeAvatarCacheSaveDays(g_settings_path,(UINT)avatar_days)||
@@ -564,6 +569,7 @@ static BOOL SaveNativePreferences(void)
         !WritePrivateProfileStringW(L"Interface",L"ShowAllTab",SendMessageW(SettingsItem(225),BM_GETCHECK,0,0)==BST_CHECKED?L"1":L"0",g_settings_path)||
         !WritePrivateProfileStringW(L"Interface",L"ShowDoneTab",SendMessageW(SettingsItem(246),BM_GETCHECK,0,0)==BST_CHECKED?L"1":L"0",g_settings_path)||
         !WritePrivateProfileStringW(L"Interface",L"DesktopWidget",desktop_widget?L"1":L"0",g_settings_path)||
+        !WritePrivateProfileStringW(L"Timer",L"Format",workday_percent?L"2":L"0",g_settings_path)||
         !WritePrivateProfileStringW(L"Timer",L"WorkdayMinutes",workday,g_settings_path)){
         SettingsTab(0);SetWindowTextW(s_note,g_russian?L"Не удалось сохранить настройки. Проверьте доступ к папке.":L"Could not save settings. Check folder access.");return FALSE;
     }
@@ -575,7 +581,11 @@ static BOOL SaveNativePreferences(void)
     g_show_done_tab=SendMessageW(SettingsItem(246),BM_GETCHECK,0,0)==BST_CHECKED;
     BOOL widget_changed=g_desktop_widget_enabled!=desktop_widget;
     g_desktop_widget_enabled=desktop_widget;
-    if(g_workday_default_minutes!=workday_minutes){g_workday_default_minutes=workday_minutes;UpdateTimer();}
+    if(g_workday_default_minutes!=workday_minutes||g_bar_time!=workday_percent){
+        g_workday_default_minutes=workday_minutes;g_bar_time=workday_percent;UpdateTimer();
+        RECT client;GetClientRect(g_window,&client);LayoutFooterControls(client.right,client.bottom);
+        InvalidateRect(g_timer,NULL,FALSE);
+    }
     if(widget_changed){
         g_widget_dismissed=FALSE;
         if(desktop_widget)ShowDesktopWidget();
@@ -600,7 +610,7 @@ static BOOL SaveNativePreferences(void)
 }
 static void FreezeSettings(BOOL freeze)
 {
-    int ids[]={IDOK,210,211,212,213,214,215,224,225,246,267,270,274,IDC_SETTINGS_DESKTOP_WIDGET,IDC_SETTINGS_WORKDAY};for(int i=0;i<_countof(ids);i++)EnableWindow(GetDlgItem(s_window,ids[i]),!freeze);
+    int ids[]={IDOK,210,211,212,213,214,215,224,225,246,267,270,274,IDC_SETTINGS_DESKTOP_WIDGET,IDC_SETTINGS_WORKDAY,IDC_SETTINGS_WORKDAY_PERCENT};for(int i=0;i<_countof(ids);i++)EnableWindow(GetDlgItem(s_window,ids[i]),!freeze);
     for(int id=250;id<=252;id++)EnableWindow(SettingsItem(id),!freeze);
     EnableWindow(SettingsItem(261),!freeze);
     EnableWindow(SettingsItem(257),!freeze);EnableWindow(SettingsItem(259),!freeze);
@@ -712,6 +722,8 @@ static LRESULT CALLBACK SettingsProcedure(HWND window,UINT message,WPARAM wp,LPA
         HWND workday_edit=SettingsControl(L"EDIT",workday_text,WS_TABSTOP|WS_BORDER|ES_CENTER|ES_AUTOHSCROLL,0,0,0,0,IDC_SETTINGS_WORKDAY,3);
         SendMessageW(workday_edit,EM_SETLIMITTEXT,5,0);
         SettingsControl(L"STATIC",SettingsWorkdayHint(),SS_CENTERIMAGE,0,0,0,0,IDC_SETTINGS_WORKDAY_HINT,3);
+        HWND percent=SettingsControl(L"BUTTON",L"",WS_TABSTOP|BS_AUTOCHECKBOX,0,0,0,0,IDC_SETTINGS_WORKDAY_PERCENT,3);
+        SendMessageW(percent,BM_SETCHECK,g_bar_time?BST_CHECKED:BST_UNCHECKED,0);
         SettingsControl(L"STATIC",g_russian?L"Список задач":L"Task list",SS_CENTERIMAGE,0,0,0,0,248,3);
         SettingsControl(L"BUTTON",g_russian?L"Показывать количество задач во вкладках":L"Show task totals in tabs",WS_TABSTOP|BS_AUTOCHECKBOX,0,0,0,0,224,3);
         SendMessageW(SettingsItem(224),BM_SETCHECK,g_show_tab_task_counts?BST_CHECKED:BST_UNCHECKED,0);
@@ -883,7 +895,7 @@ static LRESULT CALLBACK SettingsProcedure(HWND window,UINT message,WPARAM wp,LPA
                 FillRect(dc,&box,g_panel_brush);HBRUSH edge=CreateSolidBrush(GetFocus()==edit?AccentColor():(g_dark?RGB(85,85,90):RGB(175,175,175)));FrameRect(dc,&box,edge);DeleteObject(edge);
             }
         }else if(s_tab==3||s_tab==1){
-            const int general_dividers[]={123,197,334},about_dividers[]={116,s_about_support_divider_y};
+            const int general_dividers[]={146,220,357},about_dividers[]={116,s_about_support_divider_y};
             const int *dividers=s_tab==1?about_dividers:general_dividers;
             int divider_count=s_tab==1?_countof(about_dividers):_countof(general_dividers);
             for(int i=0;i<divider_count;i++){

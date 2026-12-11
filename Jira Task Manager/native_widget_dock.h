@@ -55,6 +55,17 @@ static int WidgetDeformation(int amount,int elapsed,int duration)
     return MulDiv(amount,4*elapsed*(duration-elapsed),duration*duration);
 }
 
+static RECT WidgetEaseRect(RECT from,RECT to,int elapsed,int duration)
+{
+    int remaining=MulDiv(duration-elapsed,1000,duration);
+    int weight=1000-(remaining*remaining*remaining)/1000000;
+    from.left+=MulDiv(to.left-from.left,weight,1000);
+    from.right+=MulDiv(to.right-from.right,weight,1000);
+    from.top+=MulDiv(to.top-from.top,weight,1000);
+    from.bottom+=MulDiv(to.bottom-from.bottom,weight,1000);
+    return from;
+}
+
 static RECT WidgetReleaseFrame(RECT work,RECT from,RECT to,WidgetEdge edge,unsigned elapsed,int stretch)
 {
     if(elapsed>=WIDGET_SETTLE_MS)return to;
@@ -71,13 +82,7 @@ static RECT WidgetReleaseFrame(RECT work,RECT from,RECT to,WidgetEdge edge,unsig
         }
         return to;
     }
-    int remaining=MulDiv(WIDGET_CONTACT_MS-elapsed,1000,WIDGET_CONTACT_MS);
-    int weight=1000-(remaining*remaining*remaining)/1000000;
-    from.left+=MulDiv(to.left-from.left,weight,1000);
-    from.right+=MulDiv(to.right-from.right,weight,1000);
-    from.top+=MulDiv(to.top-from.top,weight,1000);
-    from.bottom+=MulDiv(to.bottom-from.bottom,weight,1000);
-    return from;
+    return WidgetEaseRect(from,to,elapsed,WIDGET_CONTACT_MS);
 }
 
 /* The origin refers to the compact bar. Expansion keeps the touched edge fixed. */

@@ -47,7 +47,7 @@ static void layout_contract(HWND settings){
     }
     SettingsTab(3);assert(!visible(s_interval)&&visible(SettingsItem(214))&&visible(SettingsItem(213))&&visible(SettingsItem(257))&&!visible(s_notifications));
     assert(visible(SettingsItem(277))&&"The General page must expose the regular workday length");
-    const int tab_sequence[]={201,277,224,225,246,214,275,213,257,267,IDCANCEL,IDOK};
+    const int tab_sequence[]={201,277,280,224,225,246,214,275,213,257,267,IDCANCEL,IDOK};
     for(int i=1;i<_countof(tab_sequence);i++){
         HWND next=GetNextDlgTabItem(settings,SettingsItem(tab_sequence[i-1]),FALSE);
         if(next!=SettingsItem(tab_sequence[i]))fprintf(stderr,"Keyboard order from %d: got %d, expected %d\n",tab_sequence[i-1],GetDlgCtrlID(next),tab_sequence[i]);
@@ -67,6 +67,7 @@ static void layout_contract(HWND settings){
     RECT all=relative(SettingsItem(225),settings),done=relative(SettingsItem(246),settings);
     assert(all.right<=done.left&&all.top==done.top&&all.bottom==done.bottom);
     named(SettingsItem(278),g_russian?L"Рабочий день":L"Workday");
+    named(SettingsItem(280),g_russian?L"Показывать таймер в процентах":L"Show the timer as a percentage");
     named(SettingsItem(275),g_russian?L"Показывать виджет с уведомлениями":L"Show desktop notification widget");
     named(SettingsItem(257),g_russian?L"Кэш аватаров…":L"Avatar cache…");
     assert(visible(s_note)&&!(GetWindowLongPtrW(settings,GWL_STYLE)&(WS_VSCROLL|WS_HSCROLL)));
@@ -101,10 +102,15 @@ static void layout_contract(HWND settings){
 }
 static void tray_contract(HWND settings){
     HWND widget=SettingsItem(275);
+    HWND percent=SettingsItem(280);
+    assert(percent&&SendMessageW(percent,BM_GETCHECK,0,0)==BST_UNCHECKED&&!g_bar_time);
+    SendMessageW(percent,BM_SETCHECK,BST_CHECKED,0);
+    assert(UpdateSettingsDirty()&&!g_bar_time);
     assert(widget&&SendMessageW(widget,BM_GETCHECK,0,0)==BST_UNCHECKED);
     SendMessageW(widget,BM_SETCHECK,BST_CHECKED,0);
     assert(UpdateSettingsDirty()&&GetPrivateProfileIntW(L"Interface",L"DesktopWidget",0,g_settings_path)==0);
     ResetSettingsDraft();
+    assert(SendMessageW(percent,BM_GETCHECK,0,0)==BST_UNCHECKED);
     assert(SendMessageW(widget,BM_GETCHECK,0,0)==BST_UNCHECKED);
     HWND slider=SettingsItem(213);wchar_t class_name[80];GetClassNameW(slider,class_name,80);
     assert(!wcscmp(class_name,TRACKBAR_CLASSW)&&"Tray count must be bounded by a native slider, not free text");
@@ -126,12 +132,13 @@ static void tray_contract(HWND settings){
     SendMessageW(slider,TBM_SETPOS,TRUE,17);SendMessageW(settings,WM_HSCROLL,TB_THUMBTRACK,(LPARAM)slider);
     SettingsTab(2);SettingsTab(0);SettingsTab(3);assert(SendMessageW(slider,TBM_GETPOS,0,0)==17&&UpdateSettingsDirty());
     SendMessageW(widget,BM_SETCHECK,BST_CHECKED,0);
+    SendMessageW(percent,BM_SETCHECK,BST_CHECKED,0);
     SetWindowTextW(SettingsItem(277),L"6:30");assert(ReadWorkdayDuration(SettingsItem(277))==390&&UpdateSettingsDirty());
     assert(SaveNativePreferences()&&g_tray_task_count==17&&GetPrivateProfileIntW(L"Jira",L"TrayTaskCount",0,g_settings_path)==17);
     assert(GetPrivateProfileIntW(L"Interface",L"DesktopWidget",0,g_settings_path)==1);
     assert(GetPrivateProfileIntW(L"Timer",L"WorkdayMinutes",0,g_settings_path)==390);
     SendMessageW(slider,TBM_SETPOS,TRUE,23);HWND owned=s_advanced_window;DestroyWindow(settings);assert(!IsWindow(owned));
-    LoadSettings();assert(g_tray_task_count==17&&WorkdayDurationMinutes()==390);
+    LoadSettings();assert(g_tray_task_count==17&&WorkdayDurationMinutes()==390&&g_bar_time);
 }
 int main(int argc,char **argv){
     g_instance=GetModuleHandleW(NULL);g_jira_busy=TRUE;g_dpi=96;g_russian=TRUE;
@@ -144,6 +151,7 @@ int main(int argc,char **argv){
         g_dpi=dpi;g_russian=language;g_dark=dark;g_density=density;RecreateBrushes();
         assert(WritePrivateProfileStringW(L"Jira",L"TrayTaskCount",L"20",g_settings_path));
         assert(WritePrivateProfileStringW(L"Timer",L"WorkdayMinutes",NULL,g_settings_path));
+        assert(WritePrivateProfileStringW(L"Timer",L"Format",NULL,g_settings_path));
         assert(WritePrivateProfileStringW(L"Interface",L"DesktopWidget",NULL,g_settings_path));LoadSettings();
         HWND settings=CreateWindowW(cls.lpszClassName,L"",WS_POPUP,30000,30000,S(SETTINGS_WIDTH_DIP),S(SETTINGS_HEIGHT_DIP),g_window,NULL,g_instance,NULL);assert(settings);
         if(argc>1&&!strcmp(argv[1],"slider"))tray_contract(settings);
@@ -151,6 +159,7 @@ int main(int argc,char **argv){
         settings=CreateWindowW(cls.lpszClassName,L"",WS_POPUP,30000,30000,S(SETTINGS_WIDTH_DIP),S(SETTINGS_HEIGHT_DIP),g_window,NULL,g_instance,NULL);assert(settings);
         assert(SendMessageW(SettingsItem(213),TBM_GETPOS,0,0)==17);
         assert(SendMessageW(SettingsItem(275),BM_GETCHECK,0,0)==BST_CHECKED);
+        assert(SendMessageW(SettingsItem(280),BM_GETCHECK,0,0)==BST_CHECKED);
         SendMessageW(SettingsItem(275),BM_SETCHECK,BST_UNCHECKED,0);
         assert(SaveNativePreferences()&&GetPrivateProfileIntW(L"Interface",L"DesktopWidget",1,g_settings_path)==0);
         DestroyWindow(settings);

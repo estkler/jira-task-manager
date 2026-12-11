@@ -8,18 +8,24 @@ static const wchar_t *WidgetEventTitle(ActivityKind kind)
     }
 }
 
-static void WidgetFormatTime(ULONGLONG ticks,wchar_t *text,size_t capacity)
+static void WidgetFormatTime(ULONGLONG ticks,wchar_t *text,size_t capacity,BOOL full_date)
 {
     ULARGE_INTEGER value={.QuadPart=ticks};
     FILETIME file={value.LowPart,value.HighPart};
     SYSTEMTIME utc,local,now;
     text[0]=0;
     if(!ticks||!FileTimeToSystemTime(&file,&utc)||!SystemTimeToTzSpecificLocalTime(NULL,&utc,&local))return;
+    if(full_date){
+        swprintf(text,capacity,L"%02u.%02u.%04u %02u:%02u",local.wDay,local.wMonth,local.wYear,local.wHour,local.wMinute);
+        return;
+    }
     GetLocalTime(&now);
     if(local.wDay==now.wDay&&local.wMonth==now.wMonth&&local.wYear==now.wYear)
         swprintf(text,capacity,L"%02u:%02u",local.wHour,local.wMinute);
     else swprintf(text,capacity,L"%02u.%02u %02u:%02u",local.wDay,local.wMonth,local.wHour,local.wMinute);
 }
+
+#include "native_widget_history_ui.h"
 
 static void WidgetFill(HDC dc,RECT bounds,COLORREF color)
 {
@@ -31,31 +37,39 @@ static void WidgetFill(HDC dc,RECT bounds,COLORREF color)
 static void PaintWidgetFeedHeader(HDC dc,RECT client)
 {
     if(!g_widget_feed_open)return;
-    int top=g_widget_edge==WIDGET_BOTTOM?1:WidgetScale(WIDGET_TOP_HEIGHT);
+    RECT body=DesktopWidgetFeedBody(client);
+    if(IsRectEmpty(&body))return;
+    int saved=SaveDC(dc);
+    if(!saved)return;
+    IntersectClipRect(dc,body.left,body.top,body.right,body.bottom);
+    int top=body.top;
     if(DesktopWidgetActiveTask())top+=WidgetScale(WIDGET_TASK_HEIGHT);
     RECT bounds={WidgetScale(10),top,client.right-WidgetScale(10),top+WidgetScale(WIDGET_FEED_HEADER)};
     SetBkMode(dc,TRANSPARENT);
-    HGDIOBJ font=SelectObject(dc,g_desktop_widget_task_font);
+    SelectObject(dc,g_desktop_widget_task_font);
     SetTextColor(dc,TextColor());
     DrawTextW(dc,g_russian?L"Уведомления":L"Notifications",-1,&bounds,DT_SINGLELINE|DT_VCENTER|DT_NOPREFIX);
     wchar_t time[32],label[80];
-    WidgetFormatTime(g_activity_checked,time,_countof(time));
+    WidgetFormatTime(g_activity_checked,time,_countof(time),FALSE);
     if(time[0]){
         swprintf(label,_countof(label),g_russian?L"Jira проверена в %ls":L"Jira checked at %ls",time);
         SelectObject(dc,g_desktop_widget_status_font);SetTextColor(dc,MutedColor());
-        DrawTextW(dc,label,-1,&bounds,DT_RIGHT|DT_SINGLELINE|DT_VCENTER|DT_NOPREFIX);
+        RECT checked=bounds;
+        checked.left+=WidgetScale(98);checked.right-=WidgetScale(WIDGET_HISTORY_WIDTH+4);
+        if(checked.left<checked.right)
+            DrawTextW(dc,label,-1,&checked,DT_RIGHT|DT_SINGLELINE|DT_VCENTER|DT_NOPREFIX|DT_END_ELLIPSIS);
     }
     if(!g_activity_feed.count){
         OffsetRect(&bounds,0,WidgetScale(WIDGET_FEED_HEADER));
         SelectObject(dc,g_desktop_widget_task_font);SetTextColor(dc,MutedColor());
         DrawTextW(dc,g_russian?L"Пока нет уведомлений":L"No notifications yet",-1,&bounds,DT_SINGLELINE|DT_VCENTER|DT_NOPREFIX);
     }
-    SelectObject(dc,font);
+    RestoreDC(dc,saved);
 }
 
 static void PaintWidgetFeedRow(const DRAWITEMSTRUCT *draw)
 {
-    if(draw->itemID>=g_activity_feed.count)return;
+    if(draw->itemID>=ActivityRecentCount(&g_activity_feed))return;
     const ActivityEntry *entry=&g_activity_feed.entries[draw->itemID];
     HDC dc=draw->hDC;
     RECT row=draw->rcItem;
@@ -66,7 +80,7 @@ static void PaintWidgetFeedRow(const DRAWITEMSTRUCT *draw)
     HGDIOBJ font=SelectObject(dc,g_desktop_widget_status_font);
     RECT time={row.right-WidgetScale(89),row.top+WidgetScale(6),row.right-WidgetScale(13),row.bottom};
     wchar_t timestamp[32];
-    WidgetFormatTime(ActivityTime(entry),timestamp,_countof(timestamp));
+    WidgetFormatTime(ActivityTime(entry),timestamp,_countof(timestamp),FALSE);
     SetTextColor(dc,MutedColor());
     DrawTextW(dc,timestamp,-1,&time,DT_TOP|DT_RIGHT|DT_SINGLELINE|DT_NOPREFIX);
     if(!entry->occurred){
@@ -110,20 +124,22 @@ static void RefreshWidgetUnread(void)
 
 static void RefreshDesktopWidgetFeed(void)
 {
+    RefreshWidgetHistoryRows();
     if(!g_desktop_widget)return;
     RefreshWidgetUnread();
     if(!g_widget_feed_open)return;
     HWND list=GetDlgItem(g_desktop_widget,WIDGET_FEED);
-    SendMessageW(list,WM_SETREDRAW,FALSE,0);
+    BOOL visible=(GetWindowLongPtrW(list,GWL_STYLE)&WS_VISIBLE)!=0;
+    if(visible)SendMessageW(list,WM_SETREDRAW,FALSE,0);
     SendMessageW(list,LB_RESETCONTENT,0,0);
-    for(UINT i=0;i<g_activity_feed.count;i++){
+    for(UINT i=0;i<ActivityRecentCount(&g_activity_feed);i++){
         const ActivityEntry *entry=&g_activity_feed.entries[i];
         wchar_t item[360];
         swprintf(item,_countof(item),L"%ls · %ls · %ls",WidgetEventTitle(entry->kind),
             entry->kind==ACTIVITY_UPDATE?entry->reference:entry->key,entry->detail);
         SendMessageW(list,LB_ADDSTRING,0,(LPARAM)item);
     }
-    SendMessageW(list,WM_SETREDRAW,TRUE,0);
+    if(visible)SendMessageW(list,WM_SETREDRAW,TRUE,0);
     RefreshDesktopWidgetLayout(g_desktop_widget);
     InvalidateRect(list,NULL,FALSE);
     RefreshDesktopWidgetActivityCaption();
@@ -131,7 +147,7 @@ static void RefreshDesktopWidgetFeed(void)
 
 static void OpenWidgetActivity(UINT index)
 {
-    if(index>=g_activity_feed.count||g_update_handoff||g_allow_close)return;
+    if(index>=ActivityRecentCount(&g_activity_feed)||g_update_handoff||g_allow_close)return;
     ActivityEntry *entry=&g_activity_feed.entries[index];
     BOOL opened=FALSE;
     if(entry->kind==ACTIVITY_UPDATE){

@@ -21,7 +21,13 @@ static void BookmarkSyncIdentity(void){
     const wchar_t *account=g_snapshot.identity.account_id[0]?g_snapshot.identity.account_id:
         g_snapshot.identity.key[0]?g_snapshot.identity.key:g_snapshot.identity.name;
     const wchar_t *server=account[0]?g_snapshot.server:L"";
-    if(!wcscmp(server,g_bookmark_server)&&!wcscmp(account,g_bookmark_account))return;
+    if(!wcscmp(server,g_bookmark_server)&&!wcscmp(account,g_bookmark_account)){
+        if(g_bookmark_loading_failed){
+            g_bookmark_ready=NativeBookmarksLoad(&g_bookmarks,g_settings_path,server,account);
+            g_bookmark_loading_failed=!g_bookmark_ready;
+        }
+        return;
+    }
     ++g_bookmark_identity_generation;
     BookmarkStopDrag();NativeBookmarksFree(&g_bookmarks);NativeBookmarksFree(&g_pinned);g_bookmark_notice_until=0;
     wcscpy_s(g_bookmark_server,_countof(g_bookmark_server),server);
@@ -46,7 +52,9 @@ static void LayoutBookmarkControls(void){
     RECT edit;GetWindowRect(g_search,&edit);MapWindowPoints(NULL,g_window,(POINT*)&edit,2);
     ShowWindow(g_search_count,SW_HIDE);
     /* The icon's own HWND never depends on caption, dirty state or selection count. */
-    int icon_left=g_search_frame.right-D(50),caption_left=icon_left;
+    BOOL solo=g_bookmark_ready&&g_bookmarks.saved.count>0&&!g_bookmarks.editing;
+    int icon_left=g_search_frame.right-D(50);
+    int caption_left=solo||g_bookmarks.editing?icon_left:g_search_frame.right-D(24);
     BOOL caption=g_bookmarks.editing||BookmarkNoticeVisible();
     if(caption){
         HDC dc=GetDC(g_window);HGDIOBJ font=SelectObject(dc,g_small_font);SIZE size;int text_width=0;
@@ -54,13 +62,15 @@ static void LayoutBookmarkControls(void){
         for(int i=0;i<(g_bookmarks.editing?4:2);i++){GetTextExtentPoint32W(dc,labels[i],(int)wcslen(labels[i]),&size);text_width=max(text_width,size.cx);}
         SelectObject(dc,font);ReleaseDC(g_window,dc);
         int group_gap=g_bookmarks.editing?0:D(6);
-        int available=max(0,icon_left-group_gap-edit.left-D(120)-D(8)),caption_width=text_width+D(8);
+        int available=max(0,caption_left-group_gap-edit.left-D(120)-D(8)),caption_width=text_width+D(8);
         if(available<caption_width)caption=FALSE;
-        else {caption_left=icon_left-group_gap-caption_width;SetWindowPos(g_bookmark_caption,HWND_TOP,caption_left,g_search_frame.top+D(2),caption_width,D(24),SWP_NOACTIVATE);}
+        else {caption_left-=group_gap+caption_width;SetWindowPos(g_bookmark_caption,HWND_TOP,caption_left,g_search_frame.top+D(2),caption_width,D(24),SWP_NOACTIVATE);}
     }
     ShowWindow(g_bookmark_caption,caption?SW_SHOWNA:SW_HIDE);
     SetWindowPos(g_search,NULL,edit.left,edit.top,max(1,caption_left-D(8)-edit.left),edit.bottom-edit.top,SWP_NOZORDER|SWP_NOACTIVATE);
     SetWindowPos(g_bookmark_button,HWND_TOP,icon_left,g_search_frame.top+D(2),D(24),D(24),SWP_NOACTIVATE);
+    if(((GetWindowLongPtrW(g_bookmark_button,GWL_STYLE)&WS_VISIBLE)!=0)!=solo)
+        ShowWindow(g_bookmark_button,solo?SW_SHOWNA:SW_HIDE);
 }
 static void BookmarkFooterOverride(void){
     if(!g_updated)return;wchar_t label[256];int count=NativeBookmarksCount(&g_bookmarks);
@@ -87,14 +97,13 @@ static void BookmarkPresent(void){
     const wchar_t *caption=g_bookmarks.editing?(dirty?(g_russian?L"Готово":L"Done"):(g_russian?L"Выбор":L"Select")):
         BookmarkNoticeVisible()?(g_russian?L"Избранное очищено":L"Favorites cleared"):L"";
     BookmarkSetText(g_bookmark_caption,caption);
-    BookmarkSetText(g_bookmark_button,g_bookmarks.editing?caption:g_bookmarks.showing?
-        (g_russian?L"Избранное — показать все задачи":L"Favorites — show all tasks"):(g_russian?L"Избранное":L"Favorites"));
-    EnableWindow(g_bookmark_button,g_bookmark_ready||g_bookmark_loading_failed);
+    const wchar_t *solo_label=g_bookmarks.showing?(g_russian?L"Показать все задачи":L"Show all tasks"):
+        (g_russian?L"Показать только избранные":L"Show favorites only");
+    BookmarkSetText(g_bookmark_button,solo_label);
     if(mode_changed){
         SendMessageW(g_search,EM_SETCUEBANNER,TRUE,(LPARAM)(g_russian?L"Поиск":L"Search"));
         TOOLINFOW tip={0};tip.cbSize=sizeof(tip)-sizeof(void*);tip.uFlags=TTF_IDISHWND|TTF_SUBCLASS;tip.hwnd=g_window;tip.uId=(UINT_PTR)g_bookmark_button;
-        tip.lpszText=(wchar_t*)(g_bookmarks.editing?(g_russian?L"Enter или нажатие — сохранить. Esc — отменить.":L"Enter or click to save. Esc to cancel."):
-            (g_russian?L"Открыть избранное. ПКМ — изменить или очистить.":L"Show favorites. Right-click to edit or clear."));
+        tip.lpszText=(wchar_t*)solo_label;
         SendMessageW(g_tooltips,TTM_UPDATETIPTEXTW,0,(LPARAM)&tip);
         if(!g_bookmarks.editing&&!g_bookmarks.showing)UpdateScopeLabels();
     }
@@ -125,14 +134,8 @@ static void BookmarkSave(void){
 }
 static void BookmarkCancel(void){BookmarkStopDrag();NativeBookmarksCancel(&g_bookmarks);BookmarkRefresh();UpdateLastUpdated();}
 static void BookmarkActivate(void){
-    if(g_bookmark_loading_failed){
-        g_bookmark_ready=NativeBookmarksLoad(&g_bookmarks,g_settings_path,g_bookmark_server,g_bookmark_account);
-        g_bookmark_loading_failed=!g_bookmark_ready;
-    }
-    if(!g_bookmark_ready){BookmarkError();return;}
-    if(g_bookmarks.editing)BookmarkSave();
-    else if(!g_bookmarks.saved.count)BookmarkBegin();
-    else {g_bookmarks.showing=!g_bookmarks.showing;BookmarkRefresh();UpdateLastUpdated();}
+    if(!g_bookmark_ready||!g_bookmarks.saved.count||g_bookmarks.editing)return;
+    g_bookmarks.showing=!g_bookmarks.showing;BookmarkRefresh();UpdateLastUpdated();
 }
 static void BookmarkClear(void){
     BookmarkStopDrag();if(!g_bookmark_ready||!NativeBookmarksClear(&g_bookmarks,g_settings_path,g_bookmark_server,g_bookmark_account)){BookmarkError();return;}

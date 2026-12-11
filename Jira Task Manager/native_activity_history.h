@@ -2,11 +2,11 @@
 static ActivityFeed g_activity_feed;
 static ULONGLONG g_activity_checked,g_activity_saved_stamp;
 static wchar_t g_activity_path[MAX_PATH];
-static BOOL g_activity_dirty;
+static BOOL g_activity_dirty,g_activity_load_failed;
 
 static void SaveActivityHistory(void)
 {
-    if(g_activity_dirty&&ActivitySave(&g_activity_feed,g_activity_path))g_activity_dirty=FALSE;
+    if(g_activity_dirty&&!g_activity_load_failed&&ActivitySave(&g_activity_feed,g_activity_path))g_activity_dirty=FALSE;
 }
 
 static ULONGLONG ActivityScopeHash(ULONGLONG hash,const wchar_t *text)
@@ -18,13 +18,26 @@ static ULONGLONG ActivityScopeHash(ULONGLONG hash,const wchar_t *text)
 static void SelectActivityHistory(ULONGLONG hash)
 {
     if(!g_settings_path[0])return;
-    wchar_t path[MAX_PATH];
-    int size=swprintf(path,_countof(path),L"%ls.activity-%016llx.bin",g_settings_path,hash);
+    wchar_t path[MAX_PATH],legacy[MAX_PATH];
+    int size=swprintf(path,_countof(path),L"%ls.history-%016llx.bin",g_settings_path,hash);
     if(size<0||size>=_countof(path)||!wcscmp(path,g_activity_path))return;
     SaveActivityHistory();
     wcscpy_s(g_activity_path,_countof(g_activity_path),path);
-    ActivityLoad(&g_activity_feed,g_activity_path);
-    g_activity_checked=0;g_activity_dirty=FALSE;
+    ActivityFree(&g_activity_feed);
+    g_activity_checked=0;g_activity_dirty=FALSE;g_activity_load_failed=FALSE;
+    DWORD attributes=GetFileAttributesW(path);
+    DWORD error=attributes==INVALID_FILE_ATTRIBUTES?GetLastError():ERROR_SUCCESS;
+    if(error==ERROR_FILE_NOT_FOUND||error==ERROR_PATH_NOT_FOUND){
+        /* Leave the previous version's file available if the executable is rolled back. */
+        swprintf(legacy,_countof(legacy),L"%ls.activity-%016llx.bin",g_settings_path,hash);
+        attributes=GetFileAttributesW(legacy);
+        error=attributes==INVALID_FILE_ATTRIBUTES?GetLastError():ERROR_SUCCESS;
+        if(error!=ERROR_FILE_NOT_FOUND&&error!=ERROR_PATH_NOT_FOUND){
+            g_activity_load_failed=!ActivityLoad(&g_activity_feed,legacy);
+            g_activity_dirty=!g_activity_load_failed;
+            SaveActivityHistory();
+        }
+    }else g_activity_load_failed=!ActivityLoad(&g_activity_feed,path);
     RefreshDesktopWidgetFeed();
 }
 

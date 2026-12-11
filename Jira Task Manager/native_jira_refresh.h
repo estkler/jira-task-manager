@@ -39,7 +39,10 @@ BOOL JiraRefreshWithReporter(JiraConnection *c,const JiraSnapshot *previous,Jira
     if(wcslen(filter)>=_countof(result.comment_filter))return fail(c,L"Invalid comment filter.");
     BOOL reuse=previous&&previous->refresh_cache&&!wcscmp(result.server,previous->server)&&SameJiraUser(&result.identity,&previous->identity)&&
         previous->credential_stamp==c->credential_stamp&&!wcscmp(filter,previous->comment_filter);
-    if(!reuse&&JiraSnapshotCacheLoad(c,&result,filter,&disk)){previous=&disk;reuse=TRUE;}
+    if(!reuse&&JiraSnapshotCacheLoad(c,&result,filter,&disk)){
+        for(int i=0;i<disk.count;i++)NormalizeKnownStatus(disk.items[i].status_name);
+        previous=&disk;reuse=TRUE;
+    }
     int offset=0,total=0,index_total=-1;
     do{
         wchar_t path[512];swprintf(path,512,L"/rest/api/2/search?jql=(assignee%%3DcurrentUser()%%20OR%%20reporter%%3DcurrentUser())%%20ORDER%%20BY%%20id%%20ASC&startAt=%d&maxResults=100&fields=updated,assignee,reporter",offset);

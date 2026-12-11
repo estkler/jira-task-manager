@@ -12,6 +12,14 @@ static int menu_count,menu_result;
 static int stamp_moves,stamp_texts;static BOOL stamp_copies;
 static BOOL stamp_probe;
 static HWND stamp_window;static BOOL stamp_invalidated;
+static HWND countdown_probe;
+static unsigned countdown_writes;
+static wchar_t countdown_at_write[96];
+static BOOL WINAPI InputWriteProfile(LPCWSTR section,LPCWSTR key,LPCWSTR value,LPCWSTR path){
+    if(countdown_probe&&countdown_writes++==0)
+        GetWindowTextW(countdown_probe,countdown_at_write,_countof(countdown_at_write));
+    return WritePrivateProfileStringW(section,key,value,path);
+}
 static BOOL WINAPI InputInvalidate(HWND window,const RECT *rect,BOOL erase){
     if(stamp_probe&&window==stamp_window&&!rect)stamp_invalidated=TRUE;
     return InvalidateRect(window,rect,erase);
@@ -22,6 +30,7 @@ static BOOL WINAPI InputInvalidate(HWND window,const RECT *rect,BOOL erase){
 #define JiraGetUrl InputNoUrl
 #define TrackPopupMenu InputMenu
 #define InvalidateRect InputInvalidate
+#define WritePrivateProfileStringW InputWriteProfile
 #include "native.c"
 static BOOL WINAPI InputMenu(HMENU menu,UINT flags,int x,int y,int reserved,HWND owner,const RECT *rect){
     (void)x;(void)y;(void)reserved;(void)rect;assert(owner==g_window&&(flags&TPM_RETURNCMD));menu_count++;
@@ -99,6 +108,7 @@ static void footer_stability(void){
 static void timer_input(void){
     for(int language=0;language<2;language++){
         g_russian=language;g_timer_countdown=g_bar_time=FALSE;g_workday_started=input_now-(ULONGLONG)3723*10000000;ULONGLONG start=g_workday_started;UpdateTimer();
+        assert(SaveSettings());
         wchar_t text[128];GetWindowTextW(g_timer,text,128);assert(!wcscmp(text,L"01:02:03"));
         int menus=menu_count;SendMessageW(g_timer,WM_RBUTTONDOWN,MK_RBUTTON,MAKELPARAM(3,3));SendMessageW(g_timer,WM_RBUTTONUP,0,MAKELPARAM(3,3));
         assert(!g_timer_countdown&&!g_bar_time&&menu_count==menus+1);
@@ -106,17 +116,17 @@ static void timer_input(void){
         SendMessageW(g_timer,WM_CONTEXTMENU,(WPARAM)g_timer,MAKELPARAM(-1,-1));assert(menu_count==menus+2);
         menus=menu_count;
         SendMessageW(g_window,WM_COMMAND,MAKEWPARAM(IDC_TIMER,BN_CLICKED),(LPARAM)g_timer);
-        assert(g_bar_time&&!g_timer_countdown&&"Left click must directly toggle to percentages");
-        assert(menu_count==menus&&g_workday_started==start&&GetPrivateProfileIntW(L"Timer",L"Format",0,g_settings_path)==2);
-        GetWindowTextW(g_timer,text,128);assert(!wcscmp(text,L"01:02:03"));
-        g_bar_time=FALSE;LoadSettings();assert(g_bar_time&&g_workday_started==start);
+        assert(!g_bar_time&&g_timer_countdown&&"Left click must start the clock countdown directly");
+        assert(menu_count==menus&&g_workday_started==start&&GetPrivateProfileIntW(L"Timer",L"Format",2,g_settings_path)==0);
+        GetWindowTextW(g_timer,text,128);assert(!wcscmp(text,L"07:57:57"));
+        g_timer_countdown=FALSE;LoadSettings();assert(!g_bar_time&&g_timer_countdown&&g_workday_started==start);
         SendMessageW(g_window,WM_COMMAND,MAKEWPARAM(IDC_TIMER,BN_CLICKED),(LPARAM)g_timer);
         assert(!g_bar_time&&!g_timer_countdown&&g_workday_started==start&&GetPrivateProfileIntW(L"Timer",L"Format",2,g_settings_path)==0);
         GetWindowTextW(g_timer,text,128);assert(!wcscmp(text,L"01:02:03"));
-        SendMessageW(g_window,WM_COMMAND,MAKEWPARAM(IDC_TIMER,BN_CLICKED),(LPARAM)g_timer);assert(g_bar_time);
-        SendMessageW(g_language,WM_RBUTTONUP,0,MAKELPARAM(3,3));assert(g_bar_time);
+        SendMessageW(g_window,WM_COMMAND,MAKEWPARAM(IDC_TIMER,BN_CLICKED),(LPARAM)g_timer);assert(g_timer_countdown);
+        SendMessageW(g_language,WM_RBUTTONUP,0,MAKELPARAM(3,3));assert(g_timer_countdown&&!g_bar_time);
         menus=menu_count;SendMessageW(g_timer,WM_RBUTTONUP,0,MAKELPARAM(3,3));
-        assert(menu_count==menus+1&&g_bar_time&&g_workday_started==start);
+        assert(menu_count==menus+1&&g_timer_countdown&&!g_bar_time&&g_workday_started==start);
         g_workday_started=0;SendMessageW(g_timer,WM_RBUTTONUP,0,MAKELPARAM(3,3));assert(!g_workday_started);
     }
 }
@@ -133,25 +143,30 @@ static void footer_countdown(void){
     wchar_t text[96];GetWindowTextW(g_timer,text,_countof(text));assert(!wcscmp(text,L"06:00:00"));
     SendMessageW(g_timer,WM_MOUSEMOVE,MK_CONTROL,MAKELPARAM(3,3));
     GetWindowTextW(g_timer,text,_countof(text));assert(!wcscmp(text,L"06:00:00"));
-    click_timer(MK_CONTROL);
+    countdown_probe=g_timer;countdown_writes=0;
+    click_timer(0);
+    countdown_probe=NULL;
+    assert(!wcscmp(countdown_at_write,L"03:00:00")&&"The countdown must be displayed before any profile write");
+    assert(countdown_writes==1&&"Changing direction only writes the countdown preference");
     GetWindowTextW(g_timer,text,_countof(text));
-    assert(!wcscmp(text,L"03:00:00")&&"Ctrl+left click on the main timer must switch to countdown");
+    assert(!wcscmp(text,L"03:00:00")&&"A plain left click on the main timer switches to countdown");
     SendMessageW(g_timer,WM_MOUSELEAVE,0,0);
     input_now+=10000000;
     LoadSettings();UpdateTimer();
     GetWindowTextW(g_timer,text,_countof(text));assert(!wcscmp(text,L"02:59:59"));
     assert(wcsstr(TimerTooltipText(),L"Осталось 02:59:59"));
-    click_timer(MK_CONTROL);
+    click_timer(0);
     GetWindowTextW(g_timer,text,_countof(text));assert(!wcscmp(text,L"06:00:01"));
-    click_timer(0);assert(TimerShowsProgress());
-    click_timer(MK_CONTROL);assert(!TimerShowsProgress()&&g_timer_countdown);
-    click_timer(MK_CONTROL);assert(TimerShowsProgress());
-    click_timer(MK_CONTROL);
+    g_bar_time=TRUE;
+    click_timer(0);assert(TimerShowsProgress()&&g_timer_countdown);
+    GetWindowTextW(g_timer,text,_countof(text));assert(!wcscmp(text,L"33%"));
+    click_timer(0);assert(TimerShowsProgress()&&!g_timer_countdown);
+    g_bar_time=FALSE;click_timer(0);
     ULONGLONG start=g_workday_started;
     g_workday_duration_date=WorkdayDateKey(&input_local);g_workday_duration_minutes=360;
     UpdateTimer();GetWindowTextW(g_timer,text,_countof(text));assert(!wcscmp(text,L"00:00:00")&&!TimerShowsOverrun());
     g_workday_duration_date=0;
-    click_timer(0);assert(TimerShowsProgress()&&!g_timer_countdown&&g_workday_started==start);
+    click_timer(0);assert(!TimerShowsProgress()&&!g_timer_countdown&&g_workday_started==start);
     input_now-=10000000;
 }
 static void timer_duration(void){

@@ -83,6 +83,7 @@ int STATUS_ALERT_ENTRY(void)
     wcscpy_s(another.server,800,g_snapshot.server);wcscpy_s(another.identity.key,256,L"another");
     SetActivityScope(&another);assert(!g_activity_feed.count);
     SetActivityScope(&g_snapshot);assert(g_activity_feed.count==restored.count);
+    ActivityFree(&restored);
     FreeTaskItems();JiraFreeSnapshot(&g_snapshot);DestroyWindow(g_window);assert(DeleteFileW(g_settings_path));
     assert(DeleteFileW(activity_path));
     puts("Status alerts and activity feed: baseline, exact comment time, detected status time, per-event history, suppression and account isolation passed");return 0;

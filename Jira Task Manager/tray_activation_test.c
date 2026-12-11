@@ -1,6 +1,8 @@
 #include <windows.h>
 #include <assert.h>
 static HWND tray_test_window;
+static HWND tray_shell_window,tray_foreground_window;
+static HWND tray_window_at_point;
 static int tray_test_restores,tray_test_foregrounds,tray_test_menus,tray_test_menu_result;
 static BOOL tray_pointer_active;
 static BOOL tray_ctrl_down;
@@ -35,16 +37,23 @@ static BOOL WINAPI TrayShow(HWND window,int command){
     wchar_t class_name[64];
     GetClassNameW(window,class_name,_countof(class_name));
     if(!wcscmp(class_name,L"Tasklet.DesktopWidget")){
-        if(command==SW_SHOWNOACTIVATE)SetWindowPos(window,NULL,30000,30000,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);
+        if(command==SW_SHOWNOACTIVATE&&!tray_shell_window)
+            SetWindowPos(window,NULL,30000,30000,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);
         return ShowWindow(window,command);
     }
     return FALSE;
 }
 static BOOL WINAPI TrayForeground(HWND window){if(window==tray_test_window)tray_test_foregrounds++;return TRUE;}
+static HWND WINAPI TrayWindowFromPoint(POINT point){return tray_window_at_point?tray_window_at_point:WindowFromPoint(point);}
+static HWND WINAPI TrayGetShellWindow(void){return tray_shell_window?tray_shell_window:GetShellWindow();}
+static HWND WINAPI TrayGetForegroundWindow(void){return tray_shell_window?tray_foreground_window:GetForegroundWindow();}
 static BOOL WINAPI TrayMenu(HMENU menu,UINT flags,int x,int y,int reserved,HWND owner,const RECT *rect){tray_test_menus++;return tray_test_menu_result;}
 static BOOL TrayNoAccount(void){return FALSE;}
 #define ShowWindow TrayShow
 #define SetForegroundWindow TrayForeground
+#define GetShellWindow TrayGetShellWindow
+#define GetForegroundWindow TrayGetForegroundWindow
+#define WindowFromPoint TrayWindowFromPoint
 #define TrackPopupMenu TrayMenu
 #define GetCursorPos TrayCursorPos
 #define GetAsyncKeyState TrayAsyncKeyState
@@ -119,7 +128,7 @@ static void assert_active_status_painted(HWND button){
     g_dark=was_dark;
     SelectObject(canvas,previous);DeleteObject(bitmap);DeleteDC(canvas);ReleaseDC(button,screen);
 }
-static void assert_thin_workday_progress(HWND button){
+static void assert_plain_workday_clock(HWND button){
     RECT bounds;
     assert(GetClientRect(button,&bounds));
     HDC screen=GetDC(button),canvas=CreateCompatibleDC(screen);
@@ -130,19 +139,52 @@ static void assert_thin_workday_progress(HWND button){
     g_timer_bar_amount=500;
     DRAWITEMSTRUCT draw={.CtlID=WIDGET_TIMER,.hwndItem=button,.hDC=canvas,.rcItem=bounds};
     PaintWidgetButton(&draw);
-    HGDIOBJ font=SelectObject(canvas,g_desktop_widget_font);
-    wchar_t time[32];DesktopWidgetClockText(time,_countof(time));
-    int start=DesktopWidgetTimerTextWidth(canvas,time)+WidgetScale(7)+WidgetScale(9);
-    SelectObject(canvas,font);
-    int width=bounds.right-WidgetScale(WIDGET_TIMER_PADDING)-start;
-    assert(width>=WidgetScale(WIDGET_PROGRESS_MIN_WIDTH));
-    int left=start+width/4,right=start+width*3/4,top=WidgetScale(2);
-    int middle=(bounds.bottom-WidgetScale(3))/2+WidgetScale(3)/2;
-    COLORREF fill=GetPixel(canvas,left,middle),track=GetPixel(canvas,right,middle);
-    assert(fill!=track&&track==RGB(220,228,239)&&"The scale must follow the displayed time with a short gap");
-    assert(GetPixel(canvas,left,top)==GetPixel(canvas,right,top)&&"Progress stays within the thin track");
+    GdiFlush();
+    for(int y=0;y<bounds.bottom;y++)for(int x=0;x<bounds.right;x++){
+        COLORREF pixel=GetPixel(canvas,x,y);
+        assert(pixel!=RGB(38,128,214)&&pixel!=RGB(220,228,239)&&"The widget clock must not draw a separate progress track");
+    }
     g_timer_bar_amount=amount;
     SelectObject(canvas,previous);DeleteObject(bitmap);DeleteDC(canvas);ReleaseDC(button,screen);
+}
+static void assert_widget_winter_animation(HWND widget,HWND clock){
+    if(!CommentAnimationEnabled()){assert(!g_widget_winter_started);return;}
+    assert(g_widget_feed_open&&g_widget_winter_started);
+    RECT bounds;assert(GetClientRect(clock,&bounds));
+    HDC screen=GetDC(clock),canvas=CreateCompatibleDC(screen),plain=CreateCompatibleDC(screen);
+    HBITMAP image=CreateCompatibleBitmap(screen,bounds.right,bounds.bottom),baseline=CreateCompatibleBitmap(screen,bounds.right,bounds.bottom);
+    assert(canvas&&plain&&image&&baseline);
+    HGDIOBJ old_canvas=SelectObject(canvas,image),old_plain=SelectObject(plain,baseline);
+    DRAWITEMSTRUCT draw={.CtlID=WIDGET_TIMER,.hwndItem=clock,.hDC=canvas,.rcItem=bounds};
+    g_widget_winter_started=GetTickCount64()-360;
+    PaintWidgetButton(&draw);
+    g_widget_winter_started=0;draw.hDC=plain;
+    PaintWidgetButton(&draw);GdiFlush();
+    int motion_left=0,motion_right=0,mandarins=0,evergreen=0;
+    SelectObject(canvas,g_desktop_widget_font);
+    wchar_t time[32];DesktopWidgetClockText(time,_countof(time));
+    int half_width=DesktopWidgetTimerTextWidth(canvas,time)/2;
+    for(int y=0;y<bounds.bottom;y++)for(int x=0;x<bounds.right;x++){
+        COLORREF resting=GetPixel(plain,x,y);
+        if(x<bounds.right/2-half_width&&GetRValue(resting)>170&&
+           GetRValue(resting)>GetGValue(resting)+40&&GetGValue(resting)>GetBValue(resting)+25)mandarins++;
+        if(x>bounds.right/2+half_width&&GetGValue(resting)>GetRValue(resting)+7&&
+           GetGValue(resting)>GetBValue(resting)+20&&GetGValue(resting)<172)evergreen++;
+        if(GetPixel(canvas,x,y)==resting)continue;
+        assert(abs(x-bounds.right/2)>half_width&&"Animated artwork must stay outside the digits");
+        assert(x>=WidgetScale(4)&&x<bounds.right-WidgetScale(4)&&
+               y>=WidgetScale(3)&&y<bounds.bottom-WidgetScale(3)&&"Animated artwork must stay inside the winter banner");
+        if(x<bounds.right/2)motion_left++;
+        else motion_right++;
+    }
+    assert(motion_left>=10&&motion_right>=10&&"Both sides of the banner must still animate");
+    assert(mandarins>=25&&evergreen>=25&&"The banner must show mandarins on the left and fir on the right");
+    ULONGLONG cycle_start=GetTickCount64()-6200;
+    g_widget_winter_started=cycle_start;
+    SendMessageW(widget,WM_TIMER,WIDGET_WINTER_TIMER,0);
+    assert(g_widget_winter_started==cycle_start&&"Artwork must continue moving as long as the notifications stay open");
+    SelectObject(canvas,old_canvas);SelectObject(plain,old_plain);
+    DeleteObject(image);DeleteObject(baseline);DeleteDC(canvas);DeleteDC(plain);ReleaseDC(clock,screen);
 }
 static void send_widget_pointer(HWND widget,UINT message,POINT screen)
 {
@@ -218,14 +260,31 @@ static void assert_widget_magnet(HWND widget)
     int stretched_height=settling.bottom-settling.top;
     assert(stretched_height==original.bottom-original.top+WidgetScale(12)&&settling.left==original.left);
     WidgetAnimationBitmap *bitmap=&g_widget_animation.frame;
-    assert((bitmap->pixels[0]>>24)==255&&bitmap->pixels[(stretched_height-1)*bitmap->width]==0);
+    BYTE corner_alpha[6][6];
+    if(g_widget_system_corners){
+        assert(bitmap->pixels[0]==0&&bitmap->pixels[(stretched_height-1)*bitmap->width]==0);
+        assert((bitmap->pixels[WidgetScale(4)]>>24)==255&&"Use the same small radius as the live widget");
+        BOOL smooth=FALSE;
+        for(int y=0;y<6;y++)for(int x=0;x<6;x++){
+            BYTE top=(BYTE)(bitmap->pixels[(size_t)y*bitmap->width+x]>>24);
+            BYTE bottom=(BYTE)(bitmap->pixels[(size_t)(stretched_height-1-y)*bitmap->width+x]>>24);
+            assert(top==bottom&&"The layered frame must round all four corners like the live widget");
+            if(bottom>0&&bottom<255)smooth=TRUE;
+            corner_alpha[y][x]=bottom;
+        }
+        assert(smooth&&"Rounding must retain partially covered pixels");
+    }else assert((bitmap->pixels[0]>>24)==255&&bitmap->pixels[(stretched_height-1)*bitmap->width]==0);
     BYTE alpha;DWORD flags;
     assert(GetLayeredWindowAttributes(widget,NULL,&alpha,&flags)&&alpha==0&&(flags&LWA_ALPHA));
     AdvanceWidgetMotion(widget,g_widget_motion.release_started+WIDGET_CONTACT_MS+WIDGET_STRETCH_MS+WIDGET_SQUASH_MS/2);
     assert(GetWindowRect(tray_snap_frame,&settling)&&settling.top==work.top);
     int squashed_height=settling.bottom-settling.top;
     assert(squashed_height<original.bottom-original.top&&settling.left==original.left);
+    if(g_widget_system_corners)for(int y=0;y<6;y++)for(int x=0;x<6;x++)
+        assert(corner_alpha[y][x]==(BYTE)(bitmap->pixels[(size_t)(squashed_height-1-y)*bitmap->width+x]>>24)&&
+            "Changing the frame height must not stretch the corner radius");
     AdvanceWidgetMotion(widget,g_widget_motion.release_started+WIDGET_SETTLE_MS);
+    assert(!FindWindowW(L"Tasklet.WidgetSnapSnow",NULL)&&"Snap must end without a particle window");
     assert(!g_widget_motion.settling&&!g_widget_motion.timer&&!IsWindow(tray_snap_frame));
     assert(GetLayeredWindowAttributes(widget,NULL,&alpha,&flags)&&alpha==255);
     assert(GetWindowRect(widget,&released)&&released.top==work.top);
@@ -284,6 +343,11 @@ static void assert_widget_side_snap(HWND widget,WidgetEdge edge)
     RECT settled;assert(GetWindowRect(widget,&settled));
     assert(WidgetEdgeGap(work,settled,edge)==0&&settled.right-settled.left==width);
 }
+static void click_widget_bell(HWND widget){
+    SendMessageW(GetDlgItem(widget,WIDGET_BELL),BM_CLICK,0,0);
+    AdvanceWidgetFeedMotion(widget,g_widget_feed_motion.started+WIDGET_FEED_ANIMATION_MS);
+}
+
 static void desktop_widget_contract(void){
     WindowProcedure(g_window,WM_CLOSE,0,0);
     assert(!g_desktop_widget&&!IsWindowVisible(g_window));
@@ -304,10 +368,19 @@ static void desktop_widget_contract(void){
     HWND bell=GetDlgItem(widget,WIDGET_BELL);
     assert_bell_centered(bell);
     assert(!g_widget_feed_open&&!IsWindowVisible(GetDlgItem(widget,WIDGET_TASK)));
+    RECT collapsed;assert(GetWindowRect(widget,&collapsed));
     SendMessageW(bell,BM_CLICK,0,0);
+    if(CommentAnimationEnabled()){
+        RECT first;assert(GetWindowRect(widget,&first)&&EqualRect(&collapsed,&first)&&"Opening the feed must animate from the compact frame");
+        AdvanceWidgetFeedMotion(widget,g_widget_feed_motion.started+WIDGET_FEED_ANIMATION_MS/2);
+        RECT intermediate;assert(GetWindowRect(widget,&intermediate));
+        assert(intermediate.bottom-intermediate.top>collapsed.bottom-collapsed.top&&
+            intermediate.bottom-intermediate.top<DesktopWidgetHeight(TRUE,TRUE));
+        AdvanceWidgetFeedMotion(widget,g_widget_feed_motion.started+WIDGET_FEED_ANIMATION_MS);
+    }
     RECT active_client;
     assert(GetClientRect(widget,&active_client));
-    assert(active_client.right>=WidgetScale(WIDGET_FEED_WIDTH)&&active_client.bottom==DesktopWidgetHeight(TRUE));
+    assert(active_client.right>=WidgetScale(WIDGET_FEED_WIDTH)&&active_client.bottom==DesktopWidgetHeight(TRUE,TRUE));
     assert(active_client.bottom>DesktopWidgetTimerRect(widget).bottom+WidgetScale(20)&&
         "Active tasks must have their own row below the workday timer");
     HWND open=GetDlgItem(widget,WIDGET_OPEN),task=GetDlgItem(widget,WIDGET_TASK),hide=GetDlgItem(widget,WIDGET_HIDE);
@@ -342,44 +415,39 @@ static void desktop_widget_contract(void){
     g_workday_elapsed_seconds=4*3600+15*60+32;
     UpdateDesktopWidgetTime();GetWindowTextW(clock,label,_countof(label));
     assert(!wcscmp(label,L"04:15:32"));
-    assert_thin_workday_progress(clock);
-    assert(wcsstr(DesktopWidgetTimerTooltip(),L"Рабочий день")&&!wcsstr(DesktopWidgetTimerTooltip(),L"из 9 часов"));
+    assert_plain_workday_clock(clock);
+    assert_widget_winter_animation(widget,clock);
+    assert(wcsstr(DesktopWidgetTimerTooltip(),L"Рабочий день")&&!wcsstr(DesktopWidgetTimerTooltip(),L"Ctrl"));
+    if(g_widget_system_corners){
+        HRGN clip=CreateRectRgn(0,0,0,0);assert(clip&&GetWindowRgn(widget,clip)==ERROR);
+        DeleteObject(clip);
+    }
     if(CommentAnimationEnabled()){
         assert(g_widget_fade_started);
         g_widget_fade_started=GetTickCount64()-WIDGET_FADE_MS;
         SendMessageW(widget,WM_TIMER,WIDGET_FADE_TIMER,0);
         BYTE alpha;assert(!g_widget_fade_started&&GetLayeredWindowAttributes(widget,NULL,&alpha,NULL)&&alpha==255);
     }
-    SendMessageW(clock,BM_CLICK,0,0);assert(g_widget_clock_format==WIDGET_CLOCK_BAR);
+    g_workday_started=CurrentFileTime()-g_workday_elapsed_seconds*10000000ULL;
     RECT mode_timer=DesktopWidgetTimerRect(widget);
     assert(EqualRect(&timer,&mode_timer)&&"Timer modes must keep the same space above an active task");
-    GetWindowTextW(clock,label,_countof(label));assert(wcschr(label,L'%'));
     RECT clock_screen;assert(GetWindowRect(clock,&clock_screen));
-    tray_ctrl_down=TRUE;
     POINT clock_point={clock_screen.left+7,clock_screen.top+7};
     send_widget_pointer(clock,WM_MOUSEMOVE,clock_point);
-    assert(!g_widget_countdown&&"Holding Ctrl over the widget must not switch modes");
+    assert(!g_timer_countdown);
     send_widget_pointer(clock,WM_LBUTTONDOWN,clock_point);
     send_widget_pointer(clock,WM_LBUTTONUP,clock_point);
     GetWindowTextW(clock,label,_countof(label));
-    assert(!wcscmp(label,L"04:44:28")&&g_widget_countdown&&g_widget_clock_format==WIDGET_CLOCK_BAR);
-    assert(GetPrivateProfileIntW(L"DesktopWidget",L"TimerCountdown",0,g_settings_path)==1);
-    tray_ctrl_down=FALSE;
+    assert(!wcscmp(label,g_timer_numbers)&&g_timer_countdown&&!g_bar_time);
+    assert(GetPrivateProfileIntW(L"Timer",L"Countdown",0,g_settings_path)==1);
     SendMessageW(clock,WM_MOUSELEAVE,0,0);
-    assert(g_widget_countdown&&"Countdown must stay active after releasing Ctrl and leaving the widget");
+    assert(g_timer_countdown&&"Countdown must stay active when the cursor leaves");
     g_workday_elapsed_seconds=9*3600+5;
     UpdateDesktopWidgetTime();GetWindowTextW(clock,label,_countof(label));
     assert(!wcscmp(label,L"00:00:00"));
-    g_workday_elapsed_seconds=4*3600+15*60+32;
-    tray_ctrl_down=TRUE;
-    send_widget_pointer(clock,WM_LBUTTONDOWN,clock_point);
-    send_widget_pointer(clock,WM_LBUTTONUP,clock_point);
-    tray_ctrl_down=FALSE;
-    GetWindowTextW(clock,label,_countof(label));assert(!g_widget_countdown&&wcschr(label,L'%'));
-    assert(GetPrivateProfileIntW(L"DesktopWidget",L"TimerCountdown",1,g_settings_path)==0);
-    SendMessageW(clock,BM_CLICK,0,0);assert(g_widget_clock_format==WIDGET_CLOCK_DIGITAL);
-    GetWindowTextW(clock,label,_countof(label));assert(!wcscmp(label,L"04:15:32"));
-    assert(!g_timer_countdown&&!g_bar_time&&"Widget preferences must not change the main footer");
+    WindowProcedure(g_window,WM_COMMAND,MAKEWPARAM(IDC_TIMER,BN_CLICKED),(LPARAM)g_timer);
+    GetWindowTextW(clock,label,_countof(label));assert(!g_timer_countdown&&!wcscmp(label,g_timer_numbers));
+    assert(GetPrivateProfileIntW(L"Timer",L"Countdown",1,g_settings_path)==0);
     ULONGLONG old_start=g_workday_started;
     tray_test_menu_result=IDM_TIMER_RESET;
     SendMessageW(clock,WM_RBUTTONUP,0,0);
@@ -422,14 +490,16 @@ static void desktop_widget_contract(void){
     if(g_widget_motion.settling)AdvanceWidgetMotion(widget,g_widget_motion.release_started+WIDGET_SETTLE_MS);
     RefreshDesktopWidgetTask();GetWindowTextW(open,label,_countof(label));assert(!wcscmp(label,L"Открыть Jira Tasklet"));
     assert(!IsWindowVisible(task));
-    SendMessageW(bell,BM_CLICK,0,0);
+    click_widget_bell(widget);
     GetClientRect(widget,&compact);
+    assert(!g_widget_winter_started);
     assert(compact.bottom==WidgetScale(WIDGET_TOP_HEIGHT)&&compact.right<expanded.right);
     assert_badge_icon_painted(open);
-    SendMessageW(clock,BM_CLICK,0,0);
+    g_bar_time=TRUE;
+    UpdateDesktopWidgetTime();
     RECT mode_bounds;GetClientRect(widget,&mode_bounds);
-    assert(g_widget_clock_format==WIDGET_CLOCK_BAR&&EqualRect(&mode_bounds,&compact));
-    assert(GetPrivateProfileIntW(L"DesktopWidget",L"TimerFormat",99,g_settings_path)==WIDGET_CLOCK_BAR);
+    GetWindowTextW(clock,label,_countof(label));assert(wcschr(label,L'%')&&EqualRect(&mode_bounds,&compact));
+    g_bar_time=FALSE;
     int saved_progress=g_timer_bar_amount;
     g_timer_bar_amount=620;
     assert_widget_magnet(widget);
@@ -479,6 +549,19 @@ static void desktop_widget_contract(void){
     PositionDesktopWidget(widget,MonitorFromWindow(g_window,MONITOR_DEFAULTTONEAREST),96,NULL);
     GetWindowRect(widget,&before);
     SendMessageW(bell,BM_CLICK,0,0);
+    if(CommentAnimationEnabled()){
+        const UINT controls[]={WIDGET_TASK,WIDGET_FEED,WIDGET_HISTORY};
+        AdvanceWidgetFeedMotion(widget,g_widget_feed_motion.started+9);
+        RECT clock_frame;
+        assert(GetWindowRect(clock,&clock_frame));
+        for(int i=0;i<_countof(controls);i++){
+            HWND control=GetDlgItem(widget,controls[i]);
+            RECT content;
+            if(IsWindowVisible(control)&&GetWindowRect(control,&content))
+                assert(content.bottom<=clock_frame.top&&"During expansion the feed must not cover the bottom timer bar");
+        }
+        AdvanceWidgetFeedMotion(widget,g_widget_feed_motion.started+WIDGET_FEED_ANIMATION_MS);
+    }
     assert(g_widget_feed_open&&GetWindowRect(widget,&after)&&after.bottom==before.bottom&&after.top<before.top);
     RECT header=DesktopWidgetTimerRect(widget);
     assert(header.top>WidgetScale(WIDGET_FEED_HEADER));
@@ -535,6 +618,155 @@ static void desktop_widget_contract(void){
     DestroyWindow(widget);assert(!g_desktop_widget);
     g_tasks=NULL;g_task_count=0;
 }
+static void desktop_widget_show_desktop_contract(void){
+    g_desktop_widget_enabled=TRUE;
+    ShowDesktopWidget();
+    HWND widget=g_desktop_widget;
+    assert(widget&&g_widget_desktop_hook);
+    tray_shell_window=CreateWindowW(L"STATIC",L"",WS_POPUP,30000,30000,100,100,NULL,NULL,g_instance,NULL);
+    assert(tray_shell_window);
+    tray_foreground_window=tray_shell_window;
+    RECT before,after;
+    assert(GetWindowRect(widget,&before));
+
+    ShowWindow(widget,SW_SHOWMINNOACTIVE);
+    assert(IsIconic(widget));
+    DesktopWidgetForegroundChanged(g_widget_desktop_hook,EVENT_SYSTEM_FOREGROUND,tray_shell_window,OBJID_WINDOW,0,0,0);
+    ULONGLONG deadline=GetTickCount64()+1000;
+    while(IsIconic(widget)&&GetTickCount64()<deadline){
+        MSG message;
+        while(PeekMessageW(&message,widget,WM_TIMER,WM_TIMER,PM_REMOVE))DispatchMessageW(&message);
+        Sleep(10);
+    }
+    assert(!IsIconic(widget)&&IsWindowVisible(widget)&&"Show Desktop must restore the widget");
+    assert(GetWindowRect(widget,&after)&&EqualRect(&before,&after)&&"Restore must keep the widget in place");
+
+    SetWindowPos(widget,HWND_NOTOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
+    ShowWindow(widget,SW_HIDE);
+    tray_foreground_window=g_window;
+    SendMessageW(widget,WM_TIMER,WIDGET_DESKTOP_TIMER,0);
+    assert(!IsWindowVisible(widget)&&"Keep focus changes to regular windows out of desktop recovery");
+    tray_foreground_window=tray_shell_window;
+    SendMessageW(widget,WM_TIMER,WIDGET_DESKTOP_TIMER,0);
+    assert(IsWindowVisible(widget)&&(GetWindowLongPtrW(widget,GWL_EXSTYLE)&WS_EX_TOPMOST));
+
+    SendMessageW(widget,WM_CLOSE,0,0);
+    SendMessageW(widget,WM_TIMER,WIDGET_DESKTOP_TIMER,0);
+    assert(!IsWindowVisible(widget)&&"Show Desktop must respect manual dismissal");
+    DestroyWindow(widget);
+    DestroyWindow(tray_shell_window);
+    tray_shell_window=tray_foreground_window=NULL;
+}
+static void wait_for_widget_recovery(HWND widget){
+    ULONGLONG deadline=GetTickCount64()+1000;
+    while((!IsWindowVisible(widget)||IsIconic(widget))&&GetTickCount64()<deadline){
+        MSG message;
+        while(PeekMessageW(&message,widget,WM_TIMER,WM_TIMER,PM_REMOVE))DispatchMessageW(&message);
+        Sleep(10);
+    }
+}
+static void desktop_widget_visibility_contract(void){
+    wchar_t temporary[MAX_PATH];
+    assert(GetTempPathW(MAX_PATH,temporary)&&GetTempFileNameW(temporary,L"wlg",0,g_lifecycle.log_path));
+    g_lifecycle.started=TRUE;
+    g_widget_dismissed=FALSE;g_desktop_widget_enabled=TRUE;
+    ShowDesktopWidget();
+    HWND widget=g_desktop_widget;
+    assert(widget&&IsWindowVisible(widget));
+    tray_shell_window=CreateWindowW(L"STATIC",L"",WS_POPUP,30000,30000,100,100,NULL,NULL,g_instance,NULL);
+    assert(tray_shell_window);
+    tray_foreground_window=g_window;
+    RECT before,after;
+    int main_foregrounds=tray_test_foregrounds;
+    assert(GetWindowRect(widget,&before));
+    ShowWindow(widget,SW_HIDE);
+    wait_for_widget_recovery(widget);
+    assert(IsWindowVisible(widget)&&"An enabled widget must recover after being hidden without a desktop focus event");
+    ShowWindow(widget,SW_SHOWMINNOACTIVE);
+    wait_for_widget_recovery(widget);
+    assert(!IsIconic(widget)&&GetWindowRect(widget,&after)&&EqualRect(&before,&after));
+    assert(tray_test_foregrounds==main_foregrounds&&"Recovery must leave the main window alone");
+
+    ShowWindow(widget,SW_HIDE);
+    SendMessageW(widget,WM_CLOSE,0,0);
+    wait_for_widget_recovery(widget);
+    assert(!IsWindowVisible(widget)&&"Dismissal must cancel pending recovery");
+    DestroyWindow(widget);
+    DestroyWindow(tray_shell_window);
+    tray_shell_window=tray_foreground_window=NULL;
+
+    FILE *log=_wfopen(g_lifecycle.log_path,L"rb");assert(log);
+    char line[512];
+    int recoveries=0,dismissals=0;
+    while(fgets(line,sizeof(line),log)){
+        if(strstr(line,"event=widget_recovery")&&strstr(line,"visible=1"))recoveries++;
+        if(strstr(line,"event=widget_hidden")&&strstr(line,"reason=user_dismissed"))dismissals++;
+    }
+    fclose(log);
+    assert(recoveries==2&&dismissals==1);
+    DeleteFileW(g_lifecycle.log_path);
+    g_lifecycle=(NativeLifecycle){0};
+}
+static void desktop_widget_history_contract(void){
+    wchar_t legacy_path[MAX_PATH];
+    swprintf(legacy_path,_countof(legacy_path),L"%ls.activity-%016llx.bin",g_settings_path,0ULL);
+    FILE *old=_wfopen(legacy_path,L"wb");assert(old);
+    DWORD header[]={1,1};
+    ActivityEntry original={.detected=CurrentFileTime(),.kind=ACTIVITY_TASK,.key=L"HISTORY-1",.reference=L"HISTORY-1"};
+    assert(fwrite(header,sizeof(header),1,old)==1&&fwrite(&original,sizeof(original),1,old)==1&&fclose(old)==0);
+    SetActivityScope(NULL);
+    assert(g_activity_feed.count==1&&!wcscmp(g_activity_feed.entries[0].key,original.key));
+
+    ActivityEntry event={.kind=ACTIVITY_STATUS,.unread=TRUE,.key=L"HISTORY-2",.detail=L"To Do → In Progress"};
+    for(UINT i=0;i<70;i++){
+        event.detected=original.detected+i+1;
+        assert(ActivityInsert(&g_activity_feed,&event));
+    }
+    assert(g_activity_feed.count==71&&"The history must retain events beyond the widget's 60 rows");
+    g_activity_dirty=TRUE;SaveActivityHistory();assert(!g_activity_dirty);
+    SetActivityScope(&(JiraSnapshot){.server=L"https://jira.example.test",.account=L"Other"});
+    assert(!g_activity_feed.count);
+    SetActivityScope(NULL);
+    assert(g_activity_feed.count==71&&!wcscmp(g_activity_feed.entries[70].key,original.key));
+    assert(!ActivityInsert(&g_activity_feed,&original)&&"An archived event must not be added twice");
+
+    g_widget_dismissed=FALSE;g_widget_feed_open=FALSE;
+    ShowDesktopWidget();
+    HWND widget=g_desktop_widget;assert(widget);
+    HWND button=FindWindowExW(widget,NULL,L"BUTTON",L"История");
+    assert(button&&!IsWindowVisible(button));
+    click_widget_bell(widget);
+    assert(IsWindowVisible(button));
+    assert(SendMessageW(GetDlgItem(widget,WIDGET_FEED),LB_GETCOUNT,0,0)==60&&ActivityUnread(&g_activity_feed)==60);
+    SendMessageW(button,BM_CLICK,0,0);
+    HWND history=FindWindowExW(NULL,NULL,L"Tasklet.NotificationHistory",NULL);assert(history);
+    HWND list=FindWindowExW(history,NULL,WC_LISTVIEWW,NULL);assert(list&&ListView_GetItemCount(list)==71);
+    wchar_t detail[256];
+    ListView_GetItemText(list,70,2,detail,_countof(detail));
+    assert(wcsstr(detail,L"HISTORY-1"));
+    SetActivityScope(&(JiraSnapshot){.server=L"https://jira.example.test",.account=L"Other"});
+    assert(ListView_GetItemCount(list)==0&&"An open history must follow the selected account");
+    SetActivityScope(NULL);
+    assert(ListView_GetItemCount(list)==71);
+    DestroyWindow(widget);assert(!IsWindow(history));
+    DeleteFileW(g_activity_path);DeleteFileW(legacy_path);
+    ActivityFree(&g_activity_feed);
+}
+static void desktop_widget_occlusion_contract(void){
+    g_widget_dismissed=FALSE;g_desktop_widget_enabled=TRUE;g_widget_feed_open=FALSE;
+    ShowDesktopWidget();
+    HWND widget=g_desktop_widget;assert(widget);
+    if(g_widget_fade_started){g_widget_fade_started=GetTickCount64()-WIDGET_FADE_MS;SendMessageW(widget,WM_TIMER,WIDGET_FADE_TIMER,0);}
+    RECT before,after;assert(GetWindowRect(widget,&before));
+    assert(SetWindowPos(widget,HWND_NOTOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE));
+    HWND cover=CreateWindowW(L"STATIC",L"",WS_OVERLAPPEDWINDOW|WS_VISIBLE,29950,29950,400,200,NULL,NULL,g_instance,NULL);
+    assert(cover);tray_window_at_point=cover;
+    UpdateDesktopWidgetTime();
+    assert(GetWindowLongPtrW(widget,GWL_EXSTYLE)&WS_EX_TOPMOST);
+    assert(GetWindowRect(widget,&after)&&EqualRect(&before,&after));
+    tray_window_at_point=NULL;
+    DestroyWindow(cover);DestroyWindow(widget);
+}
 int main(void){
     g_instance=GetModuleHandleW(NULL);g_dpi=96;INITCOMMONCONTROLSEX common={sizeof(common),ICC_WIN95_CLASSES};InitCommonControlsEx(&common);
     g_window=tray_test_window=CreateWindowW(L"STATIC",L"",WS_OVERLAPPEDWINDOW,30000,30000,740,550,NULL,NULL,g_instance,NULL);assert(g_window);CreateControls();
@@ -552,6 +784,10 @@ int main(void){
     WindowProcedure(g_window,WM_TRAYICON,1,NIN_BALLOONUSERCLICK);assert(IsWindowVisible(g_window)&&s_window&&s_tab==1&&!g_update_notice);
     SendMessageW(s_window,WM_COMMAND,IDCANCEL,0);
     desktop_widget_contract();
+    desktop_widget_show_desktop_contract();
+    desktop_widget_visibility_contract();
+    desktop_widget_history_contract();
+    desktop_widget_occlusion_contract();
     DestroyWindow(g_window);DeleteFileW(g_settings_path);
-    puts("Tray and widget: independent visibility, edge-anchored stretch and squash, direct drag, two timer formats and Ctrl countdown passed");return 0;
+    puts("Tray and widget: visibility, Show Desktop, docking, timer and notification history passed");return 0;
 }

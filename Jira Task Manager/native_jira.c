@@ -13,6 +13,32 @@
 
 static BOOL fail(JiraConnection *c,const wchar_t *message){wcsncpy_s(c->error,256,message,_TRUNCATE);return FALSE;}
 static BOOL field(const NJDoc *d,int obj,const char *key,wchar_t *out,size_t cap){return nj_string(d,nj_get(d,obj,key),out,cap);}
+
+static void NormalizeKnownStatus(wchar_t name[128])
+{
+    static const struct {const wchar_t *translated,*english;} aliases[]={
+        {L"В работе",L"In Progress"},{L"В процессе",L"In Progress"},{L"Выполняется",L"In Progress"},
+        {L"К выполнению",L"To Do"},{L"Сделать",L"To Do"},
+        {L"Приостановлено",L"On Hold"},{L"На паузе",L"On Hold"},
+        {L"Готово",L"Done"},{L"Выполнено",L"Done"},{L"Сделано",L"Done"},
+        {L"На проверке",L"In Review"},{L"Загрузка проекта",L"Upload project"},
+        {L"Открыто",L"Open"},{L"Закрыто",L"Closed"},{L"Переоткрыто",L"Reopened"},
+        {L"Решено",L"Resolved"},{L"Отменено",L"Canceled"},
+    };
+    for(size_t i=0;i<_countof(aliases);i++)if(CompareStringOrdinal(name,-1,aliases[i].translated,-1,TRUE)==CSTR_EQUAL){
+        wcscpy_s(name,128,aliases[i].english);
+        return;
+    }
+}
+
+static BOOL ReadStatusName(const NJDoc *doc,int status,wchar_t name[128])
+{
+    if(field(doc,status,"untranslatedName",name,128)&&name[0])return TRUE;
+    if(!field(doc,status,"name",name,128)||!name[0])return FALSE;
+    NormalizeKnownStatus(name);
+    return TRUE;
+}
+
 static void user_identity(const NJDoc *doc,int user,JiraUserIdentity *identity)
 {
     memset(identity,0,sizeof(*identity));
@@ -228,8 +254,8 @@ BOOL JiraParsePageFiltered(const char *json,size_t length,JiraSnapshot *s,int *t
     for(int i=0;i<count;i++){
         int fields=nj_get(&d,t,"fields"),status=nj_get(&d,fields,"status"),category=nj_get(&d,status,"statusCategory");
         if(!field(&d,t,"key",items[i].key,80)||!field(&d,fields,"summary",items[i].summary,1024)||
-           !field(&d,status,"id",items[i].status_id,80)||!field(&d,status,"name",items[i].status_name,128)||
-           !field(&d,category,"key",items[i].category,32)||!items[i].key[0]||!items[i].status_name[0]){free(items);goto end;}
+           !field(&d,status,"id",items[i].status_id,80)||!ReadStatusName(&d,status,items[i].status_name)||
+           !field(&d,category,"key",items[i].category,32)||!items[i].key[0]){free(items);goto end;}
         latest_comment(&d,fields,&items[i],excluded_emails);
         field(&d,t,"id",items[i].id,_countof(items[i].id));
         field(&d,fields,"updated",items[i].updated,_countof(items[i].updated));
@@ -254,7 +280,7 @@ BOOL JiraParseTransitions(const char *json,size_t length,JiraTransitions *out)
     for(int i=0;i<d.tokens[array].count;i++){
         int to=nj_get(&d,t,"to"),cat=nj_get(&d,to,"statusCategory");JiraTransitionItem *item=&out->items[i];
         if(!field(&d,t,"id",item->id,80)||!field(&d,t,"name",item->name,128)||
-           !field(&d,to,"name",item->status_name,128)||!item->id[0])goto end;
+           !ReadStatusName(&d,to,item->status_name)||!item->id[0])goto end;
         if(!field(&d,cat,"key",item->category,32))wcscpy_s(item->category,32,L"new");
         field(&d,to,"id",item->status_id,80);
         int fields=nj_get(&d,t,"fields");
@@ -448,9 +474,12 @@ static BOOL request_bounded_core(JiraConnection *c,const wchar_t *method,const w
     DWORD policy=WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
     BOOL ok=WinHttpSetOption(req,WINHTTP_OPTION_REDIRECT_POLICY,&policy,sizeof(policy))&&read_budget(c,req);
     if(image)ok=ok&&WinHttpSetTimeouts(req,5000,5000,10000,10000);
-    size_t header_count=wcslen(c->token)+128;wchar_t *headers=calloc(header_count,sizeof(wchar_t));
+    const wchar_t *language=!image&&!wcscmp(method,L"GET")?
+        L"Accept-Language: en-US\r\nX-Force-Accept-Language: true\r\n":L"";
+    size_t header_count=wcslen(c->token)+wcslen(language)+128;wchar_t *headers=calloc(header_count,sizeof(wchar_t));
     if(!headers){WinHttpCloseHandle(req);return fail(c,L"Not enough memory.");}
-    swprintf(headers,header_count,L"Authorization: Bearer %ls\r\nAccept: %ls\r\nContent-Type: application/json\r\n",c->token,image?L"image/*":L"application/json");
+    swprintf(headers,header_count,L"Authorization: Bearer %ls\r\nAccept: %ls\r\nContent-Type: application/json\r\n%ls",
+        c->token,image?L"image/*":L"application/json",language);
     DWORD body_len=body?(DWORD)strlen(body):0;
     if(ok){c->request_sent=TRUE;ok=WinHttpSendRequest(req,headers,(DWORD)-1,(void*)body,body_len,body_len,0);}
     SecureZeroMemory(headers,header_count*sizeof(wchar_t));free(headers);
@@ -662,7 +691,7 @@ static BOOL read_issue_statuses(JiraConnection *c,const wchar_t (*keys)[80],int 
         int fields=ok?nj_get(&doc,0,"fields"):-1,status=ok?nj_get(&doc,fields,"status"):-1;
         ok=ok&&field(&doc,0,"key",item->key,80)&&!_wcsicmp(item->key,keys[i])&&
             field(&doc,status,"id",item->status_id,80)&&item->status_id[0]&&
-            field(&doc,status,"name",item->status_name,128)&&item->status_name[0]&&
+            ReadStatusName(&doc,status,item->status_name)&&
             field(&doc,nj_get(&doc,status,"statusCategory"),"key",item->category,32)&&item->category[0];
         if(ok){
             JiraUserIdentity assignee,reporter;

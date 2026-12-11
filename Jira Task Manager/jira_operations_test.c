@@ -30,6 +30,7 @@ static BOOL fake(JiraConnection *c,const wchar_t *method,const wchar_t *path,con
         if(scenario==11)response="{\"key\":\"A-2\",\"fields\":{\"status\":{\"name\":\"On Hold\"}}}";
         if(scenario==12)response="{\"key\":\"different\",\"fields\":{\"status\":{\"id\":\"1\",\"name\":\"To Do\",\"statusCategory\":{\"key\":\"new\"}}}}";
         if(scenario==13)response="{\"key\":\"A-2\",\"fields\":{\"status\":{\"id\":\"1\",\"name\":\"To Do\",\"statusCategory\":{\"key\":\"new\"}},\"assignee\":null,\"reporter\":{\"key\":\"user-1\"}}}";
+        if(scenario==14)response="{\"key\":\"A-1\",\"fields\":{\"status\":{\"id\":\"3\",\"name\":\"в работе\",\"statusCategory\":{\"key\":\"indeterminate\"}},\"assignee\":{\"key\":\"user-1\"}}}";
     }
     else if(wcsstr(path,L"A-1/comment?")){
         assert(scenario==8);
@@ -43,7 +44,11 @@ static BOOL fake(JiraConnection *c,const wchar_t *method,const wchar_t *path,con
             else if(scenario==5){wcscpy_s(c->error,256,L"Simulated page failure");return FALSE;}
             else{assert(wcsstr(path,L"startAt=1"));response=second;}
         }else response=tasks;
-    }else if(wcsstr(path,L"A-1/transitions")){old_transition_reads++;assert(wcsstr(path,L"expand=transitions.fields"));response=scenario==1?"{\"transitions\":[]}":"{\"transitions\":[{\"id\":\"hold-id\",\"name\":\"Pause\",\"to\":{\"name\":\"On Hold\"}}]}";}
+    }else if(wcsstr(path,L"A-1/transitions")){
+        old_transition_reads++;assert(wcsstr(path,L"expand=transitions.fields"));
+        if(scenario==14)response="{\"transitions\":[{\"id\":\"hold-id\",\"name\":\"Пауза\",\"to\":{\"name\":\"На паузе\"}}]}";
+        else response=scenario==1?"{\"transitions\":[]}":"{\"transitions\":[{\"id\":\"hold-id\",\"name\":\"Pause\",\"to\":{\"name\":\"On Hold\"}}]}";
+    }
     else if(wcsstr(path,L"A-2/transitions")){assert(wcsstr(path,L"expand=transitions.fields"));response=scenario==3?"{\"transitions\":[]}":"{\"transitions\":[{\"id\":\"start-id\",\"name\":\"Start\",\"to\":{\"name\":\"In Progress\"}}]}";}
     else assert(0);
     *length=strlen(response);*out=malloc(*length+1);memcpy(*out,response,*length+1);return TRUE;
@@ -77,6 +82,9 @@ int main(void){
     scenario=0;posts=pages=old_transition_reads=0;
     expected_post_key=L"A-1";expected_post_transition="hold-id";
     assert(JiraSwitch(&c,L"A-1")&&posts==1&&old_transition_reads==1); /* Explicit pause still works. */
+    scenario=14;posts=pages=old_transition_reads=0;
+    assert(JiraSwitch(&c,L"A-1")&&posts==1&&!pages&&old_transition_reads==1);
+    scenario=0;
     expected_post_key=L"A-2";expected_post_transition="start-id";
     posts=pages=old_transition_reads=0;
     assert(!JiraSwitch(&c,L"missing")&&posts==0&&old_transition_reads==0);

@@ -27,7 +27,7 @@
 #include "native_refresh_interval.h"
 #include "native_auto_refresh.h"
 
-#define APP_VERSION L"0.9.104"
+#define APP_VERSION L"0.9.119"
 #define TASK_FOLDER_PATH_CAP 4096
 #define APP_TITLE TASK_MANAGER_TITLE
 #define WM_TRAYICON (WM_APP + 1)
@@ -308,7 +308,7 @@ static HBRUSH g_panel_brush;
 static HBRUSH g_popover_brush;
 static BOOL g_dark;
 static BOOL g_russian = TRUE;
-static BOOL g_bar_time,g_timer_countdown,g_timer_click_modified;
+static BOOL g_bar_time,g_timer_countdown;
 static int g_comments_mode; /* 0 hidden, 1 Jira, 2 local */
 static int g_comments_visual_mode,g_comments_reveal; /* visual transition, 0..1000 */
 static int g_tab = 1;
@@ -427,6 +427,7 @@ static ULONGLONG CurrentFileTime(void);
 static void UpdateTimer(void);
 static void RefreshDesktopWidgetTask(void);
 static void UpdateDesktopWidgetTime(void);
+static void RepaintDesktopWidgetTimer(void);
 static void RefreshDesktopWidgetFeed(void);
 static void RefreshDesktopWidgetActivityCaption(void);
 static void ShowDesktopWidget(void);
@@ -438,7 +439,7 @@ static void UpdateSettingsLanguage(void);
 static void RefreshSettingsAccountInfo(void);
 static void BeginWorkdayEdit(WorkdayEdit mode);
 static void ShowTimerMenu(void);
-static void ToggleTimerFormat(BOOL modified);
+static void ToggleWorkdayCountdown(void);
 static BOOL StartJiraJob(int action,const wchar_t *key,const wchar_t *transition,POINT anchor);
 static BOOL StartJiraJobWithInput(int action,const wchar_t *key,const wchar_t *transition,
     const wchar_t *field,const wchar_t *option,const wchar_t *comment,POINT anchor);
@@ -946,6 +947,13 @@ static void FormatWorkdayTime(wchar_t *text,size_t capacity,ULONGLONG seconds)
 }
 
 #include "native_timer_render.h"
+static ULONGLONG DisplayedWorkdaySeconds(void)
+{
+    if(!g_timer_countdown)return g_workday_elapsed_seconds;
+    ULONGLONG duration=WorkdayDurationMinutes()*60ULL;
+    return duration-min(g_workday_elapsed_seconds,duration);
+}
+
 static const wchar_t *TimerTooltipText(void)
 {
     static wchar_t text[256];
@@ -955,15 +963,17 @@ static const wchar_t *TimerTooltipText(void)
     if(minutes==WORKDAY_DEFAULT_MINUTES)
         wcscpy_s(duration,_countof(duration),g_russian?L"9 часов":L"9 hours");
     else swprintf(duration,_countof(duration),g_russian?L"%02u:%02u ч":L"%02u:%02u h",minutes/60,minutes%60);
-    if(g_timer_countdown)
+    if(g_bar_time&&g_timer_countdown)
+        swprintf(summary,_countof(summary),g_russian?L"Осталось %d%% рабочего дня":L"%d%% of the workday remaining",TimerProgressAmount()/10);
+    else if(g_timer_countdown)
         swprintf(summary,_countof(summary),g_russian?L"Осталось %ls":L"Remaining %ls",g_timer_numbers);
     else if(g_bar_time)
         swprintf(summary,_countof(summary),g_russian?L"%d%% рабочего дня":L"%d%% of the workday",g_timer_bar_amount/10);
     else
         swprintf(summary,_countof(summary),g_russian?L"Прошло %ls из %ls":L"Elapsed %ls of %ls",g_timer_numbers,duration);
     swprintf(text,_countof(text),
-        g_russian?L"%ls\nЛКМ — цифры / проценты\nCtrl + ЛКМ — обратный отсчёт\nПКМ — меню таймера":
-            L"%ls\nLeft-click — time / percent\nCtrl + left-click — countdown\nRight-click — timer menu",summary);
+        g_russian?L"%ls\nЛКМ — прошедшее / оставшееся время\nПКМ — меню таймера":
+            L"%ls\nLeft-click — elapsed / remaining time\nRight-click — timer menu",summary);
     return text;
 }
 
@@ -989,11 +999,11 @@ static void UpdateTimer(void)
     ULONGLONG duration_seconds=WorkdayDurationMinutes()*60ULL;
     g_workday_elapsed_seconds=elapsed_seconds;
     g_timer_bar_amount=elapsed_seconds>=duration_seconds?1000:(int)(elapsed_seconds*1000/duration_seconds);
-    ULONGLONG seconds=g_timer_countdown?duration_seconds-min(elapsed_seconds,duration_seconds):elapsed_seconds;
-    FormatWorkdayTime(g_timer_numbers,_countof(g_timer_numbers),seconds);
+    FormatWorkdayTime(g_timer_numbers,_countof(g_timer_numbers),DisplayedWorkdaySeconds());
     g_timer_overrun=g_workday_started&&elapsed_seconds>=duration_seconds;
     wchar_t text[96];
-    wcscpy_s(text,_countof(text),g_timer_numbers);
+    if(g_bar_time)swprintf(text,_countof(text),L"%d%%",TimerProgressAmount()/10);
+    else wcscpy_s(text,_countof(text),g_timer_numbers);
     if(TimerShowsOverrun())
         wcscat_s(text,_countof(text),g_russian?L" · Пора домой \xD83E\xDD17":L" · Time to go home \xD83E\xDD17");
     SetWindowTextW(g_timer, text);
@@ -1668,13 +1678,6 @@ static LRESULT CALLBACK ButtonProcedure(HWND window, UINT message, WPARAM wp, LP
     if(GetDlgCtrlID(window)==IDC_TIMER&&(message==WM_RBUTTONUP||message==WM_CONTEXTMENU)){
         if(message==WM_RBUTTONUP||((DWORD)lp==MAXDWORD))ShowTimerMenu();
         return 0;
-    }
-    if(message==WM_LBUTTONUP&&window==g_timer&&(wp&MK_CONTROL)){
-        // The native button sends BN_CLICKED synchronously for a completed click.
-        g_timer_click_modified=TRUE;
-        LRESULT result=DefSubclassProc(window,message,wp,lp);
-        g_timer_click_modified=FALSE;
-        return result;
     }
     if(message==WM_LBUTTONDBLCLK){
         int control=GetDlgCtrlID(window);
@@ -4969,13 +4972,15 @@ static BOOL InstallSnapshot(JiraSnapshot *snapshot)
     JiraActivityBatch activity={.detected=CurrentFileTime()};
     if(!NativeStatusCollectWithVisitor(&g_snapshot,snapshot,&g_status_writes,&statuses,
         g_notifications.statuses?StageStatusActivity:NULL,&activity))return FALSE;
-    TaskItem *items=calloc((size_t)(snapshot->count+1),sizeof(*items));if(!items)return FALSE;
+    TaskItem *items=calloc((size_t)(snapshot->count+1),sizeof(*items));
+    if(!items){ActivityFree(&activity.feed);return FALSE;}
     const wchar_t **keys=calloc((size_t)(snapshot->count+1),sizeof(*keys));
     BOOL *new_flags=calloc((size_t)(snapshot->count+1),sizeof(*new_flags));
     BOOL *reporter_only=calloc((size_t)(snapshot->count+1),sizeof(*reporter_only));
     BOOL *new_arrivals=calloc((size_t)(snapshot->count+1),sizeof(*new_arrivals));
     if(!keys||!new_flags||!reporter_only||!new_arrivals){
-        free(items);free(keys);free(new_flags);free(reporter_only);free(new_arrivals);return FALSE;
+        free(items);free(keys);free(new_flags);free(reporter_only);free(new_arrivals);
+        ActivityFree(&activity.feed);return FALSE;
     }
     for(int i=0;i<snapshot->count;i++){
         keys[i]=snapshot->items[i].key;
@@ -4995,7 +5000,7 @@ static BOOL InstallSnapshot(JiraSnapshot *snapshot)
         JiraItem *source=&snapshot->items[i];int status=-1;
         for(int j=0;j<status_count;j++)if(!wcscmp(source->status_id,status_ids[j])){status=j;break;}
         if(status<0){
-            if(status_count==64){free(items);free(new_flags);free(new_arrivals);return FALSE;}
+            if(status_count==64){free(items);free(new_flags);free(new_arrivals);ActivityFree(&activity.feed);return FALSE;}
             status=status_count++;
             wcscpy_s(status_ids[status],80,source->status_id);
         }
@@ -5065,6 +5070,7 @@ static BOOL InstallSnapshot(JiraSnapshot *snapshot)
     BOOL activity_changed=FALSE;
     for(UINT i=activity.feed.count;i>0;i--)
         activity_changed|=ActivityInsert(&g_activity_feed,&activity.feed.entries[i-1]);
+    ActivityFree(&activity.feed);
     g_activity_dirty|=activity_changed;
     SaveActivityHistory();
     if(activity_changed)RefreshDesktopWidgetFeed();
@@ -5222,16 +5228,18 @@ static POINT TimerMenuAnchor(RECT timer_rect,RECT visible_frame)
     POINT anchor={visible_frame.left,timer_rect.bottom};return anchor;
 }
 
-static void ToggleTimerFormat(BOOL modified)
+static void ToggleWorkdayCountdown(void)
 {
-    if(g_update_handoff)return;
-    if(modified)g_timer_countdown=!g_timer_countdown;
-    else{
-        g_bar_time=g_timer_countdown||!g_bar_time;
-        g_timer_countdown=FALSE;
+    if(g_update_handoff||g_allow_close)return;
+    BOOL was_overrun=TimerShowsOverrun();
+    g_timer_countdown=!g_timer_countdown;
+    UpdateTimer();
+    if(was_overrun!=TimerShowsOverrun()){
+        RECT client;GetClientRect(g_window,&client);LayoutFooterControls(client.right,client.bottom);
     }
-    SaveSettings();UpdateTimer();
-    RECT client;GetClientRect(g_window,&client);LayoutFooterControls(client.right,client.bottom);
+    RedrawWindow(g_timer,NULL,NULL,RDW_INVALIDATE|RDW_UPDATENOW);
+    RepaintDesktopWidgetTimer();
+    WritePrivateProfileStringW(L"Timer",L"Countdown",g_timer_countdown?L"1":L"0",g_settings_path);
 }
 
 static int TrackWorkdayMenu(HWND owner,POINT anchor,UINT alignment)
@@ -5762,7 +5770,8 @@ static LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM w_para
     case WM_COMMAND: {
         int id = LOWORD(w_param);
         int code = HIWORD(w_param);
-        if(id==IDC_BOOKMARKS||id==IDC_BOOKMARK_CAPTION)BookmarkActivate();
+        if(id==IDC_BOOKMARKS)BookmarkActivate();
+        else if(id==IDC_BOOKMARK_CAPTION&&g_bookmarks.editing)BookmarkSave();
         else if (id == IDC_SEARCH && code == EN_CHANGE) RefreshTaskList();
         else if (id == IDC_CLEAR_SEARCH) {
             SetWindowTextW(g_search,L"");
@@ -5786,7 +5795,7 @@ static LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM w_para
             InvalidateRect(g_tab_done, NULL, TRUE);
             InvalidateRect(g_tab_reported, NULL, TRUE);
             if(code==BN_DOUBLECLICKED)JumpToNextTaskActivity();
-        } else if (id == IDC_TIMER&&code==BN_CLICKED) ToggleTimerFormat(g_timer_click_modified);
+        } else if (id == IDC_TIMER&&code==BN_CLICKED) ToggleWorkdayCountdown();
         else if (id == IDC_REFRESH){if(StartJiraJob(0,NULL,NULL,(POINT){0})){
             g_auto_was_allowed=NativeAutoRefreshAllowed(g_pause_when_locked,&g_refresh_presence);ResetAutomaticRefresh(FALSE);
         }}
@@ -5795,6 +5804,8 @@ static LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM w_para
             g_dark = !g_dark;
             SetWindowTextW(g_theme,g_russian?L"Переключить тему":L"Switch theme");
             ApplyTheme();
+            if(g_desktop_widget)RedrawWindow(g_desktop_widget,NULL,NULL,RDW_INVALIDATE|RDW_ALLCHILDREN);
+            ApplyWidgetHistoryAppearance();
             CompletionRefreshEditors();
             if(s_window&&IsWindow(s_window)){
                 ApplyWindowCaptionTheme(s_window);
@@ -5806,6 +5817,7 @@ static LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM w_para
         } else if (id == IDC_LANGUAGE) {
             g_russian = !g_russian;
             UpdateLanguage();
+            ApplyWidgetHistoryAppearance();
             CompletionRefreshEditors();
             SaveSettings();
             RECT client;
@@ -5990,6 +6002,7 @@ static LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM w_para
         if(g_folder_drop_registered){RevokeDragDrop(g_list);g_folder_drop_registered=FALSE;}
         SaveActivityHistory();
         if(g_desktop_widget)DestroyWindow(g_desktop_widget);
+        ActivityFree(&g_activity_feed);
         CloseStatusMark();
         if(g_status_marks.ready&&g_status_marks.dirty)StatusMarksSave(&g_status_marks,g_settings_path);
         NativeStatusMarksFree(&g_status_marks);
