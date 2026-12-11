@@ -52,11 +52,12 @@ static LRESULT CALLBACK WidgetAnimationProcedure(HWND window,UINT message,WPARAM
         if(!widget||!GetCursorPos(&pointer))return 0;
         CompleteWidgetMotion(widget);
         ScreenToClient(widget,&pointer);
-        HWND control=ChildWindowFromPointEx(widget,pointer,CWP_SKIPINVISIBLE|CWP_SKIPDISABLED);
-        if(control){
-            MapWindowPoints(widget,control,&pointer,1);
-            SendMessageW(control,message,wp,message==WM_MOUSEWHEEL?lp:MAKELPARAM(pointer.x,pointer.y));
+        HWND target=widget,child;
+        while((child=ChildWindowFromPointEx(target,pointer,CWP_SKIPINVISIBLE|CWP_SKIPDISABLED))&&child!=target){
+            MapWindowPoints(target,child,&pointer,1);
+            target=child;
         }
+        if(target!=widget)SendMessageW(target,message,wp,message==WM_MOUSEWHEEL?lp:MAKELPARAM(pointer.x,pointer.y));
         return 0;
     }
     return DefWindowProcW(window,message,wp,lp);
@@ -77,6 +78,7 @@ static BOOL BeginWidgetAnimation(HWND widget,int stretch)
     LayoutDesktopWidget(widget);
     WidgetFill(source->dc,bounds,WidgetBackground());
     PaintWidgetFeedHeader(source->dc,bounds);
+    PaintWidgetResizeGrip(source->dc,bounds);
     for(HWND child=GetWindow(widget,GW_CHILD);child;child=GetWindow(child,GW_HWNDNEXT)){
         if(!(GetWindowLongPtrW(child,GWL_STYLE)&WS_VISIBLE))continue;
         RECT area;
@@ -89,7 +91,7 @@ static BOOL BeginWidgetAnimation(HWND widget,int stretch)
         IntersectClipRect(source->dc,0,0,local.right,local.bottom);
         int control=GetDlgCtrlID(child);
         if(control==WIDGET_EDIT||control==WIDGET_FEED)
-            SendMessageW(child,WM_PRINT,(WPARAM)source->dc,PRF_CLIENT|PRF_NONCLIENT|PRF_ERASEBKGND);
+            SendMessageW(child,WM_PRINT,(WPARAM)source->dc,PRF_CLIENT|PRF_NONCLIENT|PRF_ERASEBKGND|PRF_CHILDREN);
         else{
             DRAWITEMSTRUCT draw={.CtlID=control,.hwndItem=child,.hDC=source->dc,.rcItem=local};
             PaintWidgetButton(&draw);

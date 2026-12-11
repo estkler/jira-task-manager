@@ -23,6 +23,8 @@ static int SettingsTrayCount(void){return (int)SendMessageW(GetDlgItem(s_window,
 static const wchar_t *SettingsTrayLabel(void){return g_russian?L"Задач в меню значка рядом с часами":L"Tasks in the notification area menu";}
 static const wchar_t *SettingsWorkdayHint(void){return g_russian?
     L"На сегодня длительность можно изменить в меню таймера.":L"For today only, use the timer menu.";}
+static const wchar_t *SettingsWorkdayPercentLabel(void){return g_russian?
+    L"Показывать таймер в процентах":L"Show the timer as a percentage";}
 static void UpdateSettingsTrayReadout(void)
 {
     wchar_t value[16];swprintf(value,_countof(value),L"%d",SettingsTrayCount());
@@ -50,7 +52,7 @@ static void UpdateSettingsCheckboxThemes(void)
 }
 static void LayoutNotificationPage(void);
 static void UpdateExclusionScrollBar(void);
-static BOOL s_busy,s_saved,s_connected;
+static BOOL s_busy,s_connected;
 static BOOL s_reload_tasks;
 static const wchar_t *SettingsTokenGuidance(void)
 {
@@ -500,7 +502,7 @@ static void UpdateSettingsLanguage(void)
     SetWindowTextW(SettingsItem(IDC_SETTINGS_WORKDAY_SECTION),g_russian?L"Рабочий день":L"Workday");
     SetWindowTextW(SettingsItem(IDC_SETTINGS_WORKDAY_LABEL),g_russian?L"Длительность по умолчанию":L"Default workday length");
     SetWindowTextW(SettingsItem(IDC_SETTINGS_WORKDAY_HINT),SettingsWorkdayHint());
-    SetWindowTextW(SettingsItem(IDC_SETTINGS_WORKDAY_PERCENT),g_russian?L"Показывать таймер в процентах":L"Show the timer as a percentage");
+    SetWindowTextW(SettingsItem(IDC_SETTINGS_WORKDAY_PERCENT),SettingsWorkdayPercentLabel());
     SetWindowTextW(GetDlgItem(s_window,214),g_russian?L"Запускать вместе с Windows":L"Start with Windows");
     SetWindowTextW(SettingsItem(224),g_russian?L"Показывать количество задач во вкладках":L"Show task totals in tabs");
     SetWindowTextW(SettingsItem(225),g_russian?L"Показывать вкладку «Все»":L"Show the All tab");
@@ -593,6 +595,8 @@ static BOOL SaveNativePreferences(void)
     }
     s_original_all_tab=g_show_all_tab;s_original_done_tab=g_show_done_tab;s_hidden_tab_fallback=-1;
     s_original_task_alerts=g_notifications.tasks;s_original_comment_alerts=g_notifications.comments;s_original_status_alerts=g_notifications.statuses;s_original_tab_counts=g_show_tab_task_counts;s_preferences_saved=TRUE;
+    s_original_startup=startup;s_defaults_staged=FALSE;
+    if(wcscmp(exclusions,preferences.excluded))SetWindowTextW(SettingsItem(252),preferences.excluded);
     for(int i=0;i<g_snapshot.count;i++)if(NativeEmailExcluded(preferences.excluded,g_snapshot.items[i].latest_comment_email)){
         JiraItem *source=&g_snapshot.items[i];int index=TaskByKey(source->key);
         source->latest_comment[0]=source->latest_comment_id[0]=0;
@@ -607,6 +611,17 @@ static BOOL SaveNativePreferences(void)
     g_pause_when_locked=pause;g_refresh_minutes=minutes;g_tray_task_count=count;
     if(schedule_changed){RefreshPresenceChanged();g_auto_was_allowed=NativeAutoRefreshAllowed(g_pause_when_locked,&g_refresh_presence);ResetAutomaticRefresh(FALSE);}
     RefreshTaskList();UpdateTooltips();return TRUE;
+}
+static void QueueSettingsTaskRefresh(void)
+{
+    if(!s_reload_tasks||InterlockedCompareExchange(&g_jira_closing,0,0))return;
+    g_jira_stale=TRUE;
+    if(PostMessageW(g_window,WM_COMMAND,IDC_REFRESH,0))s_reload_tasks=FALSE;
+}
+static void SettingsSaveComplete(void)
+{
+    SetWindowTextW(s_note,g_russian?L"Настройки сохранены":L"Settings saved");
+    QueueSettingsTaskRefresh();
 }
 static void FreezeSettings(BOOL freeze)
 {
@@ -662,7 +677,7 @@ static LRESULT CALLBACK SettingsProcedure(HWND window,UINT message,WPARAM wp,LPA
 {
     switch(message){
     case WM_CREATE:{
-        s_window=window;s_url=NULL;s_initializing=TRUE;memset(s_counts,0,sizeof(s_counts));s_busy=s_saved=s_replacing_token=s_reload_tasks=FALSE;s_hover=NULL;s_has_account=s_connected=JiraHasAccount();
+        s_window=window;s_url=NULL;s_initializing=TRUE;memset(s_counts,0,sizeof(s_counts));s_busy=s_replacing_token=s_reload_tasks=FALSE;s_hover=NULL;s_has_account=s_connected=JiraHasAccount();
         s_original_task_alerts=g_notifications.tasks;s_original_comment_alerts=g_notifications.comments;s_original_status_alerts=g_notifications.statuses;s_original_tab_counts=g_show_tab_task_counts;s_preferences_saved=FALSE;
         s_original_all_tab=g_show_all_tab;s_original_done_tab=g_show_done_tab;s_hidden_tab_fallback=-1;s_defaults_staged=FALSE;
         s_font=CreateFontW(-S(12),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Segoe UI");
@@ -722,7 +737,7 @@ static LRESULT CALLBACK SettingsProcedure(HWND window,UINT message,WPARAM wp,LPA
         HWND workday_edit=SettingsControl(L"EDIT",workday_text,WS_TABSTOP|WS_BORDER|ES_CENTER|ES_AUTOHSCROLL,0,0,0,0,IDC_SETTINGS_WORKDAY,3);
         SendMessageW(workday_edit,EM_SETLIMITTEXT,5,0);
         SettingsControl(L"STATIC",SettingsWorkdayHint(),SS_CENTERIMAGE,0,0,0,0,IDC_SETTINGS_WORKDAY_HINT,3);
-        HWND percent=SettingsControl(L"BUTTON",L"",WS_TABSTOP|BS_AUTOCHECKBOX,0,0,0,0,IDC_SETTINGS_WORKDAY_PERCENT,3);
+        HWND percent=SettingsControl(L"BUTTON",SettingsWorkdayPercentLabel(),WS_TABSTOP|BS_AUTOCHECKBOX,0,0,0,0,IDC_SETTINGS_WORKDAY_PERCENT,3);
         SendMessageW(percent,BM_SETCHECK,g_bar_time?BST_CHECKED:BST_UNCHECKED,0);
         SettingsControl(L"STATIC",g_russian?L"Список задач":L"Task list",SS_CENTERIMAGE,0,0,0,0,248,3);
         SettingsControl(L"BUTTON",g_russian?L"Показывать количество задач во вкладках":L"Show task totals in tabs",WS_TABSTOP|BS_AUTOCHECKBOX,0,0,0,0,224,3);
@@ -811,7 +826,8 @@ static LRESULT CALLBACK SettingsProcedure(HWND window,UINT message,WPARAM wp,LPA
             wchar_t url[768];GetWindowTextW(s_url,url,_countof(url));
             if(!GetWindowTextLengthW(s_token)&&!wcscmp(url,s_original_url)){
                 if(g_jira_busy){SettingsTab(0);SetWindowTextW(s_note,g_russian?L"Дождитесь текущего запроса Jira.":L"Wait for the current Jira request.");return 0;}
-                if(SaveNativePreferences()){s_saved=TRUE;DestroyWindow(window);}return 0;
+                if(SaveNativePreferences())SettingsSaveComplete();
+                return 0;
             }
             BeginAccountCheck();return 0;
         }
@@ -826,7 +842,7 @@ static LRESULT CALLBACK SettingsProcedure(HWND window,UINT message,WPARAM wp,LPA
                 SetWindowTextW(s_note,g_russian?L"Не удалось удалить локальный кэш задач. Закройте использующие его программы и повторите выход.":L"Could not remove the local task cache. Close programs using it and retry signing out.");return 0;
             }
             if(!JiraSignOut()){SetWindowTextW(s_note,g_russian?L"Не удалось полностью удалить учётные данные Native. Повторите выход.":L"Could not fully remove Native credentials. Try signing out again.");return 0;}
-            s_has_account=s_connected=FALSE;s_saved=s_reload_tasks=FALSE;g_jira_stale=TRUE;g_updated_time=(SYSTEMTIME){0};
+            s_has_account=s_connected=FALSE;s_reload_tasks=FALSE;g_jira_stale=TRUE;g_updated_time=(SYSTEMTIME){0};
             FreeTaskItems();g_status_count=0;JiraFreeSnapshot(&g_snapshot);
             for(int i=0;i<3;i++)g_filter_masks[i]=~0ull;
             wcscpy_s(g_jira_message,256,g_russian?L"Вы вышли из Jira. Подключитесь в настройках.":L"Signed out of Jira. Connect in settings.");RefreshTaskList();UpdateLastUpdated();
@@ -858,12 +874,20 @@ static LRESULT CALLBACK SettingsProcedure(HWND window,UINT message,WPARAM wp,LPA
         if(check->ok&&!SaveNativePreferences()){check->ok=FALSE;GetWindowTextW(s_note,check->error,256);}
         if(check->ok&&check->replace){
             if(!JiraSaveAccount(check->url,check->token)){check->ok=FALSE;wcscpy_s(check->error,256,L"Could not save account in Windows Credential Manager.");}
-            else{s_saved=s_reload_tasks=TRUE;g_jira_stale=TRUE;SetActivityScope(NULL);}
+            else{s_reload_tasks=TRUE;SetActivityScope(NULL);}
         }
-        if(check->ok)s_saved=TRUE;
-        if(!check->ok){SetWindowTextW(s_note,check->error);SettingsTab(0);FreezeSettings(FALSE);}
-        BOOL done=check->ok;SecureZeroMemory(check,sizeof(*check));free(check);
-        if(done)DestroyWindow(window);return 0;
+        if(check->ok){
+            s_has_account=s_connected=TRUE;s_replacing_token=FALSE;
+            wcscpy_s(s_original_url,_countof(s_original_url),check->url);
+            SetWindowTextW(s_token,L"");
+            SetWindowTextW(SettingsItem(217),check->account);
+            FreezeSettings(FALSE);LayoutSettings();
+            SettingsSaveComplete();
+        }else{
+            SetWindowTextW(s_note,check->error);SettingsTab(0);FreezeSettings(FALSE);
+            QueueSettingsTaskRefresh();
+        }
+        SecureZeroMemory(check,sizeof(*check));free(check);return 0;
     }
     case WM_CLOSE:if(s_busy){MessageBeep(MB_ICONINFORMATION);return 0;}DestroyWindow(window);return 0;
     case WM_SIZE:if(s_url)LayoutSettings();return 0;
@@ -878,7 +902,7 @@ static LRESULT CALLBACK SettingsProcedure(HWND window,UINT message,WPARAM wp,LPA
             RefreshSettingsPreview();
         }
         SetWindowTextW(s_token,L"");s_window=NULL;s_notifications=NULL;DeleteObject(s_font);DeleteObject(s_small);DeleteObject(s_bold);DeleteObject(s_title);DeleteObject(s_link_underline);s_link_underline=NULL;
-        if(s_reload_tasks&&!InterlockedCompareExchange(&g_jira_closing,0,0)){g_jira_stale=TRUE;PostMessageW(g_window,WM_COMMAND,IDC_REFRESH,0);}
+        QueueSettingsTaskRefresh();
         return 0;
     case WM_CTLCOLORSTATIC:case WM_CTLCOLOREDIT:{
         HDC dc=(HDC)wp;int id=GetDlgCtrlID((HWND)lp);BOOL muted=id==209||id==216||id==219||id==223||(id>=227&&id<=229)||id==231||id==239||id==241||id==255||id==260||id==262||(id>=264&&id<=266)||id==268||id==269||id==271||id==IDC_SETTINGS_WORKDAY_HINT;

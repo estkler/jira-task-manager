@@ -26,6 +26,14 @@ static void readable(HWND window){
     SelectObject(dc,old);ReleaseDC(window,dc);
 }
 static void layout_contract(HWND settings){
+    SettingsTab(3);
+    HWND percent=SettingsItem(IDC_SETTINGS_WORKDAY_PERCENT);
+    assert(percent&&visible(percent));
+    wchar_t percent_caption[128];
+    GetWindowTextW(percent,percent_caption,_countof(percent_caption));
+    assert(!wcscmp(percent_caption,g_russian?L"Показывать таймер в процентах":L"Show the timer as a percentage")&&
+        "The percentage checkbox needs its caption when settings first open");
+    readable(percent);
     /* This hidden fixture creates a blank-caption window directly, bypassing OpenSettingsWindow. */
     UpdateSettingsLanguage();
     named(settings,g_russian?L"Jira Tasklet · Настройки":L"Jira Tasklet · Settings");

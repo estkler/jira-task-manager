@@ -27,7 +27,7 @@
 #include "native_refresh_interval.h"
 #include "native_auto_refresh.h"
 
-#define APP_VERSION L"0.9.123"
+#define APP_VERSION L"0.9.128"
 #define TASK_FOLDER_PATH_CAP 4096
 #define APP_TITLE TASK_MANAGER_TITLE
 #define WM_TRAYICON (WM_APP + 1)
@@ -267,6 +267,19 @@ static double g_flash_release_opacity;
 static int g_flash_button=VK_LBUTTON;
 static int g_context_task=-1;
 static wchar_t g_activity_jump_key[2][3][80];
+static wchar_t g_activity_reveal_key[80],g_activity_pulse_key[80];
+static ULONGLONG g_activity_pulse_started;
+static BOOL g_activity_pulse_animated;
+enum { TASK_ACTIVITY_PULSE_TIMER=11, TASK_ACTIVITY_PULSE_MS=1050 };
+
+static double TaskActivityPulseOpacity(ULONGLONG elapsed)
+{
+    if(elapsed>=TASK_ACTIVITY_PULSE_MS)return 0;
+    if(!g_activity_pulse_animated)return 0.26;
+    double rise=min(1.0,elapsed/120.0);
+    double fade=min(1.0,(TASK_ACTIVITY_PULSE_MS-elapsed)/750.0);
+    return 0.32*rise*fade*fade;
+}
 
 static double FlashOpacity(ULONGLONG now)
 {
@@ -855,6 +868,17 @@ static void FreeTaskItems(void)
 
 #include "native_dimming_ui.h"
 
+static BOOL TaskMatchesListView(const TaskItem *task,const wchar_t *query)
+{
+    BOOL tab_match=TaskInTab(task,g_tab);
+    BOOL filter_match=task->active||((g_filter_masks[ActiveFilterIndex()]&(1ull<<task->status))!=0);
+    CompletionFeedback *completion=CompletionFeedbackFor(task);
+    if(g_tab==1&&completion&&completion->success&&(g_reported_scope?task->reported_by_me:task->assigned_to_me))
+        tab_match=filter_match=TRUE;
+    return tab_match&&filter_match&&(ContainsInsensitive(task->key,query)||ContainsInsensitive(task->summary,query))&&
+        (!g_bookmarks.showing||g_bookmarks.editing||NativeBookmarksContains(&g_bookmarks,task->key));
+}
+
 static void RefreshTaskList(void)
 {
     g_folder_drop_row=-1;
@@ -877,14 +901,8 @@ static void RefreshTaskList(void)
 
     for (int i = 0; i < g_task_count; ++i) {
         TaskItem *task = &g_tasks[i];
-        BOOL tab_match = TaskInTab(task,g_tab);
-        CompletionFeedback *completion=CompletionFeedbackFor(task);
-        if(g_tab==1&&completion&&completion->success&&(g_reported_scope?task->reported_by_me:task->assigned_to_me))tab_match=TRUE;
-        BOOL filter_match = task->active || ((g_filter_masks[ActiveFilterIndex()] & (1ull << task->status)) != 0);
-        if(g_tab==1&&completion&&completion->success&&(g_reported_scope?task->reported_by_me:task->assigned_to_me))filter_match=TRUE;
-        BOOL search_match = ContainsInsensitive(task->key, query) || ContainsInsensitive(task->summary, query);
-        if (!tab_match || !filter_match || !search_match) continue;
-        if(g_bookmarks.showing&&!g_bookmarks.editing&&!NativeBookmarksContains(&g_bookmarks,task->key))continue;
+        BOOL revealed=g_activity_reveal_key[0]&&!_wcsicmp(g_activity_reveal_key,task->key);
+        if(!revealed&&!TaskMatchesListView(task,query))continue;
 
         wchar_t number[64];
         swprintf(number, 64, L"%d", shown + 1);
@@ -935,6 +953,7 @@ static void UpdateScopeLabels(void)
 static void SelectTaskScope(BOOL reported)
 {
     if(g_reported_scope==reported)return;
+    g_activity_reveal_key[0]=0;
     g_reported_scope=reported;
     UpdateScopeLabels();
     RefreshTaskList();UpdateTooltips();
@@ -2377,6 +2396,8 @@ static LRESULT DrawListCustom(NMLVCUSTOMDRAW *custom)
     bounds.right=max(bounds.right,viewport.right);
     if(completed)row_color=completion->was_active?ActiveColor():PanelColor();
     if(row==g_folder_drop_row)row_color=ProgressBlend(row_color,AccentColor(),0.20);
+    if(g_activity_pulse_key[0]&&!_wcsicmp(g_activity_pulse_key,task->key))
+        row_color=ProgressBlend(row_color,AccentColor(),TaskActivityPulseOpacity(progress_now-g_activity_pulse_started));
     HBRUSH row_brush = CreateSolidBrush(row_color);
     FillRect(dc, &bounds, row_brush);
     DeleteObject(row_brush);
@@ -2727,6 +2748,17 @@ static LRESULT CALLBACK ListProcedure(HWND window, UINT message, WPARAM wp, LPAR
 {
     (void)id;(void)data;
     if(message==WM_TIMER&&wp==TASK_LIST_TIP_TIMER){ShowTaskListTip();return 0;}
+    if(message==WM_TIMER&&wp==TASK_ACTIVITY_PULSE_TIMER){
+        int index=TaskByKey(g_activity_pulse_key);
+        ULONGLONG elapsed=GetTickCount64()-g_activity_pulse_started;
+        if(elapsed>=TASK_ACTIVITY_PULSE_MS||index<0){g_activity_pulse_key[0]=0;KillTimer(window,TASK_ACTIVITY_PULSE_TIMER);}
+        if(index>=0){
+            LVFINDINFOW find={.flags=LVFI_PARAM,.lParam=index};
+            int row=ListView_FindItem(window,-1,&find);
+            if(row>=0)ListView_RedrawItems(window,row,row);
+        }
+        return 0;
+    }
     if(message==WM_TIMER&&wp==TASK_FOLDER_REVEAL_TIMER){TickTaskFolderReveal();return 0;}
     if(message==WM_TIMER&&wp==TASK_FOLDER_SHAKE_TIMER){TickTaskFolderShake();return 0;}
     if(message==WM_MOUSEWHEEL||message==WM_VSCROLL||message==WM_HSCROLL||
@@ -3386,6 +3418,7 @@ static void ShowFilterMenu(void)
     DestroyNativeMenu(menu);
     if (command >= IDM_FILTER_BASE && command < IDM_FILTER_BASE + g_status_count) {
         int status = command - IDM_FILTER_BASE;
+        g_activity_reveal_key[0]=0;
         g_filter_masks[ActiveFilterIndex()] ^= 1ull << status;
         RefreshTaskList();
     }
@@ -5087,6 +5120,7 @@ static BOOL InstallSnapshot(JiraSnapshot *snapshot)
     NativeStatusMarksObserve(&g_status_marks,g_settings_path,&g_snapshot,snapshot,&g_status_writes,g_notifications.statuses,TRUE);
     FreeTaskItems();JiraFreeSnapshot(&g_snapshot);
     g_snapshot=*snapshot;memset(snapshot,0,sizeof(*snapshot));g_tasks=items;g_task_count=g_snapshot.count;
+    if(!same_scope)g_activity_reveal_key[0]=g_activity_pulse_key[0]=0;
     free(g_status_writes.items);g_status_writes=(NativeStatusWrites){0};
     g_flash_task=-1;KillTimer(g_list,2);g_status_pulse_task=-1;KillTimer(g_list,4);KillTimer(g_list,7);
     g_comment_attention_animating=FALSE;
@@ -5818,7 +5852,7 @@ static LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM w_para
         int code = HIWORD(w_param);
         if(id==IDC_BOOKMARKS)BookmarkActivate();
         else if(id==IDC_BOOKMARK_CAPTION&&g_bookmarks.editing)BookmarkSave();
-        else if (id == IDC_SEARCH && code == EN_CHANGE) RefreshTaskList();
+        else if (id == IDC_SEARCH && code == EN_CHANGE) {g_activity_reveal_key[0]=0;RefreshTaskList();}
         else if (id == IDC_CLEAR_SEARCH) {
             SetWindowTextW(g_search,L"");
             SetFocus(g_search);
@@ -5834,6 +5868,7 @@ static LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM w_para
         } else if (id == IDC_TAB_ALL || id == IDC_TAB_CURRENT || id == IDC_TAB_DONE) {
             if(id==IDC_TAB_ALL&&!g_show_all_tab)return 0;
             if(id==IDC_TAB_DONE&&!g_show_done_tab)return 0;
+            g_activity_reveal_key[0]=0;
             g_tab = id == IDC_TAB_ALL ? 0 : (id == IDC_TAB_CURRENT ? 1 : 2);
             RefreshTaskList();
             InvalidateRect(g_tab_all, NULL, TRUE);

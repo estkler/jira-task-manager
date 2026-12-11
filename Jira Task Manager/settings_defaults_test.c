@@ -78,12 +78,20 @@ int main(void){
         assert(read_profile(after,sizeof(after))==before_size&&!memcmp(before,after,before_size));
         settings=CreateWindowW(cls.lpszClassName,L"",WS_POPUP,30000,30000,S(430),S(SETTINGS_HEIGHT_DIP),g_window,NULL,g_instance,NULL);assert(settings);
         assert(SettingsRefreshMinutes()==45&&SettingsTrayCount()==29);text_is(SettingsItem(259),L"42");click_reset(settings);defaults_staged();
-        SendMessageW(settings,WM_COMMAND,IDOK,0);assert(!IsWindow(settings));
+        SettingsTab(3);SendMessageW(settings,WM_COMMAND,257,0);HWND advanced=s_advanced_window;assert(advanced);
+        SendMessageW(settings,WM_COMMAND,IDOK,0);
+        assert(IsWindow(settings)&&IsWindow(advanced)&&s_tab==3&&"Save must keep both settings windows and the selected tab open");
+        assert(!UpdateSettingsDirty());
         assert(g_refresh_minutes==30&&g_tray_task_count==20&&g_show_tab_task_counts&&!g_show_all_tab&&g_show_done_tab&&!defaults_startup);
         assert(g_notifications.tasks&&g_notifications.comments&&g_notifications.statuses&&!wcscmp(g_notifications.excluded,L"no-mail@kama.gs"));
         assert(GetPrivateProfileIntW(L"Jira",L"RefreshMinutes",0,g_settings_path)==30&&GetPrivateProfileIntW(L"Jira",L"TrayTaskCount",0,g_settings_path)==20&&NativeAvatarCacheDays(g_settings_path)==7);
         wchar_t sentinel[64];GetPrivateProfileStringW(L"Protected",L"Sentinel",L"",sentinel,64,g_settings_path);assert(!wcscmp(sentinel,L"preserve data"));
         assert(GetPrivateProfileIntW(L"Timer",L"Started",0,g_settings_path)==123456789&&g_workday_started==123456789&&g_russian==ru&&g_dark==dark&&g_density==density);
+        SendMessageW(SettingsItem(224),BM_SETCHECK,BST_UNCHECKED,0);
+        SendMessageW(settings,WM_COMMAND,MAKEWPARAM(224,BN_CLICKED),(LPARAM)SettingsItem(224));
+        assert(UpdateSettingsDirty()&&!g_show_tab_task_counts&&"Live preview must resume after saving defaults");
+        SendMessageW(settings,WM_COMMAND,IDCANCEL,0);
+        assert(!IsWindow(settings)&&!IsWindow(advanced)&&g_show_tab_task_counts&&"Cancel after Save reverts only subsequent edits");
         g_jira_busy=TRUE;
     }
     DestroyWindow(g_window);assert(DeleteFileW(g_settings_path));puts("Settings defaults: reversible draft, exact defaults, busy guards, shared Advanced, Save/Cancel, protected connection/data/timer/theme/language and RU/EN/DPI/density passed");return 0;

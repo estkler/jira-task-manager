@@ -61,6 +61,11 @@ int main(void)
     SendMessageW(settings,WM_ACCOUNT_CHECKED,0,(LPARAM)invalid);assert(IsWindow(settings)&&token_saved==0&&"A failed preference save must not replace the current credential");
     SetWindowTextW(SettingsItem(252),L"");
     AccountCheck *replacement=calloc(1,sizeof(*replacement));replacement->ok=replacement->replace=TRUE;wcscpy_s(replacement->url,768,L"https://jira.example.test/");wcscpy_s(replacement->token,1201,L"fixture-new-token-DCBA");
-    SendMessageW(settings,WM_ACCOUNT_CHECKED,0,(LPARAM)replacement);assert(token_saved==1&&!IsWindow(settings));
+    wcscpy_s(replacement->account,256,L"Verified account");
+    SendMessageW(settings,WM_ACCOUNT_CHECKED,0,(LPARAM)replacement);
+    assert(token_saved==1&&IsWindow(settings)&&s_connected&&!s_busy&&IsWindowEnabled(SettingsItem(IDOK)));
+    assert(!shown(s_token)&&!GetWindowTextLengthW(s_token)&&shown(SettingsItem(271))&&!UpdateSettingsDirty());
+    SendMessageW(settings,WM_COMMAND,IDOK,0);assert(token_saved==1&&IsWindow(settings)&&!s_busy);
+    SendMessageW(settings,WM_COMMAND,IDCANCEL,0);assert(!IsWindow(settings));
     DestroyWindow(g_window);DeleteFileW(g_settings_path);puts("Private token UI: no hints/labels, connected state, masked draft, cancel/failure/success, URL changes and RU/EN/themes/DPI passed");
 }

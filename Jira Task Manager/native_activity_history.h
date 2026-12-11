@@ -21,6 +21,7 @@ static void SelectActivityHistory(ULONGLONG hash)
     wchar_t path[MAX_PATH],legacy[MAX_PATH];
     int size=swprintf(path,_countof(path),L"%ls.history-%016llx.bin",g_settings_path,hash);
     if(size<0||size>=_countof(path)||!wcscmp(path,g_activity_path))return;
+    g_activity_reveal_key[0]=g_activity_pulse_key[0]=0;
     SaveActivityHistory();
     wcscpy_s(g_activity_path,_countof(g_activity_path),path);
     ActivityFree(&g_activity_feed);

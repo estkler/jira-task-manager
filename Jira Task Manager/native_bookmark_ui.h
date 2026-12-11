@@ -135,6 +135,7 @@ static void BookmarkSave(void){
 static void BookmarkCancel(void){BookmarkStopDrag();NativeBookmarksCancel(&g_bookmarks);BookmarkRefresh();UpdateLastUpdated();}
 static void BookmarkActivate(void){
     if(!g_bookmark_ready||!g_bookmarks.saved.count||g_bookmarks.editing)return;
+    g_activity_reveal_key[0]=0;
     g_bookmarks.showing=!g_bookmarks.showing;BookmarkRefresh();UpdateLastUpdated();
 }
 static void BookmarkClear(void){

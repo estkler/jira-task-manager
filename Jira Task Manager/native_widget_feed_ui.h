@@ -32,6 +32,202 @@ static BOOL WidgetFolderUnavailable(const TaskItem *task)
 
 #include "native_widget_history_ui.h"
 
+enum { WIDGET_SCROLL_TIMER=1,WIDGET_SCROLL_MS=180,WIDGET_SCROLLBAR=20 };
+static struct {
+    int position,from,target,limit,row_height,wheel_remainder,thumb_grab;
+    ULONGLONG started;
+    BOOL running;
+} g_widget_scroll;
+
+static HWND WidgetFeedList(HWND viewport){return GetDlgItem(viewport,WIDGET_FEED);}
+static void MoveWidgetFeedScroll(HWND viewport,int target,BOOL animated);
+
+static RECT WidgetFeedScrollThumb(RECT bounds)
+{
+    int padding=WidgetScale(4);
+    int track=max(0,bounds.bottom-2*padding),total=bounds.bottom+g_widget_scroll.limit;
+    if(!track||!g_widget_scroll.limit)return (RECT){0};
+    int height=min(track,max(WidgetScale(18),MulDiv(bounds.bottom,track,total)));
+    int y=padding+MulDiv(g_widget_scroll.position,track-height,g_widget_scroll.limit);
+    return (RECT){0,y,bounds.right,y+height};
+}
+
+static LRESULT CALLBACK WidgetFeedScrollbarProcedure(HWND window,UINT message,WPARAM wp,LPARAM lp,
+    UINT_PTR subclass,DWORD_PTR reference)
+{
+    if(message==WM_MOUSEWHEEL)return SendMessageW(GetParent(window),message,wp,lp);
+    if(message==WM_ERASEBKGND)return 1;
+    if(message==WM_MOUSEMOVE&&GetCapture()==window){
+        RECT bounds;GetClientRect(window,&bounds);
+        RECT thumb=WidgetFeedScrollThumb(bounds);
+        int padding=WidgetScale(4),track=bounds.bottom-2*padding-(thumb.bottom-thumb.top);
+        if(track>0)MoveWidgetFeedScroll(GetParent(window),MulDiv(GET_Y_LPARAM(lp)-g_widget_scroll.thumb_grab-padding,
+            g_widget_scroll.limit,track),FALSE);
+        return 0;
+    }
+    if(message==WM_LBUTTONDOWN||message==WM_LBUTTONDBLCLK){
+        RECT bounds;GetClientRect(window,&bounds);
+        RECT thumb=WidgetFeedScrollThumb(bounds);
+        int y=GET_Y_LPARAM(lp);
+        if(y>=thumb.top&&y<thumb.bottom){
+            g_widget_scroll.thumb_grab=y-thumb.top;
+            SetCapture(window);InvalidateRect(window,NULL,FALSE);
+        }else SendMessageW(GetParent(window),WM_VSCROLL,y<thumb.top?SB_PAGEUP:SB_PAGEDOWN,(LPARAM)window);
+        return 0;
+    }
+    if(message==WM_LBUTTONUP||message==WM_CANCELMODE){
+        if(GetCapture()==window)ReleaseCapture();
+        return 0;
+    }
+    if(message==WM_CAPTURECHANGED)InvalidateRect(window,NULL,FALSE);
+    if(message==WM_PAINT||message==WM_PRINT||message==WM_PRINTCLIENT){
+        PAINTSTRUCT paint;
+        HDC dc=message==WM_PAINT?BeginPaint(window,&paint):(HDC)wp;
+        RECT bounds;GetClientRect(window,&bounds);
+        COLORREF track=WidgetBackground();
+        HGDIOBJ brush=SelectObject(dc,GetStockObject(DC_BRUSH));
+        SetDCBrushColor(dc,track);
+        FillRect(dc,&bounds,GetStockObject(DC_BRUSH));
+        RECT thumb_rect=WidgetFeedScrollThumb(bounds);
+        if(!IsRectEmpty(&thumb_rect)){
+            int width=max(3,WidgetScale(4)),x=(bounds.right-width)/2;
+            COLORREF thumb=ProgressBlend(track,MutedColor(),GetCapture()==window?0.9:0.65);
+            HGDIOBJ pen=SelectObject(dc,GetStockObject(NULL_PEN));
+            SetDCBrushColor(dc,thumb);
+            RoundRect(dc,x,thumb_rect.top,x+width,thumb_rect.bottom,width,width);
+            SelectObject(dc,pen);
+        }
+        SelectObject(dc,brush);
+        if(message==WM_PAINT)EndPaint(window,&paint);
+        return 0;
+    }
+    return DefSubclassProc(window,message,wp,lp);
+}
+
+static void StopWidgetFeedScroll(HWND viewport)
+{
+    if(g_widget_scroll.running)KillTimer(viewport,WIDGET_SCROLL_TIMER);
+    g_widget_scroll.running=FALSE;
+    g_widget_scroll.target=g_widget_scroll.position;
+}
+
+static void PlaceWidgetFeedRows(HWND viewport,int position)
+{
+    HWND list=WidgetFeedList(viewport);
+    RECT bounds;
+    if(!GetClientRect(viewport,&bounds)||!g_widget_scroll.row_height||bounds.bottom<=0)return;
+    int row=g_widget_scroll.row_height;
+    g_widget_scroll.position=min(g_widget_scroll.limit,max(0,position));
+    HWND scrollbar=GetDlgItem(viewport,WIDGET_SCROLLBAR);
+    SetScrollPos(scrollbar,SB_CTL,g_widget_scroll.position,FALSE);
+    InvalidateRect(scrollbar,NULL,FALSE);
+    /* A clipped extra row lets the native list keep its keyboard and accessibility support. */
+    int height=((bounds.bottom+row-1)/row+1)*row-1;
+    int width=max(0,bounds.right-(g_widget_scroll.limit?WidgetScale(17):0));
+    SetWindowPos(list,NULL,0,-(g_widget_scroll.position%row),width,height,
+        SWP_NOZORDER|SWP_NOACTIVATE|SWP_NOREDRAW);
+    int top=g_widget_scroll.position/row;
+    if(SendMessageW(list,LB_GETTOPINDEX,0,0)!=top)SendMessageW(list,LB_SETTOPINDEX,top,0);
+    InvalidateRect(list,NULL,FALSE);
+}
+
+static void LayoutWidgetFeed(HWND viewport)
+{
+    HWND list=WidgetFeedList(viewport);
+    if(!list)return;
+    RECT bounds;GetClientRect(viewport,&bounds);
+    int row=max(1,WidgetScale(WIDGET_FEED_ROW));
+    if(row!=g_widget_scroll.row_height){
+        StopWidgetFeedScroll(viewport);
+        if(g_widget_scroll.row_height)g_widget_scroll.position=MulDiv(g_widget_scroll.position,row,g_widget_scroll.row_height);
+        g_widget_scroll.row_height=row;
+        SendMessageW(list,LB_SETITEMHEIGHT,0,row);
+    }
+    int total=max(0,(int)SendMessageW(list,LB_GETCOUNT,0,0))*row;
+    int limit=max(0,total-bounds.bottom);
+    if(g_widget_scroll.limit!=limit){StopWidgetFeedScroll(viewport);g_widget_scroll.limit=limit;}
+    SCROLLINFO info={.cbSize=sizeof(info),.fMask=SIF_PAGE|SIF_RANGE|SIF_POS,
+        .nMax=max(0,total-1),.nPage=bounds.bottom,.nPos=g_widget_scroll.position};
+    HWND scrollbar=GetDlgItem(viewport,WIDGET_SCROLLBAR);
+    int width=WidgetScale(17);
+    SetWindowPos(scrollbar,NULL,max(0,bounds.right-width),0,width,bounds.bottom,
+        SWP_NOACTIVATE|SWP_NOZORDER|(limit?SWP_SHOWWINDOW:SWP_HIDEWINDOW));
+    SetScrollInfo(scrollbar,SB_CTL,&info,FALSE);
+    PlaceWidgetFeedRows(viewport,g_widget_scroll.position);
+}
+
+static void MoveWidgetFeedScroll(HWND viewport,int target,BOOL animated)
+{
+    target=max(0,min(g_widget_scroll.limit,target));
+    if(animated&&target!=g_widget_scroll.position&&SetTimer(viewport,WIDGET_SCROLL_TIMER,15,NULL)){
+        g_widget_scroll.running=TRUE;
+        g_widget_scroll.started=GetTickCount64();
+        g_widget_scroll.from=g_widget_scroll.position;
+        g_widget_scroll.target=target;
+    }else{
+        PlaceWidgetFeedRows(viewport,target);
+        StopWidgetFeedScroll(viewport);
+    }
+}
+
+static void AdvanceWidgetFeedScroll(HWND viewport,ULONGLONG now)
+{
+    if(!g_widget_scroll.running)return;
+    int elapsed=(int)min(WIDGET_SCROLL_MS,now-g_widget_scroll.started);
+    double rest=1.0-(double)elapsed/WIDGET_SCROLL_MS;
+    int position=g_widget_scroll.target+(int)lround((g_widget_scroll.from-g_widget_scroll.target)*rest*rest*rest);
+    if(position!=g_widget_scroll.position)PlaceWidgetFeedRows(viewport,position);
+    if(elapsed==WIDGET_SCROLL_MS)StopWidgetFeedScroll(viewport);
+}
+
+static LRESULT CALLBACK WidgetFeedViewportProcedure(HWND window,UINT message,WPARAM wp,LPARAM lp,
+    UINT_PTR subclass,DWORD_PTR reference)
+{
+    switch(message){
+    case WM_TIMER:
+        if(wp==WIDGET_SCROLL_TIMER){AdvanceWidgetFeedScroll(window,GetTickCount64());return 0;}
+        break;
+    case WM_MOUSEWHEEL:{
+        UINT lines=3;
+        SystemParametersInfoW(SPI_GETWHEELSCROLLLINES,0,&lines,0);
+        RECT bounds;GetClientRect(window,&bounds);
+        int step=lines==WHEEL_PAGESCROLL?bounds.bottom:(int)min(100,lines)*g_widget_scroll.row_height;
+        int distance=g_widget_scroll.wheel_remainder-GET_WHEEL_DELTA_WPARAM(wp)*step;
+        g_widget_scroll.wheel_remainder=distance%WHEEL_DELTA;
+        if(distance/WHEEL_DELTA)MoveWidgetFeedScroll(window,(g_widget_scroll.running?g_widget_scroll.target:g_widget_scroll.position)+
+            distance/WHEEL_DELTA,CommentAnimationEnabled());
+        return 0;
+    }
+    case WM_VSCROLL:{
+        HWND scrollbar=GetDlgItem(window,WIDGET_SCROLLBAR);
+        SCROLLINFO info={.cbSize=sizeof(info),.fMask=SIF_PAGE|SIF_TRACKPOS};
+        GetScrollInfo(scrollbar,SB_CTL,&info);
+        int target=g_widget_scroll.running?g_widget_scroll.target:g_widget_scroll.position;
+        switch(LOWORD(wp)){
+        case SB_LINEUP:target-=g_widget_scroll.row_height;break;
+        case SB_LINEDOWN:target+=g_widget_scroll.row_height;break;
+        case SB_PAGEUP:target-=(int)info.nPage;break;
+        case SB_PAGEDOWN:target+=(int)info.nPage;break;
+        case SB_TOP:target=0;break;
+        case SB_BOTTOM:target=g_widget_scroll.limit;break;
+        case SB_THUMBTRACK:MoveWidgetFeedScroll(window,info.nTrackPos,FALSE);return 0;
+        case SB_THUMBPOSITION:MoveWidgetFeedScroll(window,HIWORD(wp),FALSE);return 0;
+        default:return 0;
+        }
+        MoveWidgetFeedScroll(window,target,CommentAnimationEnabled());
+        return 0;
+    }
+    case WM_DRAWITEM:case WM_CTLCOLORLISTBOX:return SendMessageW(GetParent(window),message,wp,lp);
+    case WM_SHOWWINDOW:if(!wp)StopWidgetFeedScroll(window);break;
+    case WM_NCDESTROY:
+        StopWidgetFeedScroll(window);
+        memset(&g_widget_scroll,0,sizeof(g_widget_scroll));
+        RemoveWindowSubclass(window,WidgetFeedViewportProcedure,subclass);
+        break;
+    }
+    return DefSubclassProc(window,message,wp,lp);
+}
+
 static void WidgetFill(HDC dc,RECT bounds,COLORREF color)
 {
     HBRUSH brush=CreateSolidBrush(color);
@@ -186,8 +382,9 @@ static void RefreshDesktopWidgetFeed(void)
     if(!g_desktop_widget)return;
     RefreshWidgetUnread();
     if(!g_widget_feed_open)return;
-    HWND list=GetDlgItem(g_desktop_widget,WIDGET_FEED);
-    BOOL visible=(GetWindowLongPtrW(list,GWL_STYLE)&WS_VISIBLE)!=0;
+    HWND viewport=GetDlgItem(g_desktop_widget,WIDGET_FEED),list=WidgetFeedList(viewport);
+    BOOL visible=IsWindowVisible(list);
+    StopWidgetFeedScroll(viewport);
     if(visible)SendMessageW(list,WM_SETREDRAW,FALSE,0);
     SendMessageW(list,LB_RESETCONTENT,0,0);
     for(UINT i=0;i<ActivityRecentCount(&g_activity_feed);i++){
@@ -203,6 +400,44 @@ static void RefreshDesktopWidgetFeed(void)
     RefreshDesktopWidgetActivityCaption();
 }
 
+static BOOL RevealWidgetIssue(const wchar_t *key)
+{
+    int index=TaskByKey(key);
+    if(index<0)return FALSE;
+    const TaskItem *task=&g_tasks[index];
+    if(!task->assigned_to_me&&!task->reported_by_me)return FALSE;
+    OpenMainFromDesktopWidget();
+    LVFINDINFOW find={.flags=LVFI_PARAM,.lParam=index};
+    int row=ListView_FindItem(g_list,-1,&find);
+    if(row<0||(g_activity_reveal_key[0]&&_wcsicmp(g_activity_reveal_key,key))){
+        g_activity_reveal_key[0]=0;
+        if(g_reported_scope?!task->reported_by_me:!task->assigned_to_me)
+            g_reported_scope=task->reported_by_me;
+        if(!TaskInTab(task,g_tab))
+            g_tab=!IsDoneStatus(task->status)?1:g_show_done_tab?2:g_show_all_tab?0:1;
+        wchar_t query[256]=L"";
+        GetWindowTextW(g_search,query,_countof(query));
+        if(!TaskMatchesListView(task,query))
+            wcsncpy_s(g_activity_reveal_key,_countof(g_activity_reveal_key),key,_TRUNCATE);
+        UpdateScopeLabels();
+        BOOL preserve=g_preserve_popover_refresh;
+        g_preserve_popover_refresh=TRUE;
+        RefreshTaskList();
+        row=ListView_FindItem(g_list,-1,&find);
+        g_preserve_popover_refresh=preserve;
+        UpdateTooltips();
+        InvalidateRect(g_tab_assigned,NULL,FALSE);InvalidateRect(g_tab_reported,NULL,FALSE);
+    }
+    if(row<0)return FALSE;
+    ListView_EnsureVisible(g_list,row,FALSE);
+    wcsncpy_s(g_activity_pulse_key,_countof(g_activity_pulse_key),key,_TRUNCATE);
+    g_activity_pulse_started=GetTickCount64();
+    g_activity_pulse_animated=CommentAnimationEnabled();
+    SetTimer(g_list,TASK_ACTIVITY_PULSE_TIMER,g_activity_pulse_animated?16:TASK_ACTIVITY_PULSE_MS,NULL);
+    InvalidateRect(g_list,NULL,FALSE);
+    return TRUE;
+}
+
 static void OpenWidgetActivity(UINT index)
 {
     if(index>=ActivityRecentCount(&g_activity_feed)||g_update_handoff||g_allow_close)return;
@@ -210,7 +445,8 @@ static void OpenWidgetActivity(UINT index)
     BOOL opened=FALSE;
     if(entry->kind==ACTIVITY_UPDATE){
         OpenMainFromDesktopWidget();OpenWidgetUpdateSettings();opened=TRUE;
-    }else if(entry->kind==ACTIVITY_COMMENT&&entry->reference[0]&&
+    }else if(RevealWidgetIssue(entry->key))opened=TRUE;
+    else if(entry->kind==ACTIVITY_COMMENT&&entry->reference[0]&&
         wcsspn(entry->reference,L"0123456789")==wcslen(entry->reference)){
         wchar_t base[768],url[1024],link[1280];
         if(JiraGetUrl(base,_countof(base))&&BuildTaskUrl(base,entry->key,url,_countof(url))){
@@ -221,20 +457,41 @@ static void OpenWidgetActivity(UINT index)
     }else opened=OpenTaskInJiraFrom(g_desktop_widget,entry->key);
     if(!opened||!entry->unread)return;
     entry->unread=FALSE;g_activity_dirty=TRUE;SaveActivityHistory();
-    InvalidateRect(GetDlgItem(g_desktop_widget,WIDGET_FEED),NULL,FALSE);
+    InvalidateRect(WidgetFeedList(GetDlgItem(g_desktop_widget,WIDGET_FEED)),NULL,FALSE);
     RefreshWidgetUnread();
 }
 
 static LRESULT CALLBACK WidgetFeedProcedure(HWND window,UINT message,WPARAM wp,LPARAM lp,
     UINT_PTR subclass,DWORD_PTR reference)
 {
+    HWND viewport=GetParent(window);
+    if(message==WM_MOUSEWHEEL)return SendMessageW(viewport,message,wp,lp);
+    if(message==WM_LBUTTONDOWN)StopWidgetFeedScroll(viewport);
     if(message==WM_LBUTTONUP){
+        POINT point={GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};
         LRESULT hit=SendMessageW(window,LB_ITEMFROMPOINT,0,lp);
-        if(!HIWORD(hit))OpenWidgetActivity(LOWORD(hit));
+        RECT row,bounds;
+        BOOL on_row=!HIWORD(hit)&&SendMessageW(window,LB_GETITEMRECT,LOWORD(hit),(LPARAM)&row)!=LB_ERR&&PtInRect(&row,point);
+        MapWindowPoints(window,viewport,&point,1);
+        GetClientRect(viewport,&bounds);
+        LRESULT result=DefSubclassProc(window,message,wp,lp);
+        if(on_row&&PtInRect(&bounds,point))OpenWidgetActivity(LOWORD(hit));
+        return result;
     }else if(message==WM_KEYDOWN&&wp==VK_RETURN){
         LRESULT selected=SendMessageW(window,LB_GETCURSEL,0,0);
         if(selected!=LB_ERR)OpenWidgetActivity((UINT)selected);
         return 0;
+    }else if(message==WM_KEYDOWN){
+        StopWidgetFeedScroll(viewport);
+        LRESULT result=DefSubclassProc(window,message,wp,lp);
+        int selected=(int)SendMessageW(window,LB_GETCURSEL,0,0);
+        if(selected!=LB_ERR){
+            RECT bounds;GetClientRect(viewport,&bounds);
+            int row=g_widget_scroll.row_height,position=g_widget_scroll.position;
+            position=max((selected+1)*row-bounds.bottom,min(selected*row,position));
+            PlaceWidgetFeedRows(viewport,position);
+        }
+        return result;
     }
     return DefSubclassProc(window,message,wp,lp);
 }
