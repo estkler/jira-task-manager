@@ -27,7 +27,7 @@
 #include "native_refresh_interval.h"
 #include "native_auto_refresh.h"
 
-#define APP_VERSION L"0.9.119"
+#define APP_VERSION L"0.9.123"
 #define TASK_FOLDER_PATH_CAP 4096
 #define APP_TITLE TASK_MANAGER_TITLE
 #define WM_TRAYICON (WM_APP + 1)
@@ -93,6 +93,7 @@
 #define IDM_MARK_RESET_DIMMED 2371
 #define IDM_MARK_RESET_PINNED 2372
 #define IDM_MARK_RESET_ALL 2373
+#define IDM_CREATE_ISSUE 2374
 #define IDM_BOOKMARK_EDIT 2360
 #define IDM_BOOKMARK_CLEAR 2361
 
@@ -429,6 +430,8 @@ static void RefreshDesktopWidgetTask(void);
 static void UpdateDesktopWidgetTime(void);
 static void RepaintDesktopWidgetTimer(void);
 static void RefreshDesktopWidgetFeed(void);
+static void RefreshDesktopWidgetFolderWarning(void);
+static TaskItem *DesktopWidgetActiveTask(void);
 static void RefreshDesktopWidgetActivityCaption(void);
 static void ShowDesktopWidget(void);
 static void HideDesktopWidget(void);
@@ -450,7 +453,8 @@ static BOOL SubmitCompletionEditor(TransitionInputDialog *dialog);
 static void CompletionCollectClosed(void);
 static void CompletionRefreshEditors(void);
 static int TaskByKey(const wchar_t *key);
-static void ShowTaskMarksResetMenu(POINT screen_point);
+static void ShowTaskListBackgroundMenu(POINT screen_point);
+static void OpenJiraCreateIssue(void);
 static void ToggleQuickTaskMark(int row,NativeTaskMarkStore store);
 static void ApplyTaskMarkDrag(NativeTaskMarkStore store,int first,int last,BOOL value);
 static void StopTaskListDrag(void);
@@ -2312,7 +2316,25 @@ static LRESULT DrawListCustom(NMLVCUSTOMDRAW *custom)
             HBRUSH background = CreateSolidBrush(PanelColor());
             FillRect(custom->nmcd.hdc, &empty, background);
             DeleteObject(background);
-            if(!count)DrawInitialView(custom->nmcd.hdc,empty);
+            if(!count){
+                DrawInitialView(custom->nmcd.hdc,empty);
+                if(g_reported_scope&&!InitialCountsUnknown()&&!CountForTab(g_tab)){
+                    int middle=(empty.top+empty.bottom)/2;
+                    RECT title={empty.left+D(10),middle-D(24),empty.right-D(10),middle};
+                    const wchar_t *label=g_russian?
+                        (g_tab==1?L"Текущих исходящих задач пока нет":g_tab==2?L"Завершённых исходящих задач пока нет":L"Исходящих задач пока нет"):
+                        (g_tab==1?L"No current outgoing issues":g_tab==2?L"No completed outgoing issues":L"No outgoing issues yet");
+                    int saved=SaveDC(custom->nmcd.hdc);
+                    SetBkMode(custom->nmcd.hdc,TRANSPARENT);SetTextColor(custom->nmcd.hdc,MutedColor());
+                    SelectObject(custom->nmcd.hdc,g_font);
+                    DrawTextW(custom->nmcd.hdc,label,-1,&title,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);
+                    RECT hint={title.left,middle+D(2),title.right,middle+D(25)};
+                    SelectObject(custom->nmcd.hdc,g_small_font);
+                    DrawTextW(custom->nmcd.hdc,g_russian?L"ПКМ → Создать задачу":L"Right-click → Create issue",-1,&hint,
+                        DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);
+                    RestoreDC(custom->nmcd.hdc,saved);
+                }
+            }
         }
         return CDRF_DODEFAULT;
     }
@@ -3475,7 +3497,13 @@ static void ShowTaskContextMenu(POINT screen_point)
     int row=-1;
     if(screen_point.x==-1&&screen_point.y==-1){
         row=ListView_GetNextItem(g_list,-1,LVNI_FOCUSED);
-        if(row<0)return;
+        if(row<0){
+            if(g_reported_scope){
+                RECT header;GetWindowRect(ListView_GetHeader(g_list),&header);
+                ShowTaskListBackgroundMenu((POINT){header.left+D(12),header.bottom+D(6)});
+            }
+            return;
+        }
         RECT item;if(!ListView_GetItemRect(g_list,row,&item,LVIR_BOUNDS))return;
         screen_point=(POINT){item.left+D(20),item.top+(item.bottom-item.top)/2};
         ClientToScreen(g_list,&screen_point);
@@ -3487,7 +3515,7 @@ static void ShowTaskContextMenu(POINT screen_point)
             RECT content,head;GetClientRect(g_list,&content);
             GetWindowRect(ListView_GetHeader(g_list),&head);MapWindowPoints(NULL,g_list,(POINT*)&head,2);
             content.top=head.bottom;
-            if(PtInRect(&content,client))ShowTaskMarksResetMenu(screen_point);
+            if(PtInRect(&content,client))ShowTaskListBackgroundMenu(screen_point);
             return;
         }
     }
@@ -5619,6 +5647,24 @@ static void UpdateTooltips(void)
 
 #include "native_bookmark_ui.h"
 
+static void OpenJiraCreateIssue(void)
+{
+    wchar_t base[768],url[1024];
+    JiraConnection parsed={0};
+    if(!JiraGetUrl(base,_countof(base))||!JiraParseUrl(&parsed,base)){
+        OpenSettingsWindow();
+        if(s_window){SettingsTab(0);SetFocus(s_url);}
+        return;
+    }
+    size_t length=wcslen(base);
+    while(length&&base[length-1]==L'/')base[--length]=0;
+    if(swprintf(url,_countof(url),L"%ls/secure/CreateIssue!default.jspa",base)<0)return;
+    if((INT_PTR)ShellExecuteW(g_window,L"open",url,NULL,NULL,SW_SHOWNORMAL)<=32){
+        MessageBoxW(g_window,g_russian?L"Не удалось открыть форму создания задачи в браузере.":
+            L"Could not open the Jira issue creation page in your browser.",APP_TITLE,MB_OK|MB_ICONWARNING);
+    }
+}
+
 static void OpenWidgetUpdateSettings(void)
 {
     OpenSettingsWindow();
@@ -6133,6 +6179,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR command_line, 
         if(HandleTaskFolderNoticeMessage(&message))continue;
         if(HandleCompletionDialogMessage(&message))continue;
         if(u_details&&(message.hwnd==u_details||IsChild(u_details,message.hwnd))&&IsDialogMessageW(u_details,&message))continue;
+        if(g_widget_folder_details&&(message.hwnd==g_widget_folder_details||IsChild(g_widget_folder_details,message.hwnd))&&
+            IsDialogMessageW(g_widget_folder_details,&message))continue;
         if(s_advanced_window&&(message.hwnd==s_advanced_window||IsChild(s_advanced_window,message.hwnd))&&IsDialogMessageW(s_advanced_window,&message))continue;
         if(s_window&&(message.hwnd==s_window||IsChild(s_window,message.hwnd))&&IsDialogMessageW(s_window,&message))continue;
         if(HandleTaskPopoverDialogMessage(&message))continue;

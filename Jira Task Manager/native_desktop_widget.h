@@ -1,6 +1,7 @@
 /* Compact, non-activating companion to the main window. Included by native.c. */
 #include "native_widget_dock.h"
 static HWND g_desktop_widget,g_widget_tooltip;
+static wchar_t g_widget_folder_warning[128];
 static HWINEVENTHOOK g_widget_desktop_hook;
 static BOOL g_widget_feed_open,g_widget_dismissed;
 static BOOL g_widget_system_corners;
@@ -27,10 +28,10 @@ static struct {
     BOOL active,open;
 } g_widget_feed_motion;
 
-enum { WIDGET_OPEN = 1, WIDGET_HIDE, WIDGET_TIMER, WIDGET_EDIT, WIDGET_TASK,WIDGET_BELL,WIDGET_FEED,WIDGET_HISTORY,
+enum { WIDGET_OPEN = 1, WIDGET_HIDE, WIDGET_TIMER, WIDGET_EDIT, WIDGET_TASK,WIDGET_BELL,WIDGET_FEED,WIDGET_HISTORY,WIDGET_FOLDER_WARNING,
     WIDGET_TOP_HEIGHT = 38, WIDGET_TASK_HEIGHT = 30,
     WIDGET_FEED_WIDTH = 342, WIDGET_FEED_HEADER = 35, WIDGET_FEED_ROW = 44, WIDGET_BELL_SPACE=36,
-    WIDGET_HISTORY_WIDTH = 68,
+    WIDGET_HISTORY_WIDTH = 68, WIDGET_FOLDER_WARNING_HEIGHT = WIDGET_FEED_ROW,
     WIDGET_CORNER_DIAMETER = 24, WIDGET_SYSTEM_CORNER_RADIUS = 4,
     WIDGET_FADE_TIMER = 1, WIDGET_FADE_MS = 150, WIDGET_MAGNET_TIMER = 2,
     WIDGET_DESKTOP_TIMER = 3, WIDGET_RECOVERY_TIMER = 4, WIDGET_RECOVERY_DELAY_MS = 120,
@@ -120,7 +121,7 @@ static COLORREF WidgetBorder(void)
     return g_dark?RGB(70,80,97):RGB(203,212,225);
 }
 
-static const TaskItem *DesktopWidgetActiveTask(void)
+static TaskItem *DesktopWidgetActiveTask(void)
 {
     for(int i=0;i<g_task_count;i++){
         if(g_tasks[i].assigned_to_me&&TaskHasActiveAccent(&g_tasks[i]))return &g_tasks[i];
@@ -189,6 +190,8 @@ static void LayoutDesktopWidget(HWND window)
     int caption=body.top+(has_task?task_height:0);
     int history_y=caption+WidgetScale(4),history_height=WidgetScale(WIDGET_FEED_HEADER-8);
     int feed_top=caption+WidgetScale(WIDGET_FEED_HEADER);
+    int warning_top=feed_top;
+    if(g_widget_folder_warning[0])feed_top=caption+WidgetScale(WIDGET_FEED_HEADER+WIDGET_FOLDER_WARNING_HEIGHT);
     UINT hidden=SWP_HIDEWINDOW|SWP_NOMOVE|SWP_NOSIZE;
     BOOL show_feed=g_widget_feed_open&&g_activity_feed.count&&feed_top<body.bottom;
     HWND feed=GetDlgItem(window,WIDGET_FEED);
@@ -207,6 +210,8 @@ static void LayoutDesktopWidget(HWND window)
         {GetDlgItem(window,WIDGET_HISTORY),client.right-WidgetScale(WIDGET_HISTORY_WIDTH+6),history_y,
             WidgetScale(WIDGET_HISTORY_WIDTH),history_height,
             g_widget_feed_open&&history_y+history_height<=body.bottom?SWP_SHOWWINDOW:hidden},
+        {GetDlgItem(window,WIDGET_FOLDER_WARNING),1,warning_top,client.right-2,feed_top-warning_top,
+            g_widget_feed_open&&g_widget_folder_warning[0]&&feed_top<=body.bottom?SWP_SHOWWINDOW:hidden},
         {feed,1,feed_top,client.right-2,body.bottom-feed_top,show_feed?SWP_SHOWWINDOW:hidden},
     };
     UINT flags=SWP_NOACTIVATE|SWP_NOZORDER|(g_widget_feed_motion.active?SWP_NOREDRAW:0);
@@ -324,6 +329,7 @@ static void OpenMainFromDesktopWidget(void)
 static int DesktopWidgetHeight(BOOL has_task,BOOL expanded)
 {
     int body=expanded?WIDGET_FEED_HEADER+(has_task?WIDGET_TASK_HEIGHT:0)+
+        (g_widget_folder_warning[0]?WIDGET_FOLDER_WARNING_HEIGHT:0)+
         WIDGET_FEED_ROW*max(1,min(4,(int)ActivityRecentCount(&g_activity_feed))):0;
     return WidgetScale(WIDGET_TOP_HEIGHT+body);
 }
@@ -488,7 +494,7 @@ static void RefreshDesktopWidgetTask(void)
     HWND button=GetDlgItem(g_desktop_widget,WIDGET_TASK);
     SetWindowTextW(button,DesktopWidgetTaskLabel());
     SetWindowTextW(GetDlgItem(g_desktop_widget,WIDGET_OPEN),g_russian?L"Открыть Jira Tasklet":L"Open Jira Tasklet");
-    RefreshDesktopWidgetLayout(g_desktop_widget);
+    RefreshDesktopWidgetFolderWarning();
     InvalidateRect(button,NULL,FALSE);
     InvalidateRect(GetDlgItem(g_desktop_widget,WIDGET_TIMER),NULL,FALSE);
 }
@@ -929,15 +935,18 @@ static LRESULT CALLBACK DesktopWidgetProcedure(HWND window,UINT message,WPARAM w
             0,0,0,0,window,(HMENU)WIDGET_FEED,g_instance,NULL);
         HWND history=CreateWindowW(L"BUTTON",g_russian?L"История":L"History",WS_CHILD|BS_OWNERDRAW|WS_TABSTOP,
             0,0,0,0,window,(HMENU)WIDGET_HISTORY,g_instance,NULL);
+        HWND warning=CreateWindowW(L"BUTTON",L"",WS_CHILD|WS_TABSTOP|BS_OWNERDRAW,
+            0,0,0,0,window,(HMENU)WIDGET_FOLDER_WARNING,g_instance,NULL);
         HWND edit=CreateWindowExW(0,L"EDIT",L"",WS_CHILD|WS_BORDER|ES_CENTER|ES_AUTOHSCROLL,
             0,0,0,0,window,(HMENU)WIDGET_EDIT,g_instance,NULL);
-        if(!open||!hide||!clock||!task||!bell||!feed||!history||!edit)return -1;
+        if(!open||!hide||!clock||!task||!bell||!feed||!history||!warning||!edit)return -1;
         SetWindowSubclass(open,DesktopWidgetButtonProcedure,1,0);
         SetWindowSubclass(hide,DesktopWidgetButtonProcedure,1,0);
         SetWindowSubclass(clock,DesktopWidgetButtonProcedure,1,0);
         SetWindowSubclass(task,DesktopWidgetButtonProcedure,1,0);
         SetWindowSubclass(bell,DesktopWidgetButtonProcedure,1,0);
         SetWindowSubclass(history,DesktopWidgetButtonProcedure,1,0);
+        SetWindowSubclass(warning,DesktopWidgetButtonProcedure,1,0);
         SetWindowSubclass(feed,WidgetFeedProcedure,1,0);
         SetWindowSubclass(edit,WidgetStartEditProcedure,1,0);
         SendMessageW(edit,EM_SETLIMITTEXT,8,0);
@@ -1011,6 +1020,7 @@ static LRESULT CALLBACK DesktopWidgetProcedure(HWND window,UINT message,WPARAM w
         const DRAWITEMSTRUCT *draw=(const DRAWITEMSTRUCT*)lp;
         if(draw->CtlType==ODT_MENU)DrawNativeMenuItem(draw);
         else if(draw->CtlID==WIDGET_FEED)PaintWidgetFeedRow(draw);
+        else if(draw->CtlID==WIDGET_FOLDER_WARNING)PaintWidgetFolderWarning(draw);
         else PaintWidgetButton(draw);
         return TRUE;
     }
@@ -1038,7 +1048,8 @@ static LRESULT CALLBACK DesktopWidgetProcedure(HWND window,UINT message,WPARAM w
             if(LOWORD(wp)==WIDGET_HIDE)DismissDesktopWidget();
             if(LOWORD(wp)==WIDGET_BELL&&!g_update_handoff)ToggleDesktopWidgetFeed(window);
             if(LOWORD(wp)==WIDGET_TIMER)ToggleWorkdayCountdown();
-            if(LOWORD(wp)==WIDGET_HISTORY)OpenWidgetHistory(window);
+            if(LOWORD(wp)==WIDGET_HISTORY)OpenWidgetDetails(window,FALSE);
+            if(LOWORD(wp)==WIDGET_FOLDER_WARNING&&g_widget_folder_warning[0])OpenWidgetDetails(window,TRUE);
             if(LOWORD(wp)==WIDGET_OPEN||LOWORD(wp)==WIDGET_TASK)OpenMainFromDesktopWidget();
         }
         return 0;

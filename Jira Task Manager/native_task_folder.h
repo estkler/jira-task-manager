@@ -325,29 +325,45 @@ static DWORD WINAPI RunTaskFolderProbe(void *parameter)
     return 0;
 }
 
+static BOOL TaskFolderListVisible(void)
+{
+    return IsWindowVisible(g_list)&&!IsIconic(g_window);
+}
+
+static void AddTaskFolderProbe(TaskFolderProbe **batch,TaskItem *task,ULONGLONG now)
+{
+    const wchar_t *path=TaskFolderPath(task);
+    if(!path||(!task->folder_recheck&&task->folder_checked_at&&now-task->folder_checked_at<TASK_FOLDER_PROBE_INTERVAL_MS))return;
+    if(!*batch)*batch=calloc(1,sizeof(**batch));
+    if(!*batch)return;
+    TaskFolderProbeItem *item=&(*batch)->items[(*batch)->count];
+    item->path=DuplicateWide(path);
+    if(!item->path)return;
+    wcscpy_s(item->key,_countof(item->key),task->key);
+    item->urgent=task->folder_recheck;
+    item->revision=task->folder_revision;
+    item->needs_watch=!task->folder_watch;
+    task->folder_recheck=FALSE;
+    (*batch)->count++;
+}
+
 static void CheckVisibleTaskFolders(void)
 {
-    if(g_task_folder_probe_pending||!IsWindowVisible(g_list)||IsIconic(g_window)||
-        g_refresh_presence.locked||g_refresh_presence.suspended)return;
+    if(g_task_folder_probe_pending||g_refresh_presence.locked||g_refresh_presence.suspended)return;
+    BOOL list_visible=TaskFolderListVisible();
+    TaskItem *active=DesktopWidgetVisible()?DesktopWidgetActiveTask():NULL;
+    if(!list_visible&&!active)return;
     ULONGLONG now=GetTickCount64();
-    int top=ListView_GetTopIndex(g_list),end=min(ListView_GetItemCount(g_list),top+ListView_GetCountPerPage(g_list)+1);
     TaskFolderProbe *probe=NULL;
-    for(int row=top;row<end;row++){
-        int index=TaskIndexAtRow(row);
-        if(index<0||index>=g_task_count)continue;
-        TaskItem *task=&g_tasks[index];
-        const wchar_t *path=TaskFolderPath(task);
-        if(!path||(!task->folder_recheck&&task->folder_checked_at&&now-task->folder_checked_at<TASK_FOLDER_PROBE_INTERVAL_MS))continue;
-        if(!probe){probe=calloc(1,sizeof(*probe));if(!probe)return;}
-        TaskFolderProbeItem *item=&probe->items[probe->count];
-        item->path=DuplicateWide(path);
-        if(!item->path)continue;
-        wcscpy_s(item->key,_countof(item->key),task->key);
-        item->urgent=task->folder_recheck;
-        item->revision=task->folder_revision;
-        item->needs_watch=!task->folder_watch;
-        task->folder_recheck=FALSE;
-        if(++probe->count==TASK_FOLDER_PROBE_CAP)break;
+    if(active)AddTaskFolderProbe(&probe,active,now);
+    if(list_visible){
+        int top=ListView_GetTopIndex(g_list),end=min(ListView_GetItemCount(g_list),top+ListView_GetCountPerPage(g_list)+1);
+        for(int row=top;row<end;row++){
+            int index=TaskIndexAtRow(row);
+            if(index<0||index>=g_task_count||&g_tasks[index]==active)continue;
+            AddTaskFolderProbe(&probe,&g_tasks[index],now);
+            if(probe&&probe->count==TASK_FOLDER_PROBE_CAP)break;
+        }
     }
     if(!probe)return;
     probe->owner=g_window;probe->scope=g_bookmark_identity_generation;
@@ -382,21 +398,29 @@ static void FinishTaskFolderProbe(TaskFolderProbe *probe)
         task->folder_checked_at=GetTickCount64();
     }
     FreeTaskFolderProbe(probe);
-    if(changed){CancelTaskListTip();InvalidateRect(g_list,NULL,FALSE);}
+    if(changed){CancelTaskListTip();InvalidateRect(g_list,NULL,FALSE);RefreshDesktopWidgetFolderWarning();}
+}
+
+static BOOL PollTaskFolderWatch(TaskItem *task)
+{
+    if(!task->folder_watch||WaitForSingleObject(task->folder_watch,0)==WAIT_TIMEOUT)return FALSE;
+    CloseTaskFolderWatch(task);
+    task->folder_recheck=TRUE;
+    return TRUE;
 }
 
 static void TickTaskFolderWatches(void)
 {
-    if(!IsWindowVisible(g_list)||IsIconic(g_window)||g_refresh_presence.locked||g_refresh_presence.suspended)return;
-    int top=ListView_GetTopIndex(g_list),end=min(ListView_GetItemCount(g_list),top+ListView_GetCountPerPage(g_list)+1);
-    BOOL recheck=FALSE;
-    for(int row=top;row<end;row++){
-        int index=TaskIndexAtRow(row);
-        if(index<0||index>=g_task_count)continue;
-        TaskItem *task=&g_tasks[index];
-        if(!task->folder_watch||WaitForSingleObject(task->folder_watch,0)==WAIT_TIMEOUT)continue;
-        CloseTaskFolderWatch(task);
-        task->folder_recheck=TRUE;recheck=TRUE;
+    if(g_refresh_presence.locked||g_refresh_presence.suspended)return;
+    TaskItem *active=DesktopWidgetVisible()?DesktopWidgetActiveTask():NULL;
+    BOOL recheck=active&&PollTaskFolderWatch(active);
+    if(TaskFolderListVisible()){
+        int top=ListView_GetTopIndex(g_list),end=min(ListView_GetItemCount(g_list),top+ListView_GetCountPerPage(g_list)+1);
+        for(int row=top;row<end;row++){
+            int index=TaskIndexAtRow(row);
+            if(index<0||index>=g_task_count||&g_tasks[index]==active)continue;
+            recheck|=PollTaskFolderWatch(&g_tasks[index]);
+        }
     }
     if(recheck)CheckVisibleTaskFolders();
 }
@@ -434,6 +458,7 @@ static BOOL SaveTaskFolder(const wchar_t *issue,const wchar_t *path)
     CloseTaskFolderWatch(task);
     task->folder_path=copy;
     task->folder_loaded=TRUE;
+    BOOL was_unavailable=task->folder_unavailable;
     task->folder_unavailable=FALSE;
     task->folder_shake_started=0;
     task->folder_recheck=path!=NULL;
@@ -444,6 +469,7 @@ static BOOL SaveTaskFolder(const wchar_t *issue,const wchar_t *path)
     if(path)StartTaskFolderReveal(index);
     else if(index==g_folder_reveal.task)StopTaskFolderReveal();
     InvalidateRect(g_list,NULL,FALSE);
+    if(was_unavailable)RefreshDesktopWidgetFolderWarning();
     return TRUE;
 }
 
@@ -458,7 +484,7 @@ static void OpenTaskFolder(int index)
     TaskItem *task=&g_tasks[index];const wchar_t *path=TaskFolderPath(task);
     if(!path)return;
     BOOL exists=TaskFolderExists(path);
-    SetTaskFolderUnavailable(task,!exists);
+    if(SetTaskFolderUnavailable(task,!exists))RefreshDesktopWidgetFolderWarning();
     task->folder_checked_at=GetTickCount64();
     task->folder_revision++;
     CancelTaskListTip();InvalidateRect(g_list,NULL,FALSE);

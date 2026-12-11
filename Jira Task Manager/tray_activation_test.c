@@ -63,7 +63,7 @@ static BOOL TrayNoAccount(void){return FALSE;}
 #undef ShowWindow
 static LRESULT CALLBACK TrayTestMainSubclass(HWND window,UINT message,WPARAM wp,LPARAM lp,
     UINT_PTR id,DWORD_PTR reference){
-    if(message==WM_SIZE||message==WM_SHOWWINDOW)
+    if(message==WM_SIZE||message==WM_SHOWWINDOW||message==WM_TASK_FOLDER_PROBED)
         return WindowProcedure(window,message,wp,lp);
     return DefSubclassProc(window,message,wp,lp);
 }
@@ -348,6 +348,17 @@ static void click_widget_bell(HWND widget){
     AdvanceWidgetFeedMotion(widget,g_widget_feed_motion.started+WIDGET_FEED_ANIMATION_MS);
 }
 
+static void drain_widget_folder_probe(void)
+{
+    ULONGLONG until=GetTickCount64()+4000;
+    while(g_task_folder_probe_pending&&GetTickCount64()<until){
+        MSG message;
+        if(PeekMessageW(&message,g_window,WM_TASK_FOLDER_PROBED,WM_TASK_FOLDER_PROBED,PM_REMOVE))DispatchMessageW(&message);
+        else Sleep(5);
+    }
+    assert(!g_task_folder_probe_pending);
+}
+
 static void desktop_widget_contract(void){
     WindowProcedure(g_window,WM_CLOSE,0,0);
     assert(!g_desktop_widget&&!IsWindowVisible(g_window));
@@ -406,6 +417,55 @@ static void desktop_widget_contract(void){
     assert(IsWindowVisible(feed)&&GetWindowRect(feed,&feed_bounds));
     MapWindowPoints(NULL,widget,(POINT*)&feed_bounds,2);
     assert(task_bounds.bottom<=feed_bounds.top&&"In Progress must be above the notifications");
+    HWND folder_warning=GetDlgItem(widget,WIDGET_FOLDER_WARNING);
+    assert(folder_warning&&"The widget needs a distinct summary for unavailable folders");
+    assert(!IsWindowVisible(folder_warning));
+    wchar_t temporary[MAX_PATH],folder[MAX_PATH];
+    assert(GetTempPathW(MAX_PATH,temporary)&&GetTempFileNameW(temporary,L"wfd",0,folder));
+    assert(DeleteFileW(folder)&&CreateDirectoryW(folder,NULL));
+    tasks[1].folder_loaded=TRUE;tasks[1].folder_path=DuplicateWide(folder);assert(tasks[1].folder_path);
+    assert(!TaskFolderListVisible());
+    CheckVisibleTaskFolders();assert(g_task_folder_probe_pending);drain_widget_folder_probe();
+    assert(tasks[1].folder_watch&&!tasks[1].folder_unavailable);
+    assert(RemoveDirectoryW(folder)&&WaitForSingleObject(tasks[1].folder_watch,2000)==WAIT_OBJECT_0);
+    TickTaskFolderWatches();assert(g_task_folder_probe_pending);drain_widget_folder_probe();
+    assert(tasks[1].folder_unavailable&&IsWindowVisible(folder_warning));
+    GetWindowTextW(folder_warning,label,_countof(label));assert(wcsstr(label,L"DEMO-104"));
+    RECT warning_bounds;
+    GetWindowRect(folder_warning,&warning_bounds);GetWindowRect(feed,&feed_bounds);
+    assert(warning_bounds.bottom<=feed_bounds.top);
+    wchar_t other_folder[TASK_FOLDER_PATH_CAP];
+    assert(!wcscpy_s(other_folder,_countof(other_folder),folder));
+    for(int segment=0;segment<10;segment++)
+        assert(!wcscat_s(other_folder,_countof(other_folder),L"\\another-project-folder-with-a-long-name"));
+    assert(wcslen(other_folder)>MAX_PATH);
+    tasks[0].folder_path=DuplicateWide(other_folder);assert(tasks[0].folder_path);
+    assert(SetTaskFolderUnavailable(&tasks[0],TRUE));RefreshDesktopWidgetFolderWarning();
+    GetWindowTextW(folder_warning,label,_countof(label));assert(wcsstr(label,L" · 2"));
+    assert(g_activity_feed.count==1&&ActivityUnread(&g_activity_feed)==1&&SendMessageW(feed,LB_GETCOUNT,0,0)==1);
+    SendMessageW(folder_warning,BM_CLICK,0,0);
+    HWND details=FindWindowW(L"Tasklet.NotificationHistory",APP_TITLE L" · Недоступные папки");
+    assert(details&&"The folder summary should open a list of the unavailable shortcuts");
+    HWND folders=FindWindowExW(details,NULL,WC_LISTVIEWW,NULL),full_path=FindWindowExW(details,NULL,L"EDIT",NULL);
+    assert(folders&&full_path&&ListView_GetItemCount(folders)==2);
+    assert(GetWindowLongPtrW(full_path,GWL_STYLE)&ES_READONLY);
+    wchar_t text[TASK_FOLDER_PATH_CAP];
+    ListView_GetItemText(folders,0,0,text,_countof(text));assert(!wcscmp(text,L"DEMO-17"));
+    ListView_GetItemText(folders,0,1,text,_countof(text));assert(!wcscmp(text,tasks[0].summary));
+    GetWindowTextW(full_path,text,_countof(text));assert(!wcscmp(text,other_folder));
+    ListView_SetItemState(folders,1,LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);
+    GetWindowTextW(full_path,text,_countof(text));assert(!wcscmp(text,folder));
+    free(tasks[0].folder_path);tasks[0].folder_path=NULL;assert(SetTaskFolderUnavailable(&tasks[0],FALSE));
+    RefreshDesktopWidgetFolderWarning();
+    assert(ListView_GetItemCount(folders)==1);
+    GetWindowTextW(full_path,text,_countof(text));assert(!wcscmp(text,folder));
+    assert(CreateDirectoryW(folder,NULL)&&WaitForSingleObject(tasks[1].folder_watch,2000)==WAIT_OBJECT_0);
+    TickTaskFolderWatches();assert(g_task_folder_probe_pending);drain_widget_folder_probe();
+    assert(!tasks[1].folder_unavailable&&!IsWindowVisible(folder_warning));
+    assert(ListView_GetItemCount(folders)==0&&GetWindowTextLengthW(full_path)==0);
+    DestroyWindow(details);
+    CloseTaskFolderWatch(&tasks[1]);free(tasks[1].folder_path);tasks[1].folder_path=NULL;
+    assert(RemoveDirectoryW(folder));
     g_activity_feed.count=0;
     RefreshDesktopWidgetFeed();
     HWND clock=GetDlgItem(widget,WIDGET_TIMER);

@@ -136,22 +136,25 @@ static void ApplyTaskMarkDrag(NativeTaskMarkStore store,int first,int last,BOOL 
     if(applied)TaskMarksRefresh();else TaskMarkError();
 }
 
-static void ShowTaskMarksResetMenu(POINT point)
+static void ShowTaskListBackgroundMenu(POINT point)
 {
     if(g_bookmarks.editing)return;
     TaskMarkTarget target=TaskMarkCapture(-1);
     const UINT commands[]={IDM_MARK_RESET_FAVORITES,IDM_MARK_RESET_DIMMED,IDM_MARK_RESET_PINNED};
     unsigned available=0;HMENU menu=CreateNativeMenu();
+    BOOL show_create=g_reported_scope;
+    if(show_create)AddNativeMenuItem(menu,MF_STRING,IDM_CREATE_ISSUE,g_russian?L"Создать задачу":L"Create issue");
     for(int i=0;i<_countof(commands);i++){
         int eligible,marked=TaskMarkCounts((NativeTaskMarkStore)i,&target,&eligible);
         if(!marked)continue;
+        if(!available&&show_create)AddNativeMenuItem(menu,MF_SEPARATOR,0,NULL);
         available|=1u<<i;
         const wchar_t *title=i==TASK_MARK_DIMMED?(g_russian?L"Снять приглушение":L"Clear dimming"):
             i==TASK_MARK_PINNED?(g_russian?L"Снять закрепление":L"Clear pins"):TaskMarkLabel(TASK_MARK_BOOKMARKS,TRUE);
         wchar_t label[96];swprintf(label,_countof(label),L"%ls (%d)",title,marked);
         AddNativeMenuItem(menu,MF_STRING,commands[i],label);
     }
-    if(!available){DestroyNativeMenu(menu);free(target.keys.keys);return;}
+    if(!available&&!show_create){DestroyNativeMenu(menu);free(target.keys.keys);return;}
     if(available&(available-1)){
         AddNativeMenuItem(menu,MF_SEPARATOR,0,NULL);
         AddNativeMenuItem(menu,MF_STRING,IDM_MARK_RESET_ALL,g_russian?L"Сбросить все отметки…":L"Clear all marks…");
@@ -159,6 +162,11 @@ static void ShowTaskMarksResetMenu(POINT point)
     MarkNativeMenuPlain(menu);
     UINT command=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON,point.x,point.y,0,g_window,NULL);
     DestroyNativeMenu(menu);
+    if(command==IDM_CREATE_ISSUE&&show_create){
+        free(target.keys.keys);
+        OpenJiraCreateIssue();
+        return;
+    }
     unsigned requested=0;
     for(int i=0;i<_countof(commands);i++)if(command==commands[i])requested=1u<<i;
     if(command==IDM_MARK_RESET_ALL&&TaskMarkTargetCurrent(&target)&&

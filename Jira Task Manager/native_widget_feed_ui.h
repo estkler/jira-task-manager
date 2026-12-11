@@ -25,6 +25,11 @@ static void WidgetFormatTime(ULONGLONG ticks,wchar_t *text,size_t capacity,BOOL 
     else swprintf(text,capacity,L"%02u.%02u %02u:%02u",local.wDay,local.wMonth,local.wHour,local.wMinute);
 }
 
+static BOOL WidgetFolderUnavailable(const TaskItem *task)
+{
+    return task->folder_unavailable&&task->folder_path&&!IsDoneStatus(task->status);
+}
+
 #include "native_widget_history_ui.h"
 
 static void WidgetFill(HDC dc,RECT bounds,COLORREF color)
@@ -61,50 +66,74 @@ static void PaintWidgetFeedHeader(HDC dc,RECT client)
     }
     if(!g_activity_feed.count){
         OffsetRect(&bounds,0,WidgetScale(WIDGET_FEED_HEADER));
+        if(g_widget_folder_warning[0])OffsetRect(&bounds,0,
+            WidgetScale(WIDGET_FEED_HEADER+WIDGET_FOLDER_WARNING_HEIGHT)-WidgetScale(WIDGET_FEED_HEADER));
         SelectObject(dc,g_desktop_widget_task_font);SetTextColor(dc,MutedColor());
-        DrawTextW(dc,g_russian?L"Пока нет уведомлений":L"No notifications yet",-1,&bounds,DT_SINGLELINE|DT_VCENTER|DT_NOPREFIX);
+        const wchar_t *empty=g_widget_folder_warning[0]?
+            (g_russian?L"Пока нет уведомлений Jira":L"No Jira notifications yet"):
+            (g_russian?L"Пока нет уведомлений":L"No notifications yet");
+        DrawTextW(dc,empty,-1,&bounds,DT_SINGLELINE|DT_VCENTER|DT_NOPREFIX);
     }
     RestoreDC(dc,saved);
 }
 
-static void PaintWidgetFeedRow(const DRAWITEMSTRUCT *draw)
+static void PaintWidgetNotificationRow(HDC dc,RECT row,BOOL highlighted,const wchar_t *title,
+    const wchar_t *description,const wchar_t *timestamp,BOOL unread)
 {
-    if(draw->itemID>=ActivityRecentCount(&g_activity_feed))return;
-    const ActivityEntry *entry=&g_activity_feed.entries[draw->itemID];
-    HDC dc=draw->hDC;
-    RECT row=draw->rcItem;
-    COLORREF background=draw->itemState&ODS_SELECTED?WidgetHoverColor():PanelColor();
-    WidgetFill(dc,row,background);
+    WidgetFill(dc,row,highlighted?WidgetHoverColor():PanelColor());
     WidgetFill(dc,(RECT){row.left,row.bottom-1,row.right,row.bottom},WidgetBorder());
     SetBkMode(dc,TRANSPARENT);
     HGDIOBJ font=SelectObject(dc,g_desktop_widget_status_font);
-    RECT time={row.right-WidgetScale(89),row.top+WidgetScale(6),row.right-WidgetScale(13),row.bottom};
-    wchar_t timestamp[32];
-    WidgetFormatTime(ActivityTime(entry),timestamp,_countof(timestamp),FALSE);
-    SetTextColor(dc,MutedColor());
-    DrawTextW(dc,timestamp,-1,&time,DT_TOP|DT_RIGHT|DT_SINGLELINE|DT_NOPREFIX);
-    if(!entry->occurred){
-        time.top+=WidgetScale(15);
-        DrawTextW(dc,g_russian?L"обнаружено":L"detected",-1,&time,DT_TOP|DT_RIGHT|DT_SINGLELINE|DT_NOPREFIX);
+    int right=row.right-WidgetScale(30);
+    if(timestamp){
+        RECT time={row.right-WidgetScale(89),row.top+WidgetScale(6),row.right-WidgetScale(13),row.bottom};
+        SetTextColor(dc,MutedColor());
+        DrawTextW(dc,timestamp,-1,&time,DT_TOP|DT_RIGHT|DT_SINGLELINE|DT_NOPREFIX);
+        right=time.left-WidgetScale(3);
+    }else{
+        int x=row.right-WidgetScale(15),y=(row.top+row.bottom)/2,arm=WidgetScale(4);
+        POINT arrow[]={{x-arm,y-arm},{x,y},{x-arm,y+arm}};
+        HPEN pen=CreatePen(PS_SOLID,max(1,WidgetScale(1)),MutedColor());
+        HGDIOBJ previous=SelectObject(dc,pen);
+        Polyline(dc,arrow,_countof(arrow));
+        SelectObject(dc,previous);DeleteObject(pen);
     }
-    if(entry->unread){
+    if(unread){
         HBRUSH dot=CreateSolidBrush(AccentColor());
         HGDIOBJ old_brush=SelectObject(dc,dot),old_pen=SelectObject(dc,GetStockObject(NULL_PEN));
         int x=row.right-WidgetScale(9),y=row.top+WidgetScale(10),size=WidgetScale(5);
         Ellipse(dc,x,y,x+size,y+size);
         SelectObject(dc,old_brush);SelectObject(dc,old_pen);DeleteObject(dot);
     }
-    RECT title={row.left+WidgetScale(10),row.top+WidgetScale(5),time.left-WidgetScale(3),row.bottom};
+    RECT text={row.left+WidgetScale(10),row.top+WidgetScale(5),right,row.bottom};
     SelectObject(dc,g_desktop_widget_task_font);SetTextColor(dc,TextColor());
-    DrawTextW(dc,WidgetEventTitle(entry->kind),-1,&title,DT_TOP|DT_SINGLELINE|DT_NOPREFIX|DT_END_ELLIPSIS);
-    RECT detail=title;detail.top+=WidgetScale(18);
+    DrawTextW(dc,title,-1,&text,DT_TOP|DT_SINGLELINE|DT_NOPREFIX|DT_END_ELLIPSIS);
+    text.top+=WidgetScale(18);
+    SetTextColor(dc,MutedColor());SelectObject(dc,g_desktop_widget_status_font);
+    DrawTextW(dc,description,-1,&text,DT_TOP|DT_SINGLELINE|DT_NOPREFIX|DT_END_ELLIPSIS);
+    SelectObject(dc,font);
+}
+
+static void PaintWidgetFolderWarning(const DRAWITEMSTRUCT *draw)
+{
+    POINT cursor;
+    BOOL hover=GetCursorPos(&cursor)&&ScreenToClient(draw->hwndItem,&cursor)&&PtInRect(&draw->rcItem,cursor);
+    PaintWidgetNotificationRow(draw->hDC,draw->rcItem,hover||(draw->itemState&(ODS_SELECTED|ODS_FOCUS)),
+        g_widget_folder_warning,g_russian?L"Показать задачи и пути":L"Show issues and paths",NULL,FALSE);
+}
+
+static void PaintWidgetFeedRow(const DRAWITEMSTRUCT *draw)
+{
+    if(draw->itemID>=ActivityRecentCount(&g_activity_feed))return;
+    const ActivityEntry *entry=&g_activity_feed.entries[draw->itemID];
+    wchar_t timestamp[32];
+    WidgetFormatTime(ActivityTime(entry),timestamp,_countof(timestamp),FALSE);
     wchar_t description[290];
     if(entry->kind==ACTIVITY_UPDATE)
         swprintf(description,_countof(description),g_russian?L"Версия %ls":L"Version %ls",entry->reference);
     else swprintf(description,_countof(description),L"%ls · %ls",entry->key,entry->detail);
-    SetTextColor(dc,MutedColor());SelectObject(dc,g_desktop_widget_status_font);
-    DrawTextW(dc,description,-1,&detail,DT_TOP|DT_SINGLELINE|DT_NOPREFIX|DT_END_ELLIPSIS);
-    SelectObject(dc,font);
+    PaintWidgetNotificationRow(draw->hDC,draw->rcItem,(draw->itemState&ODS_SELECTED)!=0,
+        WidgetEventTitle(entry->kind),description,timestamp,entry->unread);
 }
 
 static void RefreshDesktopWidgetActivityCaption(void)
@@ -115,11 +144,40 @@ static void RefreshDesktopWidgetActivityCaption(void)
 static void RefreshWidgetUnread(void)
 {
     HWND bell=GetDlgItem(g_desktop_widget,WIDGET_BELL);
-    wchar_t label[80];
+    wchar_t label[200];
     swprintf(label,_countof(label),g_russian?L"Уведомления · %u непрочитанных":L"Notifications · %u unread",
         ActivityUnread(&g_activity_feed));
+    if(g_widget_folder_warning[0]){
+        wcscat_s(label,_countof(label),L" · ");
+        wcscat_s(label,_countof(label),g_widget_folder_warning);
+    }
     SetWindowTextW(bell,label);
     InvalidateRect(bell,NULL,FALSE);
+}
+
+static void RefreshDesktopWidgetFolderWarning(void)
+{
+    if(!g_desktop_widget)return;
+    const wchar_t *key=NULL;
+    int count=0;
+    for(int i=0;i<g_task_count;i++){
+        const TaskItem *task=&g_tasks[i];
+        if(WidgetFolderUnavailable(task)){
+            key=task->key;count++;
+        }
+    }
+    g_widget_folder_warning[0]=0;
+    if(count==1)swprintf(g_widget_folder_warning,_countof(g_widget_folder_warning),
+        g_russian?L"Папка недоступна · %ls":L"Folder unavailable · %ls",key);
+    else if(count>1)swprintf(g_widget_folder_warning,_countof(g_widget_folder_warning),
+        g_russian?L"Недоступные папки · %d":L"Unavailable folders · %d",count);
+    HWND warning=GetDlgItem(g_desktop_widget,WIDGET_FOLDER_WARNING);
+    SetWindowTextW(warning,g_widget_folder_warning);
+    InvalidateRect(warning,NULL,FALSE);
+    RefreshWidgetFolderDetailsRows();
+    RefreshWidgetUnread();
+    RefreshDesktopWidgetLayout(g_desktop_widget);
+    RefreshDesktopWidgetActivityCaption();
 }
 
 static void RefreshDesktopWidgetFeed(void)
@@ -199,6 +257,14 @@ static void PaintWidgetBell(HDC dc,RECT bounds)
     MoveToEx(dc,x+WidgetScale(5),y+WidgetScale(14),NULL);
     LineTo(dc,x+WidgetScale(9),y+WidgetScale(14));
     SelectObject(dc,old_pen);DeleteObject(pen);
+    if(g_widget_folder_warning[0]){
+        COLORREF ink,fill;TaskFolderWarningColors(&ink,&fill);
+        int dot=x+WidgetScale(12),size=WidgetScale(4);
+        HGDIOBJ brush=SelectObject(dc,GetStockObject(DC_BRUSH));
+        old_pen=SelectObject(dc,GetStockObject(NULL_PEN));
+        SetDCBrushColor(dc,ink);Ellipse(dc,dot,y,dot+size,y+size);
+        SelectObject(dc,old_pen);SelectObject(dc,brush);
+    }
     if(!unread)return;
     int badge_left=x+bell_width+gap;
     RECT badge={badge_left,y,badge_left+badge_width,y+WidgetScale(16)};

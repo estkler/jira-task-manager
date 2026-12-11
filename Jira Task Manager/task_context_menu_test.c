@@ -1,4 +1,5 @@
 #include <windows.h>
+#include <shellapi.h>
 #include <assert.h>
 #include <stdio.h>
 #include <wchar.h>
@@ -45,6 +46,12 @@ static BOOL FixtureUrl(wchar_t *url,size_t capacity){
 static UINT menu_command;
 static BOOL expect_link_enabled=TRUE;
 static int menu_count;
+static BOOL expect_create_menu;
+static wchar_t opened_issue_form[1024];
+static HINSTANCE WINAPI FixtureShellExecute(HWND owner,LPCWSTR action,LPCWSTR file,LPCWSTR args,LPCWSTR directory,INT show){
+    assert(owner&&action&&!wcscmp(action,L"open")&&!args&&!directory&&show==SW_SHOWNORMAL);
+    wcscpy_s(opened_issue_form,_countof(opened_issue_form),file);return (HINSTANCE)33;
+}
 static void (*during_menu)(void);
 static BOOL WINAPI FixtureTrackPopupMenu(HMENU,UINT,int,int,int,HWND,const RECT*);
 #define GlobalAlloc FixtureGlobalAlloc
@@ -57,11 +64,19 @@ static BOOL WINAPI FixtureTrackPopupMenu(HMENU,UINT,int,int,int,HWND,const RECT*
 #define MessageBoxW FixtureMessageBox
 #define SetForegroundWindow FixtureForeground
 #define JiraGetUrl FixtureUrl
+#define ShellExecuteW FixtureShellExecute
 #define TrackPopupMenu FixtureTrackPopupMenu
 #include "native.c"
 
 static BOOL WINAPI FixtureTrackPopupMenu(HMENU menu,UINT flags,int x,int y,int reserved,HWND owner,const RECT *rect){
     (void)x;(void)y;(void)reserved;(void)rect;assert(owner==g_window&&(flags&TPM_RETURNCMD));menu_count++;
+    if(expect_create_menu){
+        MENUITEMINFOW info={.cbSize=sizeof(info),.fMask=MIIM_DATA|MIIM_ID};
+        assert(GetMenuItemInfoW(menu,0,TRUE,&info)&&info.wID==2374);
+        PopupItem *item=(PopupItem*)info.dwItemData;
+        assert(item&&item->plain&&!wcscmp(item->text,g_russian?L"Создать задачу":L"Create issue"));
+        return info.wID;
+    }
     const UINT commands[]={2353,2354};
     const wchar_t *labels[2][2]={{L"Copy task title",L"Copy task link"},{L"Копировать название",L"Копировать ссылку"}};
     for(int i=0;i<2;i++){
@@ -150,6 +165,18 @@ int main(void){
         during_menu=ReplaceTasksDuringMenu;CopyAt(action,clicked);during_menu=NULL;
         assert(!wcscmp(copied,action==2353?L"Original title":L"https://jira.example.test/jira/browse/TEST-2"));
     }
-    ResetClipboardFixture();g_tasks=NULL;g_task_count=0;DestroyWindow(window);
+    ResetClipboardFixture();fixture_url=L"https://jira.example.test/jira/";
+    TaskItem outgoing={.key=L"TEST-24",.summary=L"Outgoing task",.status=STATUS_TODO,.reported_by_me=TRUE};
+    g_tasks=&outgoing;g_task_count=1;RefreshTaskList();
+    RECT body;GetClientRect(g_list,&body);POINT space={D(20),body.bottom-D(12)};ClientToScreen(g_list,&space);
+    menus=menu_count;ShowTaskContextMenu(space);assert(menu_count==menus&&!opened_issue_form[0]);
+    g_reported_scope=TRUE;RefreshTaskList();expect_create_menu=TRUE;
+    assert(!GetDlgItem(g_window,1049)&&"Create belongs only to the outgoing context menu");
+    g_russian=TRUE;ShowTaskContextMenu(space);
+    assert(menu_count==menus+1&&!wcscmp(opened_issue_form,L"https://jira.example.test/jira/secure/CreateIssue!default.jspa"));
+    g_russian=FALSE;g_tasks=NULL;g_task_count=0;RefreshTaskList();opened_issue_form[0]=0;
+    ShowTaskContextMenu((POINT){-1,-1});
+    assert(menu_count==menus+2&&!wcscmp(opened_issue_form,L"https://jira.example.test/jira/secure/CreateIssue!default.jspa"));
+    DestroyWindow(window);
     puts("Task copy context menu passed (clipboard isolated)");return 0;
 }
