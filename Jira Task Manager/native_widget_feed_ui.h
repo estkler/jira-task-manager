@@ -4,7 +4,7 @@ static const wchar_t *WidgetEventTitle(ActivityKind kind)
     case ACTIVITY_TASK:return g_russian?L"Новая задача":L"New task";
     case ACTIVITY_COMMENT:return g_russian?L"Новый комментарий":L"New comment";
     case ACTIVITY_STATUS:return g_russian?L"Статус изменён":L"Status changed";
-    default:return g_russian?L"Доступно обновление Tasklet":L"Tasklet update available";
+    default:return g_russian?L"Приложение":L"Application";
     }
 }
 
@@ -30,17 +30,65 @@ static BOOL WidgetFolderUnavailable(const TaskItem *task)
     return task->folder_unavailable&&task->folder_path&&!IsDoneStatus(task->status);
 }
 
+static void WidgetActivityDetail(const ActivityEntry *entry,wchar_t *text,size_t capacity,BOOL history)
+{
+    if(entry->kind!=ACTIVITY_UPDATE){
+        swprintf(text,capacity,L"%ls%ls%ls",entry->key,entry->detail[0]?L" · ":L"",entry->detail);
+        return;
+    }
+    BOOL installed=history&&!wcscmp(entry->reference,APP_VERSION);
+    const wchar_t *format=installed?(g_russian?L"Установлена версия %ls":L"Version %ls installed"):
+        history?(g_russian?L"Была доступна версия %ls":L"Version %ls was available"):
+        (g_russian?L"Доступно обновление до %ls":L"Update available · %ls");
+    swprintf(text,capacity,format,entry->reference);
+}
+
+static BOOL ActivateWidgetActivity(HWND owner,UINT index);
+static void WidgetFill(HDC dc,RECT bounds,COLORREF color);
 #include "native_widget_history_ui.h"
 
 enum { WIDGET_SCROLL_TIMER=1,WIDGET_SCROLL_MS=180,WIDGET_SCROLLBAR=20 };
+enum { WIDGET_FEED_CLICK_TIMER=2,WIDGET_FEED_CLICK_MS=850 };
 static struct {
     int position,from,target,limit,row_height,wheel_remainder,thumb_grab;
     ULONGLONG started;
     BOOL running;
 } g_widget_scroll;
+static struct {
+    UINT row;
+    ULONGLONG started;
+    BOOL animated;
+} g_widget_feed_click;
 
 static HWND WidgetFeedList(HWND viewport){return GetDlgItem(viewport,WIDGET_FEED);}
 static void MoveWidgetFeedScroll(HWND viewport,int target,BOOL animated);
+
+static void RedrawWidgetFeedClick(HWND viewport)
+{
+    HWND list=WidgetFeedList(viewport);
+    RECT row;
+    if(list&&SendMessageW(list,LB_GETITEMRECT,g_widget_feed_click.row,(LPARAM)&row)!=LB_ERR)
+        InvalidateRect(list,&row,FALSE);
+}
+
+static void ClearWidgetFeedClick(HWND viewport)
+{
+    if(!g_widget_feed_click.started)return;
+    g_widget_feed_click.started=0;
+    KillTimer(viewport,WIDGET_FEED_CLICK_TIMER);
+    RedrawWidgetFeedClick(viewport);
+}
+
+static void PlayWidgetFeedClick(HWND viewport,UINT row)
+{
+    ClearWidgetFeedClick(viewport);
+    g_widget_feed_click.row=row;
+    g_widget_feed_click.started=GetTickCount64();
+    g_widget_feed_click.animated=CommentAnimationEnabled();
+    SetTimer(viewport,WIDGET_FEED_CLICK_TIMER,g_widget_feed_click.animated?16:WIDGET_FEED_CLICK_MS,NULL);
+    RedrawWidgetFeedClick(viewport);
+    UpdateWindow(WidgetFeedList(viewport));
+}
 
 static RECT WidgetFeedScrollThumb(RECT bounds)
 {
@@ -186,6 +234,13 @@ static LRESULT CALLBACK WidgetFeedViewportProcedure(HWND window,UINT message,WPA
     switch(message){
     case WM_TIMER:
         if(wp==WIDGET_SCROLL_TIMER){AdvanceWidgetFeedScroll(window,GetTickCount64());return 0;}
+        if(wp==WIDGET_FEED_CLICK_TIMER){
+            if(g_widget_feed_click.started){
+                if(GetTickCount64()-g_widget_feed_click.started>=WIDGET_FEED_CLICK_MS)ClearWidgetFeedClick(window);
+                else RedrawWidgetFeedClick(window);
+            }
+            return 0;
+        }
         break;
     case WM_MOUSEWHEEL:{
         UINT lines=3;
@@ -218,9 +273,10 @@ static LRESULT CALLBACK WidgetFeedViewportProcedure(HWND window,UINT message,WPA
         return 0;
     }
     case WM_DRAWITEM:case WM_CTLCOLORLISTBOX:return SendMessageW(GetParent(window),message,wp,lp);
-    case WM_SHOWWINDOW:if(!wp)StopWidgetFeedScroll(window);break;
+    case WM_SHOWWINDOW:if(!wp){StopWidgetFeedScroll(window);ClearWidgetFeedClick(window);}break;
     case WM_NCDESTROY:
         StopWidgetFeedScroll(window);
+        ClearWidgetFeedClick(window);
         memset(&g_widget_scroll,0,sizeof(g_widget_scroll));
         RemoveWindowSubclass(window,WidgetFeedViewportProcedure,subclass);
         break;
@@ -248,6 +304,15 @@ static void PaintWidgetFeedHeader(HDC dc,RECT client)
     RECT bounds={WidgetScale(10),top,client.right-WidgetScale(10),top+WidgetScale(WIDGET_FEED_HEADER)};
     SetBkMode(dc,TRANSPARENT);
     SelectObject(dc,g_desktop_widget_task_font);
+    if(!g_widget_activity_count){
+        bounds.right-=WidgetScale(WIDGET_HISTORY_WIDTH+4);
+        SetTextColor(dc,MutedColor());
+        const wchar_t *empty=g_activity_load_failed?(g_russian?L"История недоступна":L"History unavailable"):
+            (g_russian?L"✓  Новых уведомлений нет":L"✓  No new notifications");
+        DrawTextW(dc,empty,-1,&bounds,DT_SINGLELINE|DT_VCENTER|DT_NOPREFIX|DT_END_ELLIPSIS);
+        RestoreDC(dc,saved);
+        return;
+    }
     SetTextColor(dc,TextColor());
     DrawTextW(dc,g_russian?L"Уведомления":L"Notifications",-1,&bounds,DT_SINGLELINE|DT_VCENTER|DT_NOPREFIX);
     wchar_t time[32],label[80];
@@ -260,23 +325,18 @@ static void PaintWidgetFeedHeader(HDC dc,RECT client)
         if(checked.left<checked.right)
             DrawTextW(dc,label,-1,&checked,DT_RIGHT|DT_SINGLELINE|DT_VCENTER|DT_NOPREFIX|DT_END_ELLIPSIS);
     }
-    if(!g_activity_feed.count){
-        OffsetRect(&bounds,0,WidgetScale(WIDGET_FEED_HEADER));
-        if(g_widget_folder_warning[0])OffsetRect(&bounds,0,
-            WidgetScale(WIDGET_FEED_HEADER+WIDGET_FOLDER_WARNING_HEIGHT)-WidgetScale(WIDGET_FEED_HEADER));
-        SelectObject(dc,g_desktop_widget_task_font);SetTextColor(dc,MutedColor());
-        const wchar_t *empty=g_widget_folder_warning[0]?
-            (g_russian?L"Пока нет уведомлений Jira":L"No Jira notifications yet"):
-            (g_russian?L"Пока нет уведомлений":L"No notifications yet");
-        DrawTextW(dc,empty,-1,&bounds,DT_SINGLELINE|DT_VCENTER|DT_NOPREFIX);
-    }
     RestoreDC(dc,saved);
 }
 
 static void PaintWidgetNotificationRow(HDC dc,RECT row,BOOL highlighted,const wchar_t *title,
-    const wchar_t *description,const wchar_t *timestamp,BOOL unread)
+    const wchar_t *description,const wchar_t *timestamp,BOOL unread,double feedback)
 {
-    WidgetFill(dc,row,highlighted?WidgetHoverColor():PanelColor());
+    COLORREF background=highlighted?WidgetHoverColor():PanelColor();
+    WidgetFill(dc,row,ProgressBlend(background,AccentColor(),feedback*0.24));
+    if(feedback>0){
+        RECT edge={row.left,row.top,row.left+WidgetScale(3),row.bottom-1};
+        WidgetFill(dc,edge,ProgressBlend(background,AccentColor(),feedback));
+    }
     WidgetFill(dc,(RECT){row.left,row.bottom-1,row.right,row.bottom},WidgetBorder());
     SetBkMode(dc,TRANSPARENT);
     HGDIOBJ font=SelectObject(dc,g_desktop_widget_status_font);
@@ -315,21 +375,27 @@ static void PaintWidgetFolderWarning(const DRAWITEMSTRUCT *draw)
     POINT cursor;
     BOOL hover=GetCursorPos(&cursor)&&ScreenToClient(draw->hwndItem,&cursor)&&PtInRect(&draw->rcItem,cursor);
     PaintWidgetNotificationRow(draw->hDC,draw->rcItem,hover||(draw->itemState&(ODS_SELECTED|ODS_FOCUS)),
-        g_widget_folder_warning,g_russian?L"Показать задачи и пути":L"Show issues and paths",NULL,FALSE);
+        g_widget_folder_warning,g_russian?L"Показать задачи и пути":L"Show issues and paths",NULL,FALSE,0);
 }
 
 static void PaintWidgetFeedRow(const DRAWITEMSTRUCT *draw)
 {
-    if(draw->itemID>=ActivityRecentCount(&g_activity_feed))return;
-    const ActivityEntry *entry=&g_activity_feed.entries[draw->itemID];
+    if(draw->itemID>=g_widget_activity_count)return;
+    const ActivityEntry *entry=&g_activity_feed.entries[g_widget_activity_rows[draw->itemID]];
     wchar_t timestamp[32];
     WidgetFormatTime(ActivityTime(entry),timestamp,_countof(timestamp),FALSE);
     wchar_t description[290];
-    if(entry->kind==ACTIVITY_UPDATE)
-        swprintf(description,_countof(description),g_russian?L"Версия %ls":L"Version %ls",entry->reference);
-    else swprintf(description,_countof(description),L"%ls · %ls",entry->key,entry->detail);
+    WidgetActivityDetail(entry,description,_countof(description),FALSE);
+    double feedback=0;
+    if(g_widget_feed_click.started&&draw->itemID==g_widget_feed_click.row){
+        ULONGLONG elapsed=GetTickCount64()-g_widget_feed_click.started;
+        if(elapsed<WIDGET_FEED_CLICK_MS){
+            double fade=min(1.0,(WIDGET_FEED_CLICK_MS-elapsed)/650.0);
+            feedback=g_widget_feed_click.animated?fade*fade:1;
+        }
+    }
     PaintWidgetNotificationRow(draw->hDC,draw->rcItem,(draw->itemState&ODS_SELECTED)!=0,
-        WidgetEventTitle(entry->kind),description,timestamp,entry->unread);
+        WidgetEventTitle(entry->kind),description,timestamp,entry->unread,feedback);
 }
 
 static void RefreshDesktopWidgetActivityCaption(void)
@@ -342,7 +408,7 @@ static void RefreshWidgetUnread(void)
     HWND bell=GetDlgItem(g_desktop_widget,WIDGET_BELL);
     wchar_t label[200];
     swprintf(label,_countof(label),g_russian?L"Уведомления · %u непрочитанных":L"Notifications · %u unread",
-        ActivityUnread(&g_activity_feed));
+        g_widget_activity_count);
     if(g_widget_folder_warning[0]){
         wcscat_s(label,_countof(label),L" · ");
         wcscat_s(label,_countof(label),g_widget_folder_warning);
@@ -370,7 +436,6 @@ static void RefreshDesktopWidgetFolderWarning(void)
     HWND warning=GetDlgItem(g_desktop_widget,WIDGET_FOLDER_WARNING);
     SetWindowTextW(warning,g_widget_folder_warning);
     InvalidateRect(warning,NULL,FALSE);
-    RefreshWidgetFolderDetailsRows();
     RefreshWidgetUnread();
     RefreshDesktopWidgetLayout(g_desktop_widget);
     RefreshDesktopWidgetActivityCaption();
@@ -378,6 +443,7 @@ static void RefreshDesktopWidgetFolderWarning(void)
 
 static void RefreshDesktopWidgetFeed(void)
 {
+    ProjectWidgetActivity();
     RefreshWidgetHistoryRows();
     if(!g_desktop_widget)return;
     RefreshWidgetUnread();
@@ -385,13 +451,14 @@ static void RefreshDesktopWidgetFeed(void)
     HWND viewport=GetDlgItem(g_desktop_widget,WIDGET_FEED),list=WidgetFeedList(viewport);
     BOOL visible=IsWindowVisible(list);
     StopWidgetFeedScroll(viewport);
+    ClearWidgetFeedClick(viewport);
     if(visible)SendMessageW(list,WM_SETREDRAW,FALSE,0);
     SendMessageW(list,LB_RESETCONTENT,0,0);
-    for(UINT i=0;i<ActivityRecentCount(&g_activity_feed);i++){
-        const ActivityEntry *entry=&g_activity_feed.entries[i];
-        wchar_t item[360];
-        swprintf(item,_countof(item),L"%ls · %ls · %ls",WidgetEventTitle(entry->kind),
-            entry->kind==ACTIVITY_UPDATE?entry->reference:entry->key,entry->detail);
+    for(UINT i=0;i<g_widget_activity_count;i++){
+        const ActivityEntry *entry=&g_activity_feed.entries[g_widget_activity_rows[i]];
+        wchar_t item[360],detail[292];
+        WidgetActivityDetail(entry,detail,_countof(detail),FALSE);
+        swprintf(item,_countof(item),L"%ls · %ls",WidgetEventTitle(entry->kind),detail);
         SendMessageW(list,LB_ADDSTRING,0,(LPARAM)item);
     }
     if(visible)SendMessageW(list,WM_SETREDRAW,TRUE,0);
@@ -438,27 +505,46 @@ static BOOL RevealWidgetIssue(const wchar_t *key)
     return TRUE;
 }
 
-static void OpenWidgetActivity(UINT index)
+static BOOL ActivateWidgetActivity(HWND owner,UINT index)
 {
-    if(index>=ActivityRecentCount(&g_activity_feed)||g_update_handoff||g_allow_close)return;
+    if(index>=g_activity_feed.count||g_update_handoff||g_allow_close)return FALSE;
     ActivityEntry *entry=&g_activity_feed.entries[index];
     BOOL opened=FALSE;
     if(entry->kind==ACTIVITY_UPDATE){
-        OpenMainFromDesktopWidget();OpenWidgetUpdateSettings();opened=TRUE;
-    }else if(RevealWidgetIssue(entry->key))opened=TRUE;
+        OpenMainFromDesktopWidget();opened=OpenWidgetUpdateSettings(entry->reference);
+    }else if(RevealWidgetIssue(entry->key)){
+        opened=TRUE;
+        int task=TaskByKey(entry->key);
+        if(entry->kind==ACTIVITY_TASK)MarkTaskSeen(task);
+        if(entry->kind==ACTIVITY_COMMENT&&task>=0&&
+            !(g_popover.window&&g_popover.kind==1&&!_wcsicmp(g_popover.key,entry->key))){
+            LVFINDINFOW find={.flags=LVFI_PARAM,.lParam=task};
+            int row=ListView_FindItem(g_list,-1,&find);
+            RECT anchor;
+            if(row>=0&&TaskPopoverAnchorForRow(row,1,&anchor))OpenTaskPopover(task,1,anchor);
+        }
+    }
     else if(entry->kind==ACTIVITY_COMMENT&&entry->reference[0]&&
         wcsspn(entry->reference,L"0123456789")==wcslen(entry->reference)){
         wchar_t base[768],url[1024],link[1280];
         if(JiraGetUrl(base,_countof(base))&&BuildTaskUrl(base,entry->key,url,_countof(url))){
             int length=swprintf(link,_countof(link),L"%ls?focusedCommentId=%ls#comment-%ls",url,entry->reference,entry->reference);
             if(length>0&&length<_countof(link))
-                opened=(INT_PTR)ShellExecuteW(g_desktop_widget,L"open",link,NULL,NULL,SW_SHOWNORMAL)>32;
+                opened=(INT_PTR)ShellExecuteW(owner,L"open",link,NULL,NULL,SW_SHOWNORMAL)>32;
         }
-    }else opened=OpenTaskInJiraFrom(g_desktop_widget,entry->key);
-    if(!opened||!entry->unread)return;
-    entry->unread=FALSE;g_activity_dirty=TRUE;SaveActivityHistory();
-    InvalidateRect(WidgetFeedList(GetDlgItem(g_desktop_widget,WIDGET_FEED)),NULL,FALSE);
-    RefreshWidgetUnread();
+    }else opened=OpenTaskInJiraFrom(owner,entry->key);
+    if(opened&&entry->unread){
+        entry->unread=FALSE;g_activity_dirty=TRUE;SaveActivityHistory();
+        RefreshDesktopWidgetFeed();
+    }
+    return opened;
+}
+
+static void OpenWidgetActivity(UINT index)
+{
+    if(index>=g_widget_activity_count||g_update_handoff||g_allow_close)return;
+    PlayWidgetFeedClick(GetDlgItem(g_desktop_widget,WIDGET_FEED),index);
+    ActivateWidgetActivity(g_desktop_widget,g_widget_activity_rows[index]);
 }
 
 static LRESULT CALLBACK WidgetFeedProcedure(HWND window,UINT message,WPARAM wp,LPARAM lp,
@@ -498,7 +584,7 @@ static LRESULT CALLBACK WidgetFeedProcedure(HWND window,UINT message,WPARAM wp,L
 
 static void PaintWidgetBell(HDC dc,RECT bounds)
 {
-    UINT unread=ActivityUnread(&g_activity_feed);
+    UINT unread=g_widget_activity_count;
     int bell_width=WidgetScale(14),gap=WidgetScale(3),badge_width=WidgetScale(16);
     int content_width=bell_width+(unread?gap+badge_width:0);
     int x=bounds.left+(bounds.right-bounds.left-content_width)/2;

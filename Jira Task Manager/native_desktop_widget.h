@@ -24,7 +24,7 @@ static struct {
 static struct {
     RECT from;
     ULONGLONG started;
-    int compact_width,expanded_width;
+    BYTE winter_from,winter_opacity;
     BOOL active,open;
 } g_widget_feed_motion;
 static int g_widget_feed_height; /* Height of the notification list in DIPs, or zero for automatic sizing. */
@@ -42,7 +42,7 @@ enum { WIDGET_OPEN = 1, WIDGET_HIDE, WIDGET_TIMER, WIDGET_EDIT, WIDGET_TASK,WIDG
     WIDGET_CORNER_DIAMETER = 24, WIDGET_SYSTEM_CORNER_RADIUS = 4,
     WIDGET_FADE_TIMER = 1, WIDGET_FADE_MS = 150, WIDGET_MAGNET_TIMER = 2,
     WIDGET_DESKTOP_TIMER = 3, WIDGET_RECOVERY_TIMER = 4, WIDGET_RECOVERY_DELAY_MS = 120,
-    WIDGET_FEED_TIMER = 5, WIDGET_FEED_ANIMATION_MS = 210,
+    WIDGET_FEED_TIMER = 5, WIDGET_FEED_ANIMATION_MS = 280,
     WIDGET_WINTER_TIMER = 6, WIDGET_WINTER_FRAME_MS = 32,
     WIDGET_CLOSE_SPACE = 30, WIDGET_OPEN_SPACE = 32, WIDGET_TIMER_PADDING = 7 };
 static const wchar_t widget_active_status[]=L"In Progress";
@@ -178,12 +178,13 @@ static RECT DesktopWidgetTimerRect(HWND window)
 
 static RECT DesktopWidgetFeedBody(RECT client)
 {
+    int grip=g_widget_activity_count?WidgetScale(WIDGET_FEED_GRIP):0;
     if(g_widget_edge==WIDGET_BOTTOM){
-        client.top=WidgetScale(WIDGET_FEED_GRIP);
+        client.top=grip;
         client.bottom-=WidgetScale(WIDGET_TOP_HEIGHT);
     }else{
         client.top=WidgetScale(WIDGET_TOP_HEIGHT);
-        client.bottom-=WidgetScale(WIDGET_FEED_GRIP);
+        client.bottom-=grip;
     }
     return client;
 }
@@ -202,7 +203,7 @@ static void LayoutDesktopWidget(HWND window)
     int warning_top=feed_top;
     if(g_widget_folder_warning[0])feed_top=caption+WidgetScale(WIDGET_FEED_HEADER+WIDGET_FOLDER_WARNING_HEIGHT);
     UINT hidden=SWP_HIDEWINDOW|SWP_NOMOVE|SWP_NOSIZE;
-    BOOL show_feed=g_widget_feed_open&&g_activity_feed.count&&feed_top<body.bottom;
+    BOOL show_feed=g_widget_feed_open&&g_widget_activity_count&&feed_top<body.bottom;
     HWND feed=GetDlgItem(window,WIDGET_FEED);
     const struct {HWND window;int x,y,width,height;UINT flags;} children[]={
         {GetDlgItem(window,WIDGET_OPEN),inset,timer.top,max(1,timer.left-inset),height,0},
@@ -281,7 +282,7 @@ static void StopWidgetWinterAnimation(HWND widget)
 
 static void SyncWidgetWinterAnimation(HWND widget)
 {
-    if(!g_widget_feed_open||g_widget_feed_motion.active||!DesktopWidgetShouldShow()||
+    if(!g_widget_feed_open||!DesktopWidgetShouldShow()||
        !DesktopWidgetVisible()||!CommentAnimationEnabled()){
         StopWidgetWinterAnimation(widget);return;
     }
@@ -337,15 +338,16 @@ static void OpenMainFromDesktopWidget(void)
 
 static int DesktopWidgetExpandedChrome(BOOL has_task)
 {
-    return WIDGET_TOP_HEIGHT+WIDGET_FEED_HEADER+WIDGET_FEED_GRIP+(has_task?WIDGET_TASK_HEIGHT:0)+
+    return WIDGET_TOP_HEIGHT+WIDGET_FEED_HEADER+(g_widget_activity_count?WIDGET_FEED_GRIP:0)+(has_task?WIDGET_TASK_HEIGHT:0)+
         (g_widget_folder_warning[0]?WIDGET_FOLDER_WARNING_HEIGHT:0);
 }
 
 static int DesktopWidgetHeight(BOOL has_task,BOOL expanded)
 {
     if(!expanded)return WidgetScale(WIDGET_TOP_HEIGHT);
+    if(!g_widget_activity_count)return WidgetScale(DesktopWidgetExpandedChrome(has_task));
     int height=g_widget_feed_height?g_widget_feed_height:
-        WIDGET_FEED_ROW*max(1,min(4,(int)ActivityRecentCount(&g_activity_feed)));
+        WIDGET_FEED_ROW*max(1,min(4,(int)g_widget_activity_count));
     return WidgetScale(DesktopWidgetExpandedChrome(has_task)+height);
 }
 
@@ -467,10 +469,17 @@ static void AdvanceWidgetFeedMotion(HWND widget,ULONGLONG now)
     RECT from=g_widget_feed_motion.from;
     int time=MulDiv((int)elapsed,1000,WIDGET_FEED_ANIMATION_MS);
     int ease=MulDiv(time*time,3000-2*time,1000000);
+    BYTE previous_opacity=g_widget_feed_motion.winter_opacity;
+    int winter_target=g_widget_feed_motion.open?255:0;
+    g_widget_feed_motion.winter_opacity=(BYTE)(g_widget_feed_motion.winter_from+
+        MulDiv(winter_target-g_widget_feed_motion.winter_from,ease,1000));
     RECT frame={from.left+MulDiv(target.left-from.left,ease,1000),from.top+MulDiv(target.top-from.top,ease,1000),
         from.right+MulDiv(target.right-from.right,ease,1000),from.bottom+MulDiv(target.bottom-from.bottom,ease,1000)};
     RECT previous;
-    if(GetWindowRect(widget,&previous)&&EqualRect(&frame,&previous))return;
+    if(GetWindowRect(widget,&previous)&&EqualRect(&frame,&previous)){
+        if(previous_opacity!=g_widget_feed_motion.winter_opacity)InvalidateRect(GetDlgItem(widget,WIDGET_TIMER),NULL,FALSE);
+        return;
+    }
     SetWindowPos(widget,NULL,frame.left,frame.top,frame.right-frame.left,frame.bottom-frame.top,
         SWP_NOZORDER|SWP_NOACTIVATE|SWP_NOREDRAW);
     LayoutDesktopWidget(widget);
@@ -482,23 +491,21 @@ static void ToggleDesktopWidgetFeed(HWND widget)
 {
     CompleteWidgetMotion(widget);
     BOOL open=g_widget_feed_motion.active?!g_widget_feed_motion.open:!g_widget_feed_open;
-    StopWidgetWinterAnimation(widget);
+    g_widget_feed_motion.winter_from=g_widget_feed_motion.active?g_widget_feed_motion.winter_opacity:
+        g_widget_feed_open?255:0;
+    g_widget_feed_motion.winter_opacity=g_widget_feed_motion.winter_from;
     g_widget_feed_motion.open=open;
     g_widget_feed_motion.active=TRUE;
     MONITORINFO info={sizeof(info)};
     BOOL animate=CommentAnimationEnabled()&&GetWindowRect(widget,&g_widget_feed_motion.from)&&
         GetMonitorInfoW(MonitorFromWindow(widget,MONITOR_DEFAULTTONEAREST),&info);
-    if(animate){
-        int work_width=info.rcWork.right-info.rcWork.left;
-        g_widget_feed_motion.compact_width=DesktopWidgetWidth(widget,work_width,FALSE);
-        g_widget_feed_motion.expanded_width=DesktopWidgetWidth(widget,work_width,TRUE);
-    }
     g_widget_feed_motion.started=GetTickCount64();
     if(open&&!g_widget_feed_open){
         g_widget_feed_open=TRUE;
         RefreshDesktopWidgetFeed();
     }
     if(!animate||!SetTimer(widget,WIDGET_FEED_TIMER,15,NULL))CompleteWidgetFeedMotion(widget);
+    else SyncWidgetWinterAnimation(widget);
     InvalidateRect(widget,NULL,FALSE);
     InvalidateRect(GetDlgItem(widget,WIDGET_TIMER),NULL,FALSE);
 }
@@ -640,16 +647,7 @@ static void PaintWidgetTime(HDC dc,RECT bounds)
     wchar_t text[32];DesktopWidgetClockText(text,_countof(text));
     SetBkMode(dc,TRANSPARENT);
     BOOL overrun=TimerShowsOverrun();
-    BYTE winter=g_widget_feed_open?255:0;
-    if(winter&&g_widget_feed_motion.active){
-        RECT client={0};
-        GetClientRect(g_desktop_widget,&client);
-        int span=g_widget_feed_motion.expanded_width-g_widget_feed_motion.compact_width;
-        if(span>0){
-            int margin=span/5;
-            winter=(BYTE)max(0,min(255,MulDiv(client.right-g_widget_feed_motion.compact_width-margin,255,span-margin)));
-        }
-    }
+    BYTE winter=g_widget_feed_motion.active?g_widget_feed_motion.winter_opacity:g_widget_feed_open?255:0;
     if(winter&&!PaintWidgetWinterTrack(dc,bounds,DesktopWidgetTimerTextWidth(dc,L"88:88:88"),winter))winter=0;
     COLORREF normal=overrun?(g_dark?RGB(255,111,116):RGB(190,30,40)):TextColor();
     SetTextColor(dc,g_dark?normal:ProgressBlend(normal,overrun?RGB(190,30,40):RGB(32,44,53),winter/255.0));
@@ -661,7 +659,7 @@ static void PaintWidgetTime(HDC dc,RECT bounds)
 
 static void PaintWidgetResizeGrip(HDC dc,RECT bounds)
 {
-    if(!g_widget_feed_open||bounds.bottom<WidgetScale(WIDGET_TOP_HEIGHT+WIDGET_FEED_GRIP))return;
+    if(!g_widget_feed_open||!g_widget_activity_count||bounds.bottom<WidgetScale(WIDGET_TOP_HEIGHT+WIDGET_FEED_GRIP))return;
     int center=bounds.right/2,half=WidgetScale(13),thickness=max(1,WidgetScale(2));
     int y=WidgetScale(WIDGET_FEED_GRIP)/2;
     if(g_widget_edge!=WIDGET_BOTTOM)y=bounds.bottom-1-y;
@@ -777,7 +775,7 @@ static POINT WidgetPointer(HWND source,LPARAM lp)
 
 static WidgetEdge DesktopWidgetResizeEdge(HWND widget,POINT screen)
 {
-    if(!g_widget_feed_open||g_widget_feed_motion.active||g_widget_motion.settling)return WIDGET_FLOATING;
+    if(!g_widget_feed_open||!g_widget_activity_count||g_widget_feed_motion.active||g_widget_motion.settling)return WIDGET_FLOATING;
     RECT client;GetClientRect(widget,&client);ScreenToClient(widget,&screen);
     if(!PtInRect(&client,screen))return WIDGET_FLOATING;
     if(g_widget_edge!=WIDGET_BOTTOM&&screen.y>=client.bottom-WidgetScale(WIDGET_FEED_GRIP))return WIDGET_BOTTOM;
@@ -787,6 +785,7 @@ static WidgetEdge DesktopWidgetResizeEdge(HWND widget,POINT screen)
 
 static void ResizeWidgetWithPointer(HWND widget,int y)
 {
+    if(!g_widget_activity_count)return;
     BOOL top=g_widget_resize.edge==WIDGET_TOP;
     RECT from=g_widget_resize.from,frame=from,work=g_widget_resize.work,previous;
     int available=top?from.bottom-work.top:work.bottom-from.top;
@@ -806,7 +805,7 @@ static void FinishWidgetResize(HWND widget)
 {
     g_widget_resize.edge=WIDGET_FLOATING;
     RECT bounds;
-    if(GetWindowRect(widget,&bounds)&&!EqualRect(&bounds,&g_widget_resize.from)){
+    if(g_widget_activity_count&&GetWindowRect(widget,&bounds)&&!EqualRect(&bounds,&g_widget_resize.from)){
         int content=MulDiv(bounds.bottom-bounds.top,96,g_desktop_widget_dpi)-
             DesktopWidgetExpandedChrome(DesktopWidgetActiveTask()!=NULL);
         g_widget_feed_height=max(WIDGET_FEED_ROW,min(WIDGET_MAX_FEED_HEIGHT,content));
@@ -1114,7 +1113,7 @@ static LRESULT CALLBACK DesktopWidgetProcedure(HWND window,UINT message,WPARAM w
         if(wp==WIDGET_FEED_TIMER){AdvanceWidgetFeedMotion(window,GetTickCount64());return 0;}
         if(wp==WIDGET_WINTER_TIMER){
             if(!g_widget_feed_open||!DesktopWidgetVisible())StopWidgetWinterAnimation(window);
-            else InvalidateRect(GetDlgItem(window,WIDGET_TIMER),NULL,FALSE);
+            else if(!g_widget_feed_motion.active)InvalidateRect(GetDlgItem(window,WIDGET_TIMER),NULL,FALSE);
             return 0;
         }
         if(wp==WIDGET_FADE_TIMER&&g_widget_fade_started){

@@ -5,6 +5,14 @@ static int u_detail_scale,u_detail_dark=-1,u_detail_ru=-1;
 static HFONT u_detail_font,u_detail_small,u_detail_bold;
 static int UD(int value){return MulDiv(value,(int)u_detail_dpi*u_detail_scale,9600);}
 static HWND u_detail_hover;
+static ULONGLONG u_detail_attention_until;
+
+static void HighlightUpdateDetailsAction(void)
+{
+    if(!u_details)return;
+    u_detail_attention_until=GetTickCount64()+2400;
+    InvalidateRect(GetDlgItem(u_details,IDOK),NULL,FALSE);
+}
 static void UpdateDetailsFonts(void){
     HFONT font=CreateFontW(-UD(13),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Segoe UI");
     HFONT small=CreateFontW(-UD(11),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Segoe UI");
@@ -98,17 +106,27 @@ static LRESULT CALLBACK UpdateDetailButton(HWND window,UINT message,WPARAM wp,LP
 static LRESULT CALLBACK UpdateDetailsProcedure(HWND window,UINT message,WPARAM wp,LPARAM lp){
     if(message==WM_CLOSE||(message==WM_KEYDOWN&&wp==VK_ESCAPE)){UpdateDetailsDismiss();return 0;}
     if(message==WM_COMMAND){int id=LOWORD(wp);if(id==IDCANCEL){UpdateDetailsDismiss();return 0;}if(id==IDOK){if(u_state==UPDATE_UI_READY)UpdateUiBeginInstall(u_settings);else if(u_state==UPDATE_UI_AVAILABLE)UpdateUiBeginDownload(u_settings);else if(u_state==UPDATE_UI_ERROR)UpdateUiRetry(u_settings);return 0;}}
-    if(message==WM_TIMER){UpdateDetailsRender();return 0;}
+    if(message==WM_TIMER){
+        UpdateDetailsRender();
+        if(u_detail_attention_until&&GetTickCount64()>=u_detail_attention_until){
+            u_detail_attention_until=0;
+            InvalidateRect(GetDlgItem(window,IDOK),NULL,FALSE);
+        }
+        return 0;
+    }
     if(message==WM_DPICHANGED){u_detail_dpi=HIWORD(wp);UpdateDetailsFonts();RECT *r=(RECT*)lp;SetWindowPos(window,NULL,r->left,r->top,r->right-r->left,r->bottom-r->top,SWP_NOZORDER|SWP_NOACTIVATE);InvalidateRect(window,NULL,FALSE);return 0;}
     if(message==WM_SIZE){UpdateDetailsLayout(window);return 0;}
     if(message==WM_CTLCOLORSTATIC||message==WM_CTLCOLOREDIT){HDC dc=(HDC)wp;int id=GetDlgCtrlID((HWND)lp);SetTextColor(dc,id==403?MutedColor():TextColor());SetBkColor(dc,id==402?PanelColor():WindowColor());return (LRESULT)(id==402?g_panel_brush:g_window_brush);}
     if(message==WM_ERASEBKGND)return 1;
     if(message==WM_PAINT||message==WM_PRINTCLIENT){PAINTSTRUCT paint;HDC dc=message==WM_PRINTCLIENT?(HDC)wp:BeginPaint(window,&paint);UpdateDetailsDraw(window,dc);if(message==WM_PAINT)EndPaint(window,&paint);return 0;}
-    if(message==WM_DRAWITEM){DRAWITEMSTRUCT *draw=(DRAWITEMSTRUCT*)lp;RECT r=draw->rcItem;BOOL enabled=!(draw->itemState&ODS_DISABLED),hover=enabled&&u_detail_hover==draw->hwndItem;HBRUSH brush=CreateSolidBrush(enabled&&(hover||(draw->itemState&ODS_SELECTED))?(g_dark?RGB(52,57,64):RGB(231,235,240)):WindowColor());FillRect(draw->hDC,&r,brush);DeleteObject(brush);
+    if(message==WM_DRAWITEM){DRAWITEMSTRUCT *draw=(DRAWITEMSTRUCT*)lp;RECT r=draw->rcItem;BOOL enabled=!(draw->itemState&ODS_DISABLED),hover=enabled&&u_detail_hover==draw->hwndItem;
+        BOOL attention=enabled&&draw->CtlID==IDOK&&u_detail_attention_until>GetTickCount64();
+        COLORREF background=attention?PopoverHeaderColor():enabled&&(hover||(draw->itemState&ODS_SELECTED))?(g_dark?RGB(52,57,64):RGB(231,235,240)):WindowColor();
+        HBRUSH brush=CreateSolidBrush(background);FillRect(draw->hDC,&r,brush);DeleteObject(brush);
         SetBkMode(draw->hDC,TRANSPARENT);SetTextColor(draw->hDC,draw->itemState&ODS_DISABLED?MutedColor():TextColor());HGDIOBJ font=SelectObject(draw->hDC,u_detail_font?u_detail_font:g_font);wchar_t text[80];GetWindowTextW(draw->hwndItem,text,80);DrawTextW(draw->hDC,text,-1,&r,DT_SINGLELINE|DT_CENTER|DT_VCENTER|DT_NOPREFIX);SelectObject(draw->hDC,font);
-        brush=CreateSolidBrush(hover?AccentColor():BorderColor());FrameRect(draw->hDC,&r,brush);DeleteObject(brush);if(enabled&&(draw->itemState&ODS_FOCUS)&&!(draw->itemState&ODS_NOFOCUSRECT)){InflateRect(&r,-UD(3),-UD(3));DrawFocusRect(draw->hDC,&r);}return TRUE;
+        brush=CreateSolidBrush(hover||attention?AccentColor():BorderColor());FrameRect(draw->hDC,&r,brush);DeleteObject(brush);if(enabled&&(draw->itemState&ODS_FOCUS)&&!(draw->itemState&ODS_NOFOCUSRECT)){InflateRect(&r,-UD(3),-UD(3));DrawFocusRect(draw->hDC,&r);}return TRUE;
     }
-    if(message==WM_DESTROY){KillTimer(window,1);if(u_detail_font)DeleteObject(u_detail_font);if(u_detail_small)DeleteObject(u_detail_small);if(u_detail_bold)DeleteObject(u_detail_bold);u_detail_font=u_detail_small=u_detail_bold=NULL;return 0;}
+    if(message==WM_DESTROY){u_detail_attention_until=0;KillTimer(window,1);if(u_detail_font)DeleteObject(u_detail_font);if(u_detail_small)DeleteObject(u_detail_small);if(u_detail_bold)DeleteObject(u_detail_bold);u_detail_font=u_detail_small=u_detail_bold=NULL;return 0;}
     if(message==WM_NCDESTROY&&u_details==window)u_details=NULL;
     return DefWindowProcW(window,message,wp,lp);
 }

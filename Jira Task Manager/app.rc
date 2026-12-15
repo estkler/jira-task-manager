@@ -10,8 +10,8 @@
 506 RCDATA "Assets\\widget-winter-night.png"
 
 1 VERSIONINFO
- FILEVERSION 0,9,128,0
- PRODUCTVERSION 0,9,128,0
+ FILEVERSION 0,9,141,0
+ PRODUCTVERSION 0,9,141,0
  FILEFLAGSMASK 0x3fL
  FILEFLAGS 0x0L
  FILEOS VOS_NT_WINDOWS32
@@ -24,11 +24,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Jira Tasklet"
             VALUE "FileDescription", "Jira Tasklet"
-            VALUE "FileVersion", "0.9.128"
+            VALUE "FileVersion", "0.9.141"
             VALUE "InternalName", "JiraTaskManager"
             VALUE "OriginalFilename", "Jira Task Manager.exe"
             VALUE "ProductName", "Jira Tasklet"
-            VALUE "ProductVersion", "0.9.128"
+            VALUE "ProductVersion", "0.9.141"
         END
     END
     BLOCK "VarFileInfo"

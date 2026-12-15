@@ -245,6 +245,8 @@ static BOOL TaskFolderExists(const wchar_t *path)
     return attrs!=INVALID_FILE_ATTRIBUTES&&(attrs&FILE_ATTRIBUTE_DIRECTORY)!=0;
 }
 
+static wchar_t *FindDiscoveredTaskFolder(TaskItem *task);
+
 static const wchar_t *TaskFolderPath(TaskItem *task)
 {
     if(!task->folder_loaded){
@@ -256,6 +258,10 @@ static const wchar_t *TaskFolderPath(TaskItem *task)
             bytes>=sizeof(wchar_t)&&bytes%sizeof(wchar_t)==0&&!path[bytes/sizeof(wchar_t)-1]&&TaskFolderPathSyntax(path))
             task->folder_path=DuplicateWide(path);
         task->folder_loaded=TRUE;
+        if(!task->folder_path){
+            task->folder_path=FindDiscoveredTaskFolder(task);
+            task->folder_automatic=task->folder_path!=NULL;
+        }
     }
     return task->folder_path;
 }
@@ -330,19 +336,24 @@ static BOOL TaskFolderListVisible(void)
     return IsWindowVisible(g_list)&&!IsIconic(g_window);
 }
 
-static void AddTaskFolderProbe(TaskFolderProbe **batch,TaskItem *task,ULONGLONG now)
+static void AddTaskFolderProbe(TaskFolderProbe **batch,TaskItem *task,ULONGLONG now,BOOL watch)
 {
     const wchar_t *path=TaskFolderPath(task);
     if(!path||(!task->folder_recheck&&task->folder_checked_at&&now-task->folder_checked_at<TASK_FOLDER_PROBE_INTERVAL_MS))return;
     if(!*batch)*batch=calloc(1,sizeof(**batch));
     if(!*batch)return;
+    for(int i=0;i<(*batch)->count;i++)if(!_wcsicmp((*batch)->items[i].key,task->key)){
+        if(watch&&!task->folder_watch)(*batch)->items[i].needs_watch=TRUE;
+        return;
+    }
+    if((*batch)->count>=TASK_FOLDER_PROBE_CAP)return;
     TaskFolderProbeItem *item=&(*batch)->items[(*batch)->count];
     item->path=DuplicateWide(path);
     if(!item->path)return;
     wcscpy_s(item->key,_countof(item->key),task->key);
     item->urgent=task->folder_recheck;
     item->revision=task->folder_revision;
-    item->needs_watch=!task->folder_watch;
+    item->needs_watch=watch&&!task->folder_watch;
     task->folder_recheck=FALSE;
     (*batch)->count++;
 }
@@ -352,17 +363,29 @@ static void CheckVisibleTaskFolders(void)
     if(g_task_folder_probe_pending||g_refresh_presence.locked||g_refresh_presence.suspended)return;
     BOOL list_visible=TaskFolderListVisible();
     TaskItem *active=DesktopWidgetVisible()?DesktopWidgetActiveTask():NULL;
-    if(!list_visible&&!active)return;
+    HWND bindings=FolderBindingList();
+    BOOL bindings_visible=bindings&&IsWindowVisible(bindings)&&!IsIconic(GetParent(bindings));
+    if(!list_visible&&!active&&!bindings_visible)return;
     ULONGLONG now=GetTickCount64();
     TaskFolderProbe *probe=NULL;
-    if(active)AddTaskFolderProbe(&probe,active,now);
+    if(active)AddTaskFolderProbe(&probe,active,now,TRUE);
+    if(bindings_visible)for(int index=0;index<g_task_count;index++){
+        if(probe&&probe->count==TASK_FOLDER_PROBE_CAP)break;
+        if(FolderBindingNeedsInitialCheck(&g_tasks[index]))AddTaskFolderProbe(&probe,&g_tasks[index],now,FALSE);
+    }
+    if(bindings_visible){
+        int top=ListView_GetTopIndex(bindings),end=min(ListView_GetItemCount(bindings),top+ListView_GetCountPerPage(bindings)+1);
+        for(int row=top;row<end;row++){
+            int index=FolderBindingTask(bindings,row);
+            if(index>=0&&!FolderBindingUsesPreview(&g_tasks[index]))AddTaskFolderProbe(&probe,&g_tasks[index],now,FALSE);
+        }
+    }
     if(list_visible){
         int top=ListView_GetTopIndex(g_list),end=min(ListView_GetItemCount(g_list),top+ListView_GetCountPerPage(g_list)+1);
         for(int row=top;row<end;row++){
             int index=TaskIndexAtRow(row);
             if(index<0||index>=g_task_count||&g_tasks[index]==active)continue;
-            AddTaskFolderProbe(&probe,&g_tasks[index],now);
-            if(probe&&probe->count==TASK_FOLDER_PROBE_CAP)break;
+            AddTaskFolderProbe(&probe,&g_tasks[index],now,TRUE);
         }
     }
     if(!probe)return;
@@ -381,6 +404,7 @@ static void FinishTaskFolderProbe(TaskFolderProbe *probe)
 {
     g_task_folder_probe_pending=FALSE;
     BOOL changed=FALSE;
+    int status_indices[TASK_FOLDER_PROBE_CAP],status_count=0;
     if(probe->scope==g_bookmark_identity_generation)for(int i=0;i<probe->count;i++){
         TaskFolderProbeItem *item=&probe->items[i];
         int index=TaskByKey(item->key);
@@ -394,11 +418,14 @@ static void FinishTaskFolderProbe(TaskFolderProbe *probe)
         }
         BOOL availability_changed=SetTaskFolderUnavailable(task,item->unavailable);
         changed|=availability_changed;
+        if(availability_changed||!task->folder_checked_at||item->urgent)status_indices[status_count++]=index;
         if(availability_changed&&!item->unavailable&&g_folder_notice.window&&g_folder_notice.task==index)CloseTaskFolderNotice();
         task->folder_checked_at=GetTickCount64();
     }
     FreeTaskFolderProbe(probe);
     if(changed){CancelTaskListTip();InvalidateRect(g_list,NULL,FALSE);RefreshDesktopWidgetFolderWarning();}
+    if(status_count)UpdateFolderBindingStatuses(status_indices,status_count,changed);
+    UpdateFolderBindingLoading();
 }
 
 static BOOL PollTaskFolderWatch(TaskItem *task)
@@ -439,6 +466,8 @@ static BOOL TaskFolderInfoTip(int row,wchar_t *text,size_t capacity)
     return TRUE;
 }
 
+#include "native_folder_discovery.h"
+
 static BOOL SaveTaskFolder(const wchar_t *issue,const wchar_t *path)
 {
     wchar_t key[17],value[TASK_FOLDER_VALUE_CAP];int index=TaskByKey(issue);
@@ -456,19 +485,23 @@ static BOOL SaveTaskFolder(const wchar_t *issue,const wchar_t *path)
     free(task->folder_path);
     if(g_folder_notice.window&&g_folder_notice.task==index)CloseTaskFolderNotice();
     CloseTaskFolderWatch(task);
+    task->folder_ambiguous=FALSE;
+    task->folder_automatic=FALSE;
+    if(!path){copy=FindDiscoveredTaskFolder(task);task->folder_automatic=copy!=NULL;}
     task->folder_path=copy;
     task->folder_loaded=TRUE;
     BOOL was_unavailable=task->folder_unavailable;
     task->folder_unavailable=FALSE;
     task->folder_shake_started=0;
-    task->folder_recheck=path!=NULL;
+    task->folder_recheck=copy!=NULL;
     task->folder_revision++;
-    task->folder_checked_at=path?GetTickCount64():0;
+    task->folder_checked_at=copy?GetTickCount64():0;
     g_task_mark_columns.valid=FALSE;
     CancelTaskListTip();
     if(path)StartTaskFolderReveal(index);
     else if(index==g_folder_reveal.task)StopTaskFolderReveal();
     InvalidateRect(g_list,NULL,FALSE);
+    RequestFolderBindingRefresh();
     if(was_unavailable)RefreshDesktopWidgetFolderWarning();
     return TRUE;
 }
@@ -484,9 +517,12 @@ static void OpenTaskFolder(int index)
     TaskItem *task=&g_tasks[index];const wchar_t *path=TaskFolderPath(task);
     if(!path)return;
     BOOL exists=TaskFolderExists(path);
-    if(SetTaskFolderUnavailable(task,!exists))RefreshDesktopWidgetFolderWarning();
+    BOOL availability_changed=SetTaskFolderUnavailable(task,!exists);
+    BOOL first_check=!task->folder_checked_at||task->folder_recheck;
     task->folder_checked_at=GetTickCount64();
     task->folder_revision++;
+    if(availability_changed)RefreshDesktopWidgetFolderWarning();
+    if(availability_changed||first_check)UpdateFolderBindingStatuses(&index,1,availability_changed);
     CancelTaskListTip();InvalidateRect(g_list,NULL,FALSE);
     if(exists&&(INT_PTR)ShellExecuteW(g_window,L"open",path,NULL,NULL,SW_SHOWNORMAL)>32)return;
     const wchar_t *message=exists?
@@ -495,25 +531,44 @@ static void OpenTaskFolder(int index)
     ShowTaskFolderNotice(index,message,path);
 }
 
-static void PickTaskFolder(const wchar_t *key,ULONGLONG scope)
+static PWSTR ChooseTaskFolderFrom(HWND owner,const wchar_t *initial_path)
 {
     IFileOpenDialog *dialog=NULL;
     if(FAILED(CoCreateInstance(&CLSID_FileOpenDialog,NULL,CLSCTX_INPROC_SERVER,&IID_IFileOpenDialog,(void**)&dialog))){
-        MessageBoxW(g_window,g_russian?L"Не удалось открыть выбор папки.":L"Could not open the folder picker.",APP_TITLE,MB_OK|MB_ICONWARNING);
-        return;
+        MessageBoxW(owner,g_russian?L"Не удалось открыть выбор папки.":L"Could not open the folder picker.",APP_TITLE,MB_OK|MB_ICONWARNING);
+        return NULL;
     }
     DWORD options=0;
     HRESULT result=dialog->lpVtbl->GetOptions(dialog,&options);
     if(SUCCEEDED(result))result=dialog->lpVtbl->SetOptions(dialog,options|FOS_PICKFOLDERS|FOS_FORCEFILESYSTEM|FOS_PATHMUSTEXIST);
-    if(SUCCEEDED(result))result=dialog->lpVtbl->Show(dialog,g_window);
+    if(SUCCEEDED(result)&&g_russian){
+        dialog->lpVtbl->SetTitle(dialog,L"Выбор папки");
+        dialog->lpVtbl->SetOkButtonLabel(dialog,L"Выбрать папку");
+    }
+    if(SUCCEEDED(result)&&initial_path&&*initial_path){
+        IShellItem *initial=NULL;
+        if(SUCCEEDED(SHCreateItemFromParsingName(initial_path,NULL,&IID_IShellItem,(void**)&initial))){
+            dialog->lpVtbl->SetFolder(dialog,initial);initial->lpVtbl->Release(initial);
+        }
+    }
+    if(SUCCEEDED(result))result=dialog->lpVtbl->Show(dialog,owner);
     IShellItem *item=NULL;
     if(SUCCEEDED(result))result=dialog->lpVtbl->GetResult(dialog,&item);
     PWSTR path=NULL;
     if(SUCCEEDED(result))result=item->lpVtbl->GetDisplayName(item,SIGDN_FILESYSPATH,&path);
-    if(SUCCEEDED(result)&&scope==g_bookmark_identity_generation&&(!TaskFolderExists(path)||!SaveTaskFolder(key,path)))TaskFolderSaveError();
-    CoTaskMemFree(path);
     if(item)item->lpVtbl->Release(item);
     dialog->lpVtbl->Release(dialog);
+    if(FAILED(result)){CoTaskMemFree(path);return NULL;}
+    return path;
+}
+
+static PWSTR ChooseTaskFolder(HWND owner){return ChooseTaskFolderFrom(owner,NULL);}
+
+static void PickTaskFolder(const wchar_t *key,ULONGLONG scope)
+{
+    PWSTR path=ChooseTaskFolder(g_window);
+    if(path&&scope==g_bookmark_identity_generation&&(!TaskFolderExists(path)||!SaveTaskFolder(key,path)))TaskFolderSaveError();
+    CoTaskMemFree(path);
 }
 
 typedef struct {

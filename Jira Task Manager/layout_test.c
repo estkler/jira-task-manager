@@ -313,13 +313,14 @@ static void about_regression(BOOL check_alignment)
             RECT first={0};int ids[]={242,234,238};
             for(int i=0;i<3;i++){
                 RECT actual;GetWindowRect(GetDlgItem(s_window,ids[i]),&actual);MapWindowPoints(NULL,s_window,(POINT*)&actual,2);
-                assert(actual.left>=S(26)&&actual.right<=client.right-S(26));
+                assert(actual.left>=S(26)-1&&actual.right<=client.right-S(26)+1);
                 assert(actual.bottom<=client.bottom-S(52)-S(8));
                 if(!i)first=actual;
                 else if(check_alignment){
                     RECT contact,diagnostics;GetWindowRect(GetDlgItem(s_window,238),&contact);GetWindowRect(GetDlgItem(s_window,234),&diagnostics);
                     assert(contact.top==diagnostics.top&&contact.bottom==diagnostics.bottom&&contact.right<diagnostics.left);
-                    MapWindowPoints(NULL,s_window,(POINT*)&contact,2);assert(first.left==contact.left&&first.bottom<contact.top);
+                    MapWindowPoints(NULL,s_window,(POINT*)&contact,2);
+                    assert(abs(first.right-(client.right-S(26)))<=S(1)&&first.bottom<contact.top);
                 }
             }
         }

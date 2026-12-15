@@ -27,7 +27,7 @@
 #include "native_refresh_interval.h"
 #include "native_auto_refresh.h"
 
-#define APP_VERSION L"0.9.128"
+#define APP_VERSION L"0.9.141"
 #define TASK_FOLDER_PATH_CAP 4096
 #define APP_TITLE TASK_MANAGER_TITLE
 #define WM_TRAYICON (WM_APP + 1)
@@ -124,6 +124,7 @@ typedef struct TaskItem {
     ULONGLONG created_utc;
     wchar_t *folder_path;
     BOOL folder_loaded;
+    BOOL folder_automatic,folder_ambiguous;
     BOOL folder_unavailable;
     BOOL folder_recheck;
     ULONG folder_revision;
@@ -444,13 +445,20 @@ static void UpdateDesktopWidgetTime(void);
 static void RepaintDesktopWidgetTimer(void);
 static void RefreshDesktopWidgetFeed(void);
 static void RefreshDesktopWidgetFolderWarning(void);
+static void RefreshWidgetFolderDetailsRows(void);
+static void RequestFolderBindingRefresh(void);
+static BOOL FolderBindingNeedsInitialCheck(const TaskItem *task);
+static HWND FolderBindingList(void);
+static int FolderBindingTask(HWND list,int row);
+static BOOL FolderBindingUsesPreview(const TaskItem *task);
+static void UpdateFolderBindingStatuses(const int *indices,int count,BOOL availability_changed);
 static TaskItem *DesktopWidgetActiveTask(void);
 static void RefreshDesktopWidgetActivityCaption(void);
 static void ShowDesktopWidget(void);
 static void HideDesktopWidget(void);
 static BOOL DesktopWidgetVisible(void);
 static void ToggleDesktopWidgetVisibility(void);
-static void OpenWidgetUpdateSettings(void);
+static BOOL OpenWidgetUpdateSettings(const wchar_t *version);
 static void UpdateSettingsLanguage(void);
 static void RefreshSettingsAccountInfo(void);
 static void BeginWorkdayEdit(WorkdayEdit mode);
@@ -3582,7 +3590,9 @@ static void ShowTaskContextMenu(POINT screen_point)
         if(has_folder)AddNativeMenuItem(menu,MF_STRING,IDM_TASK_FOLDER_OPEN,g_russian?L"Открыть папку":L"Open folder");
         AddNativeMenuItem(menu,MF_STRING,IDM_TASK_FOLDER_PICK,has_folder?(g_russian?L"Заменить папку…":L"Replace folder…"):
             (g_russian?L"Привязать папку…":L"Link folder…"));
-        if(has_folder)AddNativeMenuItem(menu,MF_STRING,IDM_TASK_FOLDER_CLEAR,g_russian?L"Убрать ярлык папки":L"Remove folder shortcut");
+        if(has_folder&&!g_tasks[task_index].folder_automatic)AddNativeMenuItem(menu,MF_STRING,IDM_TASK_FOLDER_CLEAR,g_russian?L"Убрать ярлык папки":L"Remove folder shortcut");
+        if(g_tasks[task_index].folder_ambiguous)AddNativeMenuItem(menu,MF_STRING|MF_DISABLED,0,
+            g_russian?L"Несколько совпадений. Выберите папку вручную.":L"Several matches. Choose a folder manually.");
     }
     AddNativeMenuItem(menu,MF_SEPARATOR,0,NULL);
     const NativeTaskMarkStore stores[]={TASK_MARK_PINNED,TASK_MARK_DIMMED,TASK_MARK_BOOKMARKS};
@@ -5126,7 +5136,7 @@ static BOOL InstallSnapshot(JiraSnapshot *snapshot)
     g_comment_attention_animating=FALSE;
     g_pressed_indicator_task=-1;g_pressed_indicator_kind=TASK_ROW_ACTION_NONE;g_context_task=-1;
     g_hover_row=-1;g_hover_status=g_hover_key=g_hover_title=g_hover_note=g_hover_comment=g_hover_folder=FALSE;
-    GetLocalTime(&g_updated_time);RefreshTaskList();UpdateTooltips();
+    GetLocalTime(&g_updated_time);RefreshTaskList();RefreshWidgetFolderDetailsRows();CheckVisibleTaskFolders();UpdateTooltips();
     SetActivityScope(&g_snapshot);
     g_activity_checked=activity.detected;
     BOOL activity_changed=FALSE;
@@ -5699,10 +5709,32 @@ static void OpenJiraCreateIssue(void)
     }
 }
 
-static void OpenWidgetUpdateSettings(void)
+static BOOL OpenWidgetUpdateSettings(const wchar_t *version)
 {
     OpenSettingsWindow();
-    if(s_window)SettingsTab(1);
+    if(!s_window)return FALSE;
+    SettingsTab(1);
+    UpdateVersion requested;
+    BOOL matches=!version||(UpdateParseVersion(version,&requested)&&!UpdateCompareVersion(requested,u_release.version));
+    if(matches&&u_release.asset_id&&(u_state==UPDATE_UI_AVAILABLE||u_state==UPDATE_UI_READY||u_state==UPDATE_UI_DOWNLOADING||
+        UpdateCanRetryInstall()||(u_state==UPDATE_UI_ERROR&&u_failed_action==1))){
+        UpdateDetailsOpen(s_window);
+        if(u_details){HighlightUpdateDetailsAction();return TRUE;}
+    }
+    if(version&&*version){
+        BOOL installed=!wcscmp(version,APP_VERSION);
+        wchar_t context[160];
+        swprintf(context,_countof(context),installed?(g_russian?L"Установлена версия %ls":L"Version %ls installed"):
+            (g_russian?L"Уведомление о версии %ls. Нажмите «Обновить», чтобы проверить актуальность.":
+                L"Notification for version %ls. Click Update to check availability."),version);
+        SetWindowTextW(GetDlgItem(s_window,235),context);
+        LayoutSettings();
+    }
+    SetFocus(GetDlgItem(s_window,242));
+    s_update_attention_until=GetTickCount64()+2400;
+    SetTimer(s_window,SETTINGS_UPDATE_ATTENTION_TIMER,2400,NULL);
+    InvalidateRect(GetDlgItem(s_window,242),NULL,FALSE);
+    return TRUE;
 }
 
 static LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM w_param, LPARAM l_param)
@@ -5765,7 +5797,7 @@ static LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM w_para
         if(LOWORD(w_param)==WA_INACTIVE)CloseTaskFolderNotice();
         break;
     case WM_INITIAL_LOAD:
-        TryInitialRefresh();LayoutInitialView();
+        QueueFolderDiscovery();TryInitialRefresh();LayoutInitialView();
         if(g_first_login_pending&&IsWindowVisible(window)&&!IsIconic(window)){
             if(g_initial_view==INITIAL_SIGNED_OUT){
                 OpenSettingsWindow();
@@ -5837,12 +5869,14 @@ static LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM w_para
         else if(w_param==785){g_bookmark_notice_until=0;KillTimer(window,785);BookmarkPresent();UpdateLastUpdated();}
         else if(w_param==6)AnimateFooterTick();
         else if(w_param==3){AutomaticRefreshTick();UpdateUiAutoTick();}
-        else {UpdateTimer();if(w_param==1){UpdateCommentAttention(GetTickCount64());UpdateDueDateDay();CheckVisibleTaskFolders();}}
+        else {UpdateTimer();if(w_param==1){UpdateCommentAttention(GetTickCount64());UpdateDueDateDay();CheckVisibleTaskFolders();QueueFolderDiscovery();}}
         return 0;
 
     case WM_IMAGE_READY:ImageViewerFinish((ImageViewerState*)l_param);return 0;
     case WM_TASK_FOLDER_PROBED:
         FinishTaskFolderProbe((TaskFolderProbe*)l_param);CheckVisibleTaskFolders();return 0;
+    case WM_FOLDER_DISCOVERY:
+        FinishFolderDiscovery((FolderDiscovery*)l_param);return 0;
     case WM_JIRA_RESULT:
         FinishJiraJob((JiraJob*)l_param);return 0;
     case WM_COMPLETION_CLOSED:CompletionCollectClosed();return 0;
@@ -5891,7 +5925,6 @@ static LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM w_para
             if(s_window&&IsWindow(s_window)){
                 ApplyWindowCaptionTheme(s_window);
                 UpdateSettingsCheckboxThemes();
-                UpdateAdvancedSettingsTheme();
                 RedrawWindow(s_window,NULL,NULL,RDW_INVALIDATE|RDW_ERASE|RDW_ALLCHILDREN|RDW_UPDATENOW);
             }
             SaveSettings();
@@ -6039,7 +6072,7 @@ static LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM w_para
         if (l_param == WM_LBUTTONUP || l_param == WM_LBUTTONDBLCLK || l_param == NIN_BALLOONUSERCLICK) {
             ShowWindow(window, SW_RESTORE);
             SetForegroundWindow(window);
-            if(l_param==NIN_BALLOONUSERCLICK&&g_update_notice){g_update_notice=FALSE;OpenSettingsWindow();if(s_window)SettingsTab(1);}
+            if(l_param==NIN_BALLOONUSERCLICK&&g_update_notice){g_update_notice=FALSE;OpenWidgetUpdateSettings(NULL);}
         } else if (l_param == WM_RBUTTONUP || l_param == WM_CONTEXTMENU) {
             ShowTrayMenu();
         }
@@ -6084,6 +6117,8 @@ static LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM w_para
         SaveActivityHistory();
         if(g_desktop_widget)DestroyWindow(g_desktop_widget);
         ActivityFree(&g_activity_feed);
+        FreeFolderDiscovery(g_folder_discovery);g_folder_discovery=NULL;
+        ClearFolderDiscoveryPreview();
         CloseStatusMark();
         if(g_status_marks.ready&&g_status_marks.dirty)StatusMarksSave(&g_status_marks,g_settings_path);
         NativeStatusMarksFree(&g_status_marks);
@@ -6168,6 +6203,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR command_line, 
     if(!TaskManagerMigrateShellLinks())NativeLifecycleEvent(&g_lifecycle,L"migration_warning",L"reason=shell_display_name_migration_failed");
     if(!TaskManagerMigrateCredential())NativeLifecycleEvent(&g_lifecycle,L"migration_warning",L"reason=credential_migration_failed");
     LoadSettings();
+    LoadFolderDiscoveryRoot();
     g_comments_mode=g_comments_visual_mode=g_comments_reveal=0;
     RecreateBrushes();
 
@@ -6216,7 +6252,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR command_line, 
         if(u_details&&(message.hwnd==u_details||IsChild(u_details,message.hwnd))&&IsDialogMessageW(u_details,&message))continue;
         if(g_widget_folder_details&&(message.hwnd==g_widget_folder_details||IsChild(g_widget_folder_details,message.hwnd))&&
             IsDialogMessageW(g_widget_folder_details,&message))continue;
-        if(s_advanced_window&&(message.hwnd==s_advanced_window||IsChild(s_advanced_window,message.hwnd))&&IsDialogMessageW(s_advanced_window,&message))continue;
         if(s_window&&(message.hwnd==s_window||IsChild(s_window,message.hwnd))&&IsDialogMessageW(s_window,&message))continue;
         if(HandleTaskPopoverDialogMessage(&message))continue;
         if(HandleBookmarkKeyMessage(&message))continue;

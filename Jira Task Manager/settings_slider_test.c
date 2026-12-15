@@ -81,7 +81,7 @@ static void pointer_contract(HWND settings,HWND slider){
     point(slider,WM_MOUSEMOVE,r.right,y);assert(value(slider)==canceled);FreezeSettings(FALSE);
     point(slider,WM_LBUTTONDOWN,r.left,y);SettingsTab(refresh?3:0);assert(GetCapture()!=slider);canceled=value(slider);
     point(slider,WM_MOUSEMOVE,r.right,y);assert(value(slider)==canceled);SettingsTab(refresh?0:3);
-    point(slider,WM_LBUTTONDOWN,r.left,y);HWND other=GetDlgItem(settings,refresh?213:212);SetCapture(other);assert(GetCapture()!=slider);canceled=value(slider);
+    point(slider,WM_LBUTTONDOWN,r.left,y);HWND other=SettingsItem(refresh?213:212);SetCapture(other);assert(GetCapture()!=slider);canceled=value(slider);
     point(slider,WM_MOUSEMOVE,r.right,y);assert(value(slider)==canceled);ReleaseCapture();
     point(slider,WM_LBUTTONDOWN,r.left,y);SetFocus(GetDlgItem(settings,IDOK));assert(GetCapture()!=slider);
     SendMessageW(slider,WM_KEYDOWN,VK_HOME,0);expect_value(slider,minimum);
@@ -200,14 +200,14 @@ int main(int argc,char **argv){
         assert(WritePrivateProfileStringW(L"Jira",L"RefreshMinutes",L"30",g_settings_path));
         HWND settings=CreateWindowW(cls.lpszClassName,L"",WS_POPUP,30000,30000,S(SETTINGS_WIDTH_DIP),S(SETTINGS_HEIGHT_DIP),g_window,NULL,g_instance,NULL);assert(settings);
         if(!phase)for(int id=212;id<=213;id++){
-            HWND slider=GetDlgItem(settings,id);wchar_t name[64];GetClassNameW(slider,name,64);assert(!wcscmp(name,TRACKBAR_CLASSW));
+            HWND slider=SettingsItem(id);wchar_t name[64];GetClassNameW(slider,name,64);assert(!wcscmp(name,TRACKBAR_CLASSW));
             if(argc>1&&!strcmp(argv[1],"trail"))continue;
             if(argc<2||strcmp(argv[1],"paint"))pointer_contract(settings,slider);
             SettingsTab(id==212?0:3);paint_contract(slider);EnableWindow(slider,FALSE);paint_contract(slider);EnableWindow(slider,TRUE);
             atomic_frame_contract(slider);
         }
-        if(phase)for(int id=212;id<=213;id++)trail_contract(settings,GetDlgItem(settings,id));
-        HWND captured=GetDlgItem(settings,213);SettingsTab(3);RECT last=channel(captured);point(captured,WM_LBUTTONDOWN,last.left,(last.top+last.bottom)/2);
+        if(phase)for(int id=212;id<=213;id++)trail_contract(settings,SettingsItem(id));
+        HWND captured=SettingsItem(213);SettingsTab(3);RECT last=channel(captured);point(captured,WM_LBUTTONDOWN,last.left,(last.top+last.bottom)/2);
         DestroyWindow(settings);assert(GetCapture()!=captured&&!s_slider_drag&&!s_slider_hot);
     }
     DestroyWindow(g_window);assert(DeleteFileW(g_settings_path));puts("Settings sliders: direct pointer selection, discrete steps, clamped drag, cancel/disabled capture, native keys, themed pixels and RU/EN/DPI/density passed");return 0;

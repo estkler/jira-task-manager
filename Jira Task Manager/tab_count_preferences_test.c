@@ -25,7 +25,7 @@ int main(void){
     g_tasks=tasks;g_task_count=3;g_status_count=STATUS_COUNT;g_status_categories[STATUS_DONE]=2;g_tab=0;RefreshTaskList();
     WNDCLASSW wc={0};wc.lpfnWndProc=SettingsProcedure;wc.hInstance=g_instance;wc.lpszClassName=L"TaskCountPreferencesFixture";assert(RegisterClassW(&wc));
     HWND settings=CreateWindowExW(0,wc.lpszClassName,L"",WS_POPUP,30000,30000,S(SETTINGS_WIDTH_DIP),S(SETTINGS_HEIGHT_DIP),g_window,NULL,g_instance,NULL);assert(settings);
-    assert(GetDlgItem(settings,224));assert(SendMessageW(GetDlgItem(settings,224),BM_GETCHECK,0,0)==BST_CHECKED);
+    assert(SettingsItem(224));assert(SendMessageW(SettingsItem(224),BM_GETCHECK,0,0)==BST_CHECKED);
     RECT before,after;GetWindowRect(settings,&before);wchar_t label[80];
     click_checkbox(settings,224,FALSE);GetWindowTextW(g_tab_all,label,80);assert(!wcscmp(label,L"Все"));
     GetWindowTextW(g_tab_current,label,80);assert(!wcscmp(label,L"Текущие"));
@@ -42,7 +42,7 @@ int main(void){
     assert(GetPrivateProfileIntW(L"Interface",L"ShowTabTaskCounts",1,g_settings_path)==0);
     DestroyWindow(settings);LoadSettings();UpdateTabLabels();GetWindowTextW(g_tab_all,label,80);assert(!wcscmp(label,L"Все"));
     settings=CreateWindowExW(0,wc.lpszClassName,L"",WS_POPUP,30000,30000,S(SETTINGS_WIDTH_DIP),S(SETTINGS_HEIGHT_DIP),g_window,NULL,g_instance,NULL);
-    assert(SendMessageW(GetDlgItem(settings,224),BM_GETCHECK,0,0)==BST_UNCHECKED);
+    assert(SendMessageW(SettingsItem(224),BM_GETCHECK,0,0)==BST_UNCHECKED);
     click_checkbox(settings,224,TRUE);GetWindowTextW(g_tab_all,label,80);assert(!wcscmp(label,L"Все 3"));
     assert(SaveSettings()); /* Saving timer/theme while previewing must not commit this checkbox. */
     assert(GetPrivateProfileIntW(L"Interface",L"ShowTabTaskCounts",1,g_settings_path)==0);
@@ -54,7 +54,7 @@ int main(void){
     g_tab=0;SetWindowTextW(g_search,L"CNT");RefreshTaskList();assert(ListView_GetItemCount(g_list)==3);
     RECT search_before=g_search_frame,all_slot;GetWindowRect(g_tab_all,&all_slot);
     settings=CreateWindowExW(0,wc.lpszClassName,L"",WS_POPUP,30000,30000,S(SETTINGS_WIDTH_DIP),S(SETTINGS_HEIGHT_DIP),g_window,NULL,g_instance,NULL);
-    assert(GetDlgItem(settings,225));assert(SendMessageW(GetDlgItem(settings,225),BM_GETCHECK,0,0)==BST_CHECKED);
+    assert(SettingsItem(225));assert(SendMessageW(SettingsItem(225),BM_GETCHECK,0,0)==BST_CHECKED);
     click_checkbox(settings,225,FALSE);
     assert(!(GetWindowLongPtrW(g_tab_all,GWL_STYLE)&WS_VISIBLE));assert(g_tab==1);
     assert(ListView_GetItemCount(g_list)==1);GetWindowTextW(g_search,label,80);assert(!wcscmp(label,L"CNT"));
@@ -70,11 +70,11 @@ int main(void){
     g_tab=0;LoadSettings();UpdateTabLabels();assert(g_tab==1);assert(!(GetWindowLongPtrW(g_tab_all,GWL_STYLE)&WS_VISIBLE));
     g_russian=FALSE;UpdateLanguage();
     settings=CreateWindowExW(0,wc.lpszClassName,L"",WS_POPUP,30000,30000,S(SETTINGS_WIDTH_DIP),S(SETTINGS_HEIGHT_DIP),g_window,NULL,g_instance,NULL);
-    assert(SendMessageW(GetDlgItem(settings,225),BM_GETCHECK,0,0)==BST_UNCHECKED);
-    GetWindowTextW(GetDlgItem(settings,225),label,80);assert(wcsstr(label,L"All"));
+    assert(SendMessageW(SettingsItem(225),BM_GETCHECK,0,0)==BST_UNCHECKED);
+    GetWindowTextW(SettingsItem(225),label,80);assert(wcsstr(label,L"All"));
     click_checkbox(settings,225,TRUE);assert(GetWindowLongPtrW(g_tab_all,GWL_STYLE)&WS_VISIBLE);
     assert(SaveSettings());assert(GetPrivateProfileIntW(L"Interface",L"ShowAllTab",1,g_settings_path)==0);
-    g_russian=TRUE;UpdateLanguage();GetWindowTextW(GetDlgItem(settings,225),label,80);assert(wcsstr(label,L"Все"));
+    g_russian=TRUE;UpdateLanguage();GetWindowTextW(SettingsItem(225),label,80);assert(wcsstr(label,L"Все"));
     DestroyWindow(settings);assert(!(GetWindowLongPtrW(g_tab_all,GWL_STYLE)&WS_VISIBLE));
     /* Neither the Done filter nor the query is replaced when All is hidden. */
     settings=CreateWindowExW(0,wc.lpszClassName,L"",WS_POPUP,30000,30000,S(SETTINGS_WIDTH_DIP),S(SETTINGS_HEIGHT_DIP),g_window,NULL,g_instance,NULL);
@@ -88,7 +88,7 @@ int main(void){
     g_tab=2;RefreshTaskList();assert(ListView_GetItemCount(g_list)==2);
     RECT done_slot;GetWindowRect(g_tab_done,&done_slot);search_before=g_search_frame;
     settings=CreateWindowExW(0,wc.lpszClassName,L"",WS_POPUP,30000,30000,S(SETTINGS_WIDTH_DIP),S(SETTINGS_HEIGHT_DIP),g_window,NULL,g_instance,NULL);
-    assert(GetDlgItem(settings,246)&&SendMessageW(GetDlgItem(settings,246),BM_GETCHECK,0,0)==BST_CHECKED);
+    assert(SettingsItem(246)&&SendMessageW(SettingsItem(246),BM_GETCHECK,0,0)==BST_CHECKED);
     click_checkbox(settings,246,FALSE);assert(!(GetWindowLongPtrW(g_tab_done,GWL_STYLE)&WS_VISIBLE)&&g_tab==1&&ListView_GetItemCount(g_list)==1);
     assert(g_search_frame.right-g_search_frame.left==search_before.right-search_before.left+done_slot.right-done_slot.left);
     assert(UpdateSettingsDirty()&&GetPrivateProfileIntW(L"Interface",L"ShowDoneTab",1,g_settings_path)==1);
@@ -101,8 +101,8 @@ int main(void){
     g_tab=2;LoadSettings();RefreshTaskList();assert(g_tab==1&&!(GetWindowLongPtrW(g_tab_done,GWL_STYLE)&WS_VISIBLE));
     g_russian=FALSE;
     settings=CreateWindowExW(0,wc.lpszClassName,L"",WS_POPUP,30000,30000,S(SETTINGS_WIDTH_DIP),S(SETTINGS_HEIGHT_DIP),g_window,NULL,g_instance,NULL);
-    assert(SendMessageW(GetDlgItem(settings,246),BM_GETCHECK,0,0)==BST_UNCHECKED);
-    GetWindowTextW(GetDlgItem(settings,246),label,80);assert(wcsstr(label,L"Done"));
+    assert(SendMessageW(SettingsItem(246),BM_GETCHECK,0,0)==BST_UNCHECKED);
+    GetWindowTextW(SettingsItem(246),label,80);assert(wcsstr(label,L"Done"));
     click_checkbox(settings,246,TRUE);assert(SaveSettings()&&GetPrivateProfileIntW(L"Interface",L"ShowDoneTab",1,g_settings_path)==0);
     DestroyWindow(settings);assert(!(GetWindowLongPtrW(g_tab_done,GWL_STYLE)&WS_VISIBLE));
     settings=CreateWindowExW(0,wc.lpszClassName,L"",WS_POPUP,30000,30000,S(SETTINGS_WIDTH_DIP),S(SETTINGS_HEIGHT_DIP),g_window,NULL,g_instance,NULL);
@@ -116,7 +116,7 @@ int main(void){
         g_dpi=dpi;g_russian=ru;UpdateFonts();
         settings=CreateWindowExW(0,wc.lpszClassName,L"",WS_POPUP,30000,30000,S(SETTINGS_WIDTH_DIP),S(SETTINGS_HEIGHT_DIP),g_window,NULL,g_instance,NULL);
         s_connected=connected;LayoutSettings();RECT check,done_check,note,save;
-        GetWindowRect(GetDlgItem(settings,225),&check);GetWindowRect(GetDlgItem(settings,246),&done_check);GetWindowRect(s_note,&note);GetWindowRect(GetDlgItem(settings,IDOK),&save);
+        GetWindowRect(SettingsItem(225),&check);GetWindowRect(SettingsItem(246),&done_check);GetWindowRect(s_note,&note);GetWindowRect(GetDlgItem(settings,IDOK),&save);
         assert(check.right<=done_check.left&&check.top==done_check.top&&check.bottom==done_check.bottom);
         assert(done_check.bottom<=note.top&&note.bottom<=save.top);
         DestroyWindow(settings);

@@ -25,7 +25,8 @@ static void compact_spacing(void){
     RECT title=bounds(230),version=bounds(268),status=bounds(235),action=bounds(242),contact=bounds(238),diagnostics=bounds(234);
     SIZE name=text_size(230),label=text_size(242);
     assert(version.left-title.left-name.cx>=S(6)&&version.left-title.left-name.cx<=S(12)&&"Version must follow the rendered title rather than a fixed empty column");
-    assert(action.top-status.bottom>=S(7)&&action.top-status.bottom<=S(10));
+    assert(action.left-status.right>=S(12)&&action.left-status.right<=S(16));
+    assert(abs((action.top+action.bottom)-(status.top+status.bottom))<=S(2));
     assert(action.right-action.left<=label.cx+S(28)&&"Primary action must not retain an oversized fixed width");
     assert(diagnostics.left-contact.right>=S(16)&&diagnostics.left-contact.right<=S(24));
 }
@@ -92,20 +93,22 @@ int main(int argc,char **argv){
         GetWindowTextW(SettingsItem(234),text,256);assert(!wcscmp(text,ru?L"Открыть папку диагностики ↗":L"Open diagnostics folder ↗"));
         GetWindowTextW(SettingsItem(238),text,256);assert(!wcscmp(text,ru?L"Сообщить о проблеме ↗":L"Report a problem ↗"));
         const int ids[]={230,268,231,232,236,238,234,IDOK,IDCANCEL};
-        for(int i=0;i<_countof(ids);i++){assert(shown(ids[i]));text_fits(ids[i],FALSE);}
+        for(int i=0;i<_countof(ids);i++){assert(shown(ids[i]));text_fits(ids[i],ids[i]==231);}
         RECT contact=bounds(238),diagnostics=bounds(234),footer=bounds(IDOK);
         assert(contact.top==diagnostics.top&&contact.right<diagnostics.left&&contact.bottom<footer.top);
-        assert(bounds(230).right<bounds(268).left&&bounds(232).top>bounds(231).bottom);
+        assert(bounds(230).right<bounds(268).left&&bounds(231).bottom<S(s_about_update_divider_y)&&
+            S(s_about_update_divider_y)<bounds(232).top);
         const int keyboard[]={201,242,238,234,IDCANCEL,IDOK};
         for(int i=1;i<_countof(keyboard);i++)assert(GetNextDlgTabItem(settings,SettingsItem(keyboard[i-1]),FALSE)==SettingsItem(keyboard[i]));
-        RECT action_anchor=bounds(242),support_anchor=bounds(236);
+        RECT action_anchor=bounds(242);
         for(int state=UPDATE_UI_IDLE;state<=UPDATE_UI_ERROR;state++){
             u_state=state;u_reason[0]=0;u_error=UPDATE_NETWORK;UpdateUiRender(settings);
             compact_spacing();
             text_fits(235,TRUE);text_fits(242,FALSE);
-            assert(bounds(235).bottom<=bounds(242).top&&bounds(242).bottom<bounds(236).top);
-            RECT action=bounds(242),support=bounds(236);
-            assert(EqualRect(&action_anchor,&action)&&EqualRect(&support_anchor,&support)&&"Ordinary updater states keep About controls in place");
+            assert(bounds(235).right<bounds(242).left&&max(bounds(235).bottom,bounds(242).bottom)<bounds(236).top);
+            RECT action=bounds(242);
+            assert(action.left==action_anchor.left&&action.right==action_anchor.right&&
+                "The update action stays aligned when longer statuses wrap");
             assert(IsWindowEnabled(SettingsItem(242))==!UpdateUiBusy());
         }
         u_state=UPDATE_UI_ERROR;wcscpy_s(u_reason,256,ru?L"Не удалось сохранить состояние. Обновление отменено.":L"Save notes and send or clear comment drafts before installing the update.");

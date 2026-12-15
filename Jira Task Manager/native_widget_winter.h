@@ -197,7 +197,8 @@ static BOOL PaintWidgetWinterTrack(HDC dc,RECT bounds,int timer_width,BYTE opaci
         if(painted&&(!g_dark||g_widget_winter_started))for(int side=0;side<_countof(wings);side++){
             RECT wing=wings[side];
             int width=wing.right-wing.left;
-            BYTE artwork=(BYTE)max(0,min(opacity,MulDiv(width-WidgetScale(25),opacity,WidgetScale(24))));
+            double room=max(0.0,min(1.0,(double)(width-WidgetScale(12))/max(1,WidgetScale(34))));
+            BYTE artwork=(BYTE)lround(opacity*room*room*(3.0-2.0*room));
             if(!artwork)continue;
             int clip=SaveDC(dc);
             if(!clip)continue;

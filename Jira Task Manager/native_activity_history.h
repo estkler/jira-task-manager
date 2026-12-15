@@ -3,6 +3,35 @@ static ActivityFeed g_activity_feed;
 static ULONGLONG g_activity_checked,g_activity_saved_stamp;
 static wchar_t g_activity_path[MAX_PATH];
 static BOOL g_activity_dirty,g_activity_load_failed;
+static BOOL g_activity_update_checked;
+static UpdateVersion g_activity_latest_update;
+
+static UINT g_widget_activity_rows[ACTIVITY_RECENT_LIMIT],g_widget_activity_count;
+
+static void ProjectWidgetActivity(void)
+{
+    UpdateVersion current={0},latest={0};
+    UpdateParseVersion(APP_VERSION,&current);
+    if(g_activity_update_checked)latest=g_activity_latest_update;
+    else for(UINT i=0;i<g_activity_feed.count;i++){
+        const ActivityEntry *entry=&g_activity_feed.entries[i];
+        UpdateVersion version;
+        if(entry->kind==ACTIVITY_UPDATE&&UpdateParseVersion(entry->reference,&version)&&
+            UpdateCompareVersion(version,latest)>0)latest=version;
+    }
+    BOOL has_update=UpdateCompareVersion(latest,current)>0;
+    g_widget_activity_count=0;
+    for(UINT i=0;i<g_activity_feed.count&&g_widget_activity_count<ACTIVITY_RECENT_LIMIT;i++){
+        const ActivityEntry *entry=&g_activity_feed.entries[i];
+        if(!entry->unread)continue;
+        if(entry->kind==ACTIVITY_UPDATE){
+            UpdateVersion version;
+            if(!has_update||!UpdateParseVersion(entry->reference,&version)||UpdateCompareVersion(version,latest))continue;
+            has_update=FALSE;
+        }
+        g_widget_activity_rows[g_widget_activity_count++]=i;
+    }
+}
 
 static void SaveActivityHistory(void)
 {
@@ -103,6 +132,6 @@ static void RecordAvailableAppVersion(UpdateVersion version)
     if(ActivityInsert(&g_activity_feed,&entry)){
         g_activity_dirty=TRUE;
         SaveActivityHistory();
-        RefreshDesktopWidgetFeed();
     }
+    RefreshDesktopWidgetFeed();
 }

@@ -427,11 +427,29 @@ static void desktop_widget_contract(void){
     SendMessageW(bell,BM_CLICK,0,0);
     if(CommentAnimationEnabled()){
         RECT first;assert(GetWindowRect(widget,&first)&&EqualRect(&collapsed,&first)&&"Opening the feed must animate from the compact frame");
+        ULONGLONG winter_phase=g_widget_winter_started;
+        assert(winter_phase&&g_widget_feed_motion.winter_opacity==0);
         AdvanceWidgetFeedMotion(widget,g_widget_feed_motion.started+WIDGET_FEED_ANIMATION_MS/2);
         RECT intermediate;assert(GetWindowRect(widget,&intermediate));
         assert(intermediate.bottom-intermediate.top>collapsed.bottom-collapsed.top&&
             intermediate.bottom-intermediate.top<DesktopWidgetHeight(TRUE,TRUE));
+        assert(g_widget_feed_motion.winter_opacity>0&&g_widget_feed_motion.winter_opacity<255&&g_widget_winter_started==winter_phase);
         AdvanceWidgetFeedMotion(widget,g_widget_feed_motion.started+WIDGET_FEED_ANIMATION_MS);
+        assert(g_widget_winter_started==winter_phase&&"Finishing the expansion must not restart the decorations");
+        SendMessageW(bell,BM_CLICK,0,0);
+        assert(g_widget_feed_motion.winter_opacity==255&&g_widget_winter_started==winter_phase);
+        AdvanceWidgetFeedMotion(widget,g_widget_feed_motion.started+WIDGET_FEED_ANIMATION_MS/2);
+        BYTE fading=g_widget_feed_motion.winter_opacity;
+        assert(fading>0&&fading<255&&g_widget_winter_started==winter_phase);
+        SendMessageW(bell,BM_CLICK,0,0);
+        assert(g_widget_feed_motion.winter_opacity==fading&&g_widget_winter_started==winter_phase&&
+            "Reversing the transition must start at the last displayed opacity");
+        AdvanceWidgetFeedMotion(widget,g_widget_feed_motion.started+WIDGET_FEED_ANIMATION_MS/2);
+        assert(g_widget_feed_motion.winter_opacity>fading&&g_widget_winter_started==winter_phase);
+        AdvanceWidgetFeedMotion(widget,g_widget_feed_motion.started+WIDGET_FEED_ANIMATION_MS);
+        click_widget_bell(widget);
+        assert(!g_widget_feed_open&&!g_widget_winter_started);
+        click_widget_bell(widget);
     }
     RECT active_client;
     assert(GetClientRect(widget,&active_client));
@@ -484,22 +502,41 @@ static void desktop_widget_contract(void){
         assert(!wcscat_s(other_folder,_countof(other_folder),L"\\another-project-folder-with-a-long-name"));
     assert(wcslen(other_folder)>MAX_PATH);
     tasks[0].folder_path=DuplicateWide(other_folder);assert(tasks[0].folder_path);
+    tasks[0].folder_checked_at=GetTickCount64();
     assert(SetTaskFolderUnavailable(&tasks[0],TRUE));RefreshDesktopWidgetFolderWarning();
     GetWindowTextW(folder_warning,label,_countof(label));assert(wcsstr(label,L" · 2"));
     assert(g_activity_feed.count==1&&ActivityUnread(&g_activity_feed)==1&&SendMessageW(WidgetFeedList(feed),LB_GETCOUNT,0,0)==1);
     SendMessageW(folder_warning,BM_CLICK,0,0);
-    HWND details=FindWindowW(L"Tasklet.NotificationHistory",APP_TITLE L" · Недоступные папки");
+    HWND details=FindWindowW(widget_folder_details_class,APP_TITLE L" · Привязки папок");
     assert(details&&"The folder summary should open a list of the unavailable shortcuts");
-    HWND folders=FindWindowExW(details,NULL,WC_LISTVIEWW,NULL),full_path=FindWindowExW(details,NULL,L"EDIT",NULL);
+    HWND folders=FindWindowExW(details,NULL,WC_LISTVIEWW,NULL),full_path=GetDlgItem(details,WIDGET_DETAILS_PATH);
     assert(folders&&full_path&&ListView_GetItemCount(folders)==2);
     assert(GetWindowLongPtrW(full_path,GWL_STYLE)&ES_READONLY);
+    LayoutWidgetFolderDetails(details);
+    HWND folder_header=ListView_GetHeader(folders);
+    assert(SetWindowPos(folder_header,NULL,0,0,500,24,SWP_NOZORDER|SWP_NOACTIVATE));
+    RECT header_bounds;assert(GetClientRect(folder_header,&header_bounds)&&!IsRectEmpty(&header_bounds));
+    HDC header_screen=GetDC(folder_header),header_canvas=CreateCompatibleDC(header_screen);
+    HBITMAP header_bitmap=CreateCompatibleBitmap(header_screen,header_bounds.right,header_bounds.bottom);
+    assert(header_screen&&header_canvas&&header_bitmap);
+    HGDIOBJ header_previous=SelectObject(header_canvas,header_bitmap);
+    SendMessageW(folder_header,WM_PRINTCLIENT,(WPARAM)header_canvas,PRF_CLIENT);
+    BOOL header_text=FALSE;
+    COLORREF header_background=WindowColor();
+    for(int y=1;y<header_bounds.bottom-1&&!header_text;y++)for(int x=1;x<min(80,header_bounds.right-1);x++){
+        COLORREF sample=GetPixel(header_canvas,x,y);
+        if(abs((int)GetRValue(sample)-GetRValue(header_background))>70){header_text=TRUE;break;}
+    }
+    SelectObject(header_canvas,header_previous);DeleteObject(header_bitmap);DeleteDC(header_canvas);ReleaseDC(folder_header,header_screen);
+    assert(header_text&&"The folder list column headings must be visibly painted");
     wchar_t text[TASK_FOLDER_PATH_CAP];
-    ListView_GetItemText(folders,0,0,text,_countof(text));assert(!wcscmp(text,L"DEMO-17"));
-    ListView_GetItemText(folders,0,1,text,_countof(text));assert(!wcscmp(text,tasks[0].summary));
+    ListView_GetItemText(folders,0,FOLDER_ISSUE,text,_countof(text));assert(!wcscmp(text,L"DEMO-17"));
+    ListView_GetItemText(folders,0,FOLDER_SUMMARY,text,_countof(text));assert(!wcscmp(text,tasks[0].summary));
     GetWindowTextW(full_path,text,_countof(text));assert(!wcscmp(text,other_folder));
     ListView_SetItemState(folders,1,LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);
     GetWindowTextW(full_path,text,_countof(text));assert(!wcscmp(text,folder));
     free(tasks[0].folder_path);tasks[0].folder_path=NULL;assert(SetTaskFolderUnavailable(&tasks[0],FALSE));
+    RequestFolderBindingRefresh();
     RefreshDesktopWidgetFolderWarning();
     assert(ListView_GetItemCount(folders)==1);
     GetWindowTextW(full_path,text,_countof(text));assert(!wcscmp(text,folder));
@@ -883,13 +920,42 @@ static void desktop_widget_history_contract(void){
     SendMessageW(button,BM_CLICK,0,0);
     HWND history=FindWindowExW(NULL,NULL,L"Tasklet.NotificationHistory",NULL);assert(history);
     HWND list=FindWindowExW(history,NULL,WC_LISTVIEWW,NULL);assert(list&&ListView_GetItemCount(list)==71);
+    HWND search=FindWindowExW(history,NULL,L"EDIT",NULL);
+    assert(search&&Header_GetItemCount(ListView_GetHeader(list))==HISTORY_COLUMN_COUNT&&
+        "Notification history uses the same compact table structure as the task list");
     wchar_t detail[256];
-    ListView_GetItemText(list,70,2,detail,_countof(detail));
+    ListView_GetItemText(list,70,HISTORY_DETAIL,detail,_countof(detail));
     assert(wcsstr(detail,L"HISTORY-1"));
+    SetWindowTextW(search,L"history-1");
+    assert(ListView_GetItemCount(list)==1&&"Search includes older events and ignores capitalization");
+    ListView_GetItemText(list,0,HISTORY_DETAIL,detail,_countof(detail));
+    assert(wcsstr(detail,L"HISTORY-1"));
+    SetWindowTextW(search,L"To Do");
+    assert(ListView_GetItemCount(list)==70&&"Search matches event details");
+    SetWindowTextW(search,L"No matching event");
+    assert(ListView_GetItemCount(list)==0);
+    SendMessageW(search,WM_KEYDOWN,VK_ESCAPE,0);
+    assert(ListView_GetItemCount(list)==71&&IsWindow(history));
     SetActivityScope(&(JiraSnapshot){.server=L"https://jira.example.test",.account=L"Other"});
     assert(ListView_GetItemCount(list)==0&&"An open history must follow the selected account");
     SetActivityScope(NULL);
     assert(ListView_GetItemCount(list)==71);
+    TaskItem task={.key=L"HISTORY-1",.summary=L"Archived notification",.assigned_to_me=TRUE};
+    g_tasks=&task;g_task_count=1;g_reported_scope=FALSE;g_tab=1;
+    RefreshTaskList();
+    RECT first_row;
+    assert(ListView_GetItemRect(list,0,&first_row,LVIR_BOUNDS)&&
+        first_row.bottom-first_row.top>=HistoryScale(list,25)&&first_row.bottom-first_row.top<HistoryScale(list,40)&&
+        "A notification uses one compact row");
+    SetWindowTextW(search,L"HISTORY-1");
+    NMITEMACTIVATE click={.hdr={.hwndFrom=list,.idFrom=WIDGET_DETAILS_LIST,.code=NM_CLICK},.iItem=0};
+    SendMessageW(history,WM_NOTIFY,WIDGET_DETAILS_LIST,(LPARAM)&click);
+    assert(!wcscmp(g_activity_pulse_key,L"HISTORY-1")&&
+        "A filtered history row opens the correct task even past the widget's visible history limit");
+    SendMessageW(list,WM_KEYDOWN,VK_ESCAPE,0);
+    assert(IsWindow(history)&&ListView_GetItemCount(list)==71);
+    g_tasks=NULL;g_task_count=0;g_activity_pulse_key[0]=0;
+    RefreshTaskList();
     DestroyWindow(widget);assert(!IsWindow(history));
     DeleteFileW(g_activity_path);DeleteFileW(legacy_path);
     ActivityFree(&g_activity_feed);
@@ -909,6 +975,19 @@ static void desktop_widget_occlusion_contract(void){
     tray_window_at_point=NULL;
     DestroyWindow(cover);DestroyWindow(widget);
 }
+static COLORREF widget_activity_row_edge(HWND feed,UINT row){
+    HDC screen=GetDC(feed),canvas=CreateCompatibleDC(screen);
+    HBITMAP bitmap=CreateCompatibleBitmap(screen,WidgetScale(320),WidgetScale(WIDGET_FEED_ROW));
+    assert(screen&&canvas&&bitmap);
+    HGDIOBJ previous=SelectObject(canvas,bitmap);
+    DRAWITEMSTRUCT draw={.hwndItem=feed,.itemID=row,.itemState=ODS_SELECTED,.hDC=canvas,
+        .rcItem={0,0,WidgetScale(320),WidgetScale(WIDGET_FEED_ROW)}};
+    PaintWidgetFeedRow(&draw);
+    COLORREF edge=GetPixel(canvas,0,WidgetScale(8));
+    SelectObject(canvas,previous);DeleteObject(bitmap);DeleteDC(canvas);ReleaseDC(feed,screen);
+    return edge;
+}
+
 static void widget_activity_navigation_contract(void){
     wchar_t search[32];
     TaskItem tasks[]={
@@ -924,13 +1003,19 @@ static void widget_activity_navigation_contract(void){
     ShowDesktopWidget();
     HWND widget=g_desktop_widget;assert(widget);
     click_widget_bell(widget);
-    HWND feed=WidgetFeedList(GetDlgItem(widget,WIDGET_FEED));
+    HWND viewport=GetDlgItem(widget,WIDGET_FEED),feed=WidgetFeedList(viewport);
+    COLORREF idle_edge=widget_activity_row_edge(feed,0);
+    assert(idle_edge==WidgetHoverColor());
     ShowWindow(g_window,SW_HIDE);
-    SendMessageW(feed,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(4,4));
-    SendMessageW(feed,WM_LBUTTONUP,0,MAKELPARAM(4,4));
+    assert(PostMessageW(feed,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(4,4)));
+    assert(PostMessageW(feed,WM_LBUTTONUP,0,MAKELPARAM(4,4)));
+    MSG mouse;
+    while(PeekMessageW(&mouse,feed,WM_MOUSEFIRST,WM_MOUSELAST,PM_REMOVE))DispatchMessageW(&mouse);
     assert(IsWindowVisible(g_window)&&"A task notification restores the main window");
     assert(g_reported_scope&&TaskIndexAtRow(0)==1&&"The notified issue appears in its scope even through filters");
     assert(!wcscmp(g_activity_pulse_key,L"JUMP-2")&&TaskActivityPulseOpacity(120)>0.20);
+    assert(!SendMessageW(feed,LB_GETCOUNT,0,0)&&g_activity_feed.count==1&&
+        "A successful click removes the item from the widget but leaves it in history");
     g_activity_pulse_started=GetTickCount64()-TASK_ACTIVITY_PULSE_MS;
     SendMessageW(g_list,WM_TIMER,TASK_ACTIVITY_PULSE_TIMER,0);
     assert(!g_activity_pulse_key[0]&&TaskIndexAtRow(0)==1&&"The pulse ends while the issue remains visible");
@@ -941,9 +1026,16 @@ static void widget_activity_navigation_contract(void){
     entry=(ActivityEntry){.kind=ACTIVITY_STATUS,.detected=entry.detected+1,.unread=TRUE,.key=L"JUMP-1"};
     assert(ActivityInsert(&g_activity_feed,&entry));
     RefreshDesktopWidgetFeed();
+    assert(!g_widget_feed_click.started&&widget_activity_row_edge(feed,0)==WidgetHoverColor()&&
+        "A feed refresh must not highlight a new entry at the old index");
     SendMessageW(feed,LB_SETCURSEL,0,0);
     SendMessageW(feed,WM_KEYDOWN,VK_RETURN,0);
     assert(!g_reported_scope&&g_tab==2&&TaskIndexAtRow(0)==0&&"Status notifications can reveal completed incoming tasks");
+    assert(!SendMessageW(feed,LB_GETCOUNT,0,0)&&g_activity_feed.count==2);
+    ActivityFeed reopened={0};
+    assert(ActivityLoad(&reopened,g_activity_path)&&reopened.count==2&&
+        !reopened.entries[0].unread&&!reopened.entries[1].unread&&"Read history survives a restart");
+    ActivityFree(&reopened);
     g_status_categories[STATUS_DONE]=old_category;g_status_count=old_count;g_tab=1;
     DestroyWindow(widget);ActivityFree(&g_activity_feed);DeleteFileW(g_activity_path);
     g_tasks=NULL;g_task_count=0;g_reported_scope=FALSE;g_activity_reveal_key[0]=0;
@@ -954,7 +1046,7 @@ static void desktop_widget_resize_contract(void){
     MONITORINFO info={.cbSize=sizeof(info)};assert(GetMonitorInfoW(monitor,&info));
     RECT work=info.rcWork;
     g_widget_dismissed=FALSE;g_desktop_widget_enabled=TRUE;g_widget_feed_open=FALSE;
-    ActivityEntry entry={.kind=ACTIVITY_TASK,.detected=CurrentFileTime(),.key=L"RESIZE-1"};
+    ActivityEntry entry={.kind=ACTIVITY_TASK,.detected=CurrentFileTime(),.key=L"RESIZE-1",.unread=TRUE};
     for(int i=0;i<12;i++){entry.detected++;assert(ActivityInsert(&g_activity_feed,&entry));}
     ShowDesktopWidget();HWND widget=g_desktop_widget;assert(widget);
     for(int i=0;i<2;i++){
@@ -996,7 +1088,177 @@ static void desktop_widget_resize_contract(void){
     send_widget_pointer(widget,WM_LBUTTONUP,higher);
     assert(GetWindowRect(widget,&after)&&after.top<before.top&&after.bottom==before.bottom&&after.right==work.right&&
         "A side-docked feed touching the bottom can expand from its upper edge");
+    int saved_height=g_widget_feed_height,expanded_height=after.bottom-after.top;
+    for(UINT i=0;i<g_activity_feed.count;i++)g_activity_feed.entries[i].unread=FALSE;
+    RefreshDesktopWidgetFeed();
+    assert(GetWindowRect(widget,&after)&&!IsWindowVisible(GetDlgItem(widget,WIDGET_FEED))&&
+        IsWindowVisible(GetDlgItem(widget,WIDGET_HISTORY))&&g_widget_feed_height==saved_height);
+    assert(after.bottom-after.top==WidgetScale(DesktopWidgetExpandedChrome(FALSE))&&
+        after.bottom-after.top<expanded_height&&"Empty history leaves a compact row without discarding the user's size");
+    g_activity_feed.entries[0].unread=TRUE;RefreshDesktopWidgetFeed();
+    assert(GetWindowRect(widget,&after)&&after.bottom-after.top==expanded_height&&g_widget_feed_height==saved_height);
     DestroyWindow(widget);ActivityFree(&g_activity_feed);
+}
+
+static void complete_folder_discovery(void){
+    ULONGLONG until=GetTickCount64()+3000;
+    MSG result;
+    while(!PeekMessageW(&result,g_window,WM_FOLDER_DISCOVERY,WM_FOLDER_DISCOVERY,PM_REMOVE)){
+        assert(GetTickCount64()<until);Sleep(10);
+    }
+    FinishFolderDiscovery((FolderDiscovery*)result.lParam);
+}
+
+static void folder_discovery_contract(const wchar_t *temp){
+    wchar_t root[MAX_PATH],paths[20][MAX_PATH];
+    assert(GetTempFileNameW(temp,L"fod",0,root)&&DeleteFileW(root)&&CreateDirectoryW(root,NULL));
+    const wchar_t *names[]={L"pdes-1234_Ролик",L"PDES-12345 Campaign",L"CD-7409 - Animation",
+        L"cd-7409 Duplicate",L"PDES-1234A",L"202612_smm_BoostWeek",L"202612_DV_Power06",L"New_Power06",L"CashWheel02",
+        L"2026_Rlt_AIRlt0093",L"202606_Rlt - Video - AIRlt0164",L"2026_Rlt_AIRlt00930",L"202606_Rlt_AIRlt0093 Backup",
+        L"202610_Poker_Serial",L"202610_Poker_SerialSE",L"202611_Poker_SerialRakingFull RU",L"202610_Poker_Serial EN",
+        L"202606_PDES-6128 BJ - Video - Hit04, Hit05, Hit06",L"202610_Rlt_StaticNumberOne=Loc",
+        L"PDES-8888 File"};
+    for(int i=0;i<_countof(names)-1;i++){
+        assert(JoinDiscoveredFolder(root,names[i],paths[i],_countof(paths[i])));
+        assert(CreateDirectoryW(paths[i],NULL));
+    }
+    int file_index=_countof(names)-1;
+    assert(JoinDiscoveredFolder(root,names[file_index],paths[file_index],_countof(paths[file_index])));
+    HANDLE file=CreateFileW(paths[file_index],GENERIC_WRITE,0,NULL,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,NULL);
+    assert(file!=INVALID_HANDLE_VALUE);CloseHandle(file);
+    TaskItem tasks[]={{.key=L"PDES-1234",.assigned_to_me=TRUE},{.key=L"PDES-12345",.reported_by_me=TRUE},
+        {.key=L"CD-7409",.assigned_to_me=TRUE,.reported_by_me=TRUE},{.key=L"PDES-8888"},
+        {.key=L"PDES-1",.summary=L"Boost week (Winter skin)"},
+        {.key=L"PDES-2",.summary=L"DV - Video - Power06"},
+        {.key=L"PDES-3",.summary=L"Rlt - Video - CashWheel"},
+        {.key=L"PDES-6699",.summary=L"Rlt - Video - AIRlt0093 итерации"},
+        {.key=L"PDES-6700",.summary=L"Rlt - Video - AIRlt0164 итерации"},
+        {.key=L"PDES-6532",.summary=L"Poker - Video - Serial RU"},
+        {.key=L"PDES-6533",.summary=L"Poker - Video - SerialSE RU"},
+        {.key=L"PDES-6534",.summary=L"Poker - Video - SerialRakingFull RU"},
+        {.key=L"PDES-6128",.summary=L"Renamed issue"},
+        {.key=L"PDES-6581",.summary=L"Rlt - ASO Video - StaticNumberOne - английский для FR, IT, DE"},
+        {.key=L"PDES-42",.summary=L"Poker - Video - Serial EN"}};
+    assert(RemoveDirectoryW(paths[12]));
+    g_tasks=tasks;g_task_count=_countof(tasks);
+    wcscpy_s(g_snapshot.server,_countof(g_snapshot.server),L"https://folder.example.test");
+    wcscpy_s(g_snapshot.identity.account_id,_countof(g_snapshot.identity.account_id),L"folder-fixture");
+    assert(!TaskFolderPath(&tasks[0])&&SaveTaskFolder(L"PDES-12345",paths[4]));
+    OpenFolderBindings(g_window,root);
+    assert(g_folder_preview.active&&g_folder_preview.pending&&FolderBindingList());
+    assert(g_folder_binding_loading&&!IsWindowEnabled(FolderBindingList())&&"Initial matching covers the incomplete folder list");
+    complete_folder_discovery();
+    assert(g_folder_preview.result&&!g_folder_discovery&&!TaskFolderPath(&tasks[0]));
+    assert(!g_folder_binding_loading&&IsWindowEnabled(FolderBindingList()));
+    wchar_t displayed[TASK_FOLDER_PATH_CAP];
+    ListView_GetItemText(FolderBindingList(),0,FOLDER_PATH,displayed,_countof(displayed));
+    assert(!wcscmp(displayed,paths[0]));
+    ListView_GetItemText(FolderBindingList(),1,FOLDER_PATH,displayed,_countof(displayed));
+    assert(!wcscmp(displayed,paths[4]));
+    assert(!GetPrivateProfileStringW(L"FolderDiscovery",L"Root",L"",displayed,_countof(displayed),g_settings_path));
+    CloseFolderBindingsPreview(g_window);
+    assert(!g_folder_preview.active&&!g_folder_preview.result&&!TaskFolderPath(&tasks[0]));
+    OpenFolderBindings(g_window,root);
+    complete_folder_discovery();
+    FolderDiscovery *preview=g_folder_preview.result;
+    assert(preview&&SaveFolderDiscoveryRoot(root)&&g_folder_discovery==preview&&!g_folder_preview.active);
+    assert(g_folder_discovery&&g_folder_discovery->complete&&g_folder_discovery->count==file_index-1);
+    assert(tasks[0].folder_automatic&&!wcscmp(TaskFolderPath(&tasks[0]),paths[0]));
+    assert(!tasks[1].folder_automatic&&!wcscmp(TaskFolderPath(&tasks[1]),paths[4]));
+    assert(!TaskFolderPath(&tasks[2])&&tasks[2].folder_ambiguous);
+    assert(!TaskFolderPath(&tasks[3])&&"A matching file is never treated as a folder");
+    assert(TaskFolderPath(&tasks[4])&&!wcscmp(TaskFolderPath(&tasks[4]),paths[5])&&tasks[4].folder_automatic);
+    assert(TaskFolderPath(&tasks[5])&&!wcscmp(TaskFolderPath(&tasks[5]),paths[6])&&!tasks[5].folder_ambiguous);
+    assert(!TaskFolderPath(&tasks[6])&&!tasks[6].folder_ambiguous&&"A shorter title cannot match inside a different project name");
+    assert(TaskFolderPath(&tasks[7])&&!wcscmp(TaskFolderPath(&tasks[7]),paths[9]));
+    assert(TaskFolderPath(&tasks[8])&&!wcscmp(TaskFolderPath(&tasks[8]),paths[10]));
+    for(int i=9;i<=11;i++)assert(TaskFolderPath(&tasks[i])&&!wcscmp(TaskFolderPath(&tasks[i]),paths[i+4]));
+    assert(TaskFolderPath(&tasks[12])&&!wcscmp(TaskFolderPath(&tasks[12]),paths[17]));
+    assert(TaskFolderPath(&tasks[13])&&!wcscmp(TaskFolderPath(&tasks[13]),paths[18]));
+    assert(TaskFolderPath(&tasks[14])&&!wcscmp(TaskFolderPath(&tasks[14]),paths[16]));
+    assert(g_folder_binding_loading&&!tasks[13].folder_checked_at);
+    SetWindowPos(g_widget_folder_details,NULL,30000,30000,820,310,SWP_NOZORDER|SWP_NOACTIVATE);
+    ShowWindow(g_widget_folder_details,SW_SHOWNOACTIVATE);
+    CheckVisibleTaskFolders();assert(g_task_folder_probe_pending);
+    drain_widget_folder_probe();
+    assert(!g_folder_binding_loading&&tasks[13].folder_checked_at&&"The initial check includes rows below the fold");
+    ShowWindow(g_widget_folder_details,SW_HIDE);
+    FolderDiscovery *catalogue=g_folder_discovery;
+    g_folder_discovery_due=0;QueueFolderDiscovery();complete_folder_discovery();
+    assert(g_folder_discovery==catalogue&&"An unchanged scan must keep the existing folder catalogue");
+    assert(CreateDirectoryW(paths[12],NULL));
+    g_folder_discovery_due=0;QueueFolderDiscovery();complete_folder_discovery();
+    assert(!TaskFolderPath(&tasks[7])&&tasks[7].folder_ambiguous&&TaskFolderPath(&tasks[8]));
+    HWND matches_list=FolderBindingList();
+    int ambiguous_row=FindFolderBindingRow(matches_list,tasks[7].key);
+    assert(ambiguous_row>=0);
+    ListView_SetItemState(matches_list,ambiguous_row,LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);
+    assert(g_folder_selection_warning&&GetWindowTextLengthW(GetDlgItem(g_widget_folder_details,WIDGET_DETAILS_HELP)));
+    FolderDiscoveryMatches choices=FindTaskFolderMatches(g_folder_discovery,&tasks[7]);
+    assert(choices.count==2&&!wcscmp(choices.items[0]->name,names[12])&&!wcscmp(choices.items[1]->name,names[9]));
+    tray_test_menu_result=1;
+    EditFolderBinding(g_widget_folder_details,ambiguous_row);
+    tray_test_menu_result=0;
+    assert(TaskFolderPath(&tasks[7])&&!wcscmp(TaskFolderPath(&tasks[7]),paths[12])&&!tasks[7].folder_automatic);
+    assert(SaveTaskFolder(tasks[7].key,NULL)&&tasks[7].folder_ambiguous);
+    UpdateOpenFolderBindings(g_window,L"");
+    ListView_GetItemText(FolderBindingList(),0,FOLDER_PATH,displayed,_countof(displayed));
+    assert(!displayed[0]&&!wcscmp(TaskFolderPath(&tasks[0]),paths[0]));
+    UpdateOpenFolderBindings(g_window,root);
+    ListView_GetItemText(FolderBindingList(),0,FOLDER_PATH,displayed,_countof(displayed));
+    assert(!wcscmp(displayed,paths[0]));
+    assert(SaveTaskFolder(L"PDES-12345",NULL)&&tasks[1].folder_automatic&&!wcscmp(TaskFolderPath(&tasks[1]),paths[1]));
+    g_folder_discovery_root[0]=0;LoadFolderDiscoveryRoot();assert(!wcscmp(g_folder_discovery_root,root));
+    assert(SaveFolderDiscoveryRoot(L"")&&!TaskFolderPath(&tasks[0])&&!TaskFolderPath(&tasks[1]));
+    OpenFolderBindings(g_window,L"");
+    assert(g_widget_folder_details&&FolderBindingList()&&ListView_GetItemCount(FolderBindingList())==_countof(tasks));
+    HWND list=FolderBindingList();
+    SetWindowPos(g_widget_folder_details,NULL,0,0,820,310,SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);
+    ListView_SetItemState(list,0,LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);
+    SetFolderBindingTop(list,2);
+    int top=ListView_GetTopIndex(list);
+    assert(top>0&&ListView_GetNextItem(list,-1,LVNI_SELECTED)==0);
+    RefreshWidgetFolderDetailsRows();
+    assert(ListView_GetTopIndex(list)==top&&ListView_GetNextItem(list,-1,LVNI_SELECTED)==0&&
+        "Refreshing folder availability must not scroll back to the selected task");
+    SendMessageW(list,WM_VSCROLL,SB_LINEUP,0);
+    int scrolled=ListView_GetTopIndex(list);
+    assert(scrolled<top);
+    RequestFolderBindingRefresh();
+    assert(g_folder_refresh_pending&&ListView_GetTopIndex(list)==scrolled);
+    g_folder_scrolled_at=0;SendMessageW(list,WM_TIMER,FOLDER_REFRESH_TIMER,0);
+    assert(!g_folder_refresh_pending&&ListView_GetTopIndex(list)==scrolled);
+    NMLISTVIEW sort={.hdr={.hwndFrom=list,.idFrom=WIDGET_DETAILS_LIST,.code=LVN_COLUMNCLICK},.iSubItem=FOLDER_ISSUE};
+    SendMessageW(g_widget_folder_details,WM_NOTIFY,WIDGET_DETAILS_LIST,(LPARAM)&sort);
+    assert(g_folder_sort_ascending&&FolderBindingTask(list,0)==2);
+    SendMessageW(g_widget_folder_details,WM_NOTIFY,WIDGET_DETAILS_LIST,(LPARAM)&sort);
+    assert(!g_folder_sort_ascending&&FolderBindingTask(list,0)==1);
+    assert(FolderBindingTask(list,ListView_GetNextItem(list,-1,LVNI_SELECTED))==0);
+    ListView_GetItemText(list,0,FOLDER_ROW_NUMBER,displayed,_countof(displayed));
+    assert(!wcscmp(displayed,L"1"));
+    HWND incoming=GetDlgItem(g_widget_folder_details,WIDGET_DETAILS_INCOMING);
+    HWND outgoing=GetDlgItem(g_widget_folder_details,WIDGET_DETAILS_OUTGOING);
+    SendMessageW(outgoing,BM_CLICK,0,0);
+    assert(ListView_GetItemCount(list)==2&&FolderBindingTask(list,0)==0&&FolderBindingTask(list,1)==2);
+    SendMessageW(incoming,BM_CLICK,0,0);
+    assert(ListView_GetItemCount(list)==0);
+    SendMessageW(outgoing,BM_CLICK,0,0);
+    assert(ListView_GetItemCount(list)==2&&FolderBindingTask(list,0)==1&&FolderBindingTask(list,1)==2);
+    SendMessageW(incoming,BM_CLICK,0,0);
+    assert(ListView_GetItemCount(list)==_countof(tasks)&&FolderBindingTask(list,0)==1);
+    SetWindowTextW(GetDlgItem(g_widget_folder_details,WIDGET_DETAILS_SEARCH),L"boost week");
+    assert(ListView_GetItemCount(FolderBindingList())==1&&FolderBindingTask(FolderBindingList(),0)==4);
+    assert(SaveTaskFolder(L"PDES-1",paths[5]));
+    int boost=4;
+    tasks[4].folder_recheck=FALSE;tasks[4].folder_checked_at=GetTickCount64();UpdateFolderBindingStatuses(&boost,1,FALSE);
+    wchar_t status[64];ListView_GetItemText(FolderBindingList(),0,FOLDER_STATUS,status,_countof(status));assert(status[0]==L'✓');
+    tasks[4].folder_unavailable=TRUE;UpdateFolderBindingStatuses(&boost,1,TRUE);
+    ListView_GetItemText(FolderBindingList(),0,FOLDER_STATUS,status,_countof(status));assert(status[0]==L'×');
+    assert(SaveTaskFolder(L"PDES-1",NULL));DestroyWindow(g_widget_folder_details);
+    g_tasks=NULL;g_task_count=0;g_snapshot=(JiraSnapshot){0};
+    assert(DeleteFileW(paths[file_index]));
+    for(int i=0;i<file_index;i++)assert(RemoveDirectoryW(paths[i]));
+    assert(RemoveDirectoryW(root));
 }
 int main(void){
     g_instance=GetModuleHandleW(NULL);g_dpi=96;INITCOMMONCONTROLSEX common={sizeof(common),ICC_WIN95_CLASSES};InitCommonControlsEx(&common);
@@ -1021,6 +1283,7 @@ int main(void){
     desktop_widget_occlusion_contract();
     widget_activity_navigation_contract();
     desktop_widget_resize_contract();
+    folder_discovery_contract(temp);
     DestroyWindow(g_window);DeleteFileW(g_settings_path);
     puts("Tray and widget: visibility, Show Desktop, docking, timer and notification history passed");return 0;
 }

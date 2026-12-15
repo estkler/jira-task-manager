@@ -326,7 +326,10 @@ static BOOL UpdateUiHandleMessage(UINT message,WPARAM wp,LPARAM lp){
             u_state=work->status==UPDATE_OK?UPDATE_UI_AVAILABLE:UPDATE_UI_CURRENT;
             LogUpdateCheckFinished(work->background,work->status==UPDATE_OK?L"update_available":u_no_release?L"no_release":L"no_update",&work->release);
             g_update_available=work->status==UPDATE_OK;
+            g_activity_update_checked=TRUE;
+            g_activity_latest_update=g_update_available?work->release.version:(UpdateVersion){0};
             if(g_update_available)RecordAvailableAppVersion(work->release.version);
+            else RefreshDesktopWidgetFeed();
             if(g_settings){
                 SetWindowTextW(g_settings,g_update_available?(g_russian?L"Доступно обновление":L"Update available"):(g_russian?L"Настройки":L"Settings"));
                 InvalidateRect(g_settings,NULL,FALSE);

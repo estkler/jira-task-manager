@@ -182,8 +182,8 @@ static void test_install_blocks_drafts(HWND settings){
     SetWindowTextW(s_url,L"https://different.example.test");assert(!UpdateInstallAllowed(reason,256));SetWindowTextW(s_url,url);
     SetWindowTextW(s_token,L" ");assert(!UpdateInstallAllowed(reason,256));SetWindowTextW(s_token,L"");
     SendMessageW(s_interval,TBM_SETPOS,TRUE,interval==45?40:interval+5);assert(!UpdateInstallAllowed(reason,256));SendMessageW(s_interval,TBM_SETPOS,TRUE,interval);test_install_clean();u_state=UPDATE_UI_IDLE;UpdateUiRender(settings);
-    int tray=(int)SendMessageW(GetDlgItem(settings,213),TBM_GETPOS,0,0);SendMessageW(GetDlgItem(settings,213),TBM_SETPOS,TRUE,tray==30?29:tray+1);assert(!UpdateInstallAllowed(reason,256));SendMessageW(GetDlgItem(settings,213),TBM_SETPOS,TRUE,tray);
-    BOOL startup=SendMessageW(GetDlgItem(settings,214),BM_GETCHECK,0,0)==BST_CHECKED;SendMessageW(GetDlgItem(settings,214),BM_SETCHECK,startup?BST_UNCHECKED:BST_CHECKED,0);assert(!UpdateInstallAllowed(reason,256));SendMessageW(GetDlgItem(settings,214),BM_SETCHECK,startup?BST_CHECKED:BST_UNCHECKED,0);test_install_clean();
+    int tray=(int)SendMessageW(SettingsItem(213),TBM_GETPOS,0,0);SendMessageW(SettingsItem(213),TBM_SETPOS,TRUE,tray==30?29:tray+1);assert(!UpdateInstallAllowed(reason,256));SendMessageW(SettingsItem(213),TBM_SETPOS,TRUE,tray);
+    BOOL startup=SendMessageW(SettingsItem(214),BM_GETCHECK,0,0)==BST_CHECKED;SendMessageW(SettingsItem(214),BM_SETCHECK,startup?BST_UNCHECKED:BST_CHECKED,0);assert(!UpdateInstallAllowed(reason,256));SendMessageW(SettingsItem(214),BM_SETCHECK,startup?BST_CHECKED:BST_UNCHECKED,0);test_install_clean();
 }
 static wchar_t captured_comment_action[256];
 static BOOL WINAPI CaptureTaskMenu(HMENU menu,UINT flags,int x,int y,int reserved,HWND owner,const RECT *rect){
@@ -349,8 +349,8 @@ int main(void) {
     /* Settings typography must not grow/shrink with the task-list density. */
     LOGFONTW settings_font={0};GetObjectW((HFONT)SendMessageW(s_url,WM_GETFONT,0,0),sizeof(settings_font),&settings_font);
     assert(settings_font.lfHeight==-18); /* 12 DIP at 144 DPI, Legacy's size */
-    assert(GetDlgItem(settings,213)); /* tray count: a real bounded preference */
-    assert(GetDlgItem(settings,214)); /* startup: a real checkbox */
+    assert(SettingsItem(213)); /* tray count: a real bounded preference */
+    assert(SettingsItem(214)); /* startup: a real checkbox */
     TaskItem fixture[]={{L"T-2",L"Zulu active task with a very long name",0,TRUE,NULL,L"Важная локальная заметка"},{L"T-10",L"Alpha",1,FALSE},{L"T-1",L"Beta",0,FALSE}};
     assert(IndicatorFillColor(FALSE)!=IndicatorFillColor(TRUE));
     assert(IndicatorHoverFillColor()!=IndicatorFillColor(FALSE));
@@ -738,7 +738,7 @@ int main(void) {
     RECT updated_bounds={0,0,100,28},updated_text=UpdatedTextRect(updated_bounds);
     assert(updated_text.right==100-D(3));
     free(fixture[0].local_note);g_tasks=NULL;g_task_count=0;
-    SendMessageW(GetDlgItem(settings,213),TBM_SETPOS,TRUE,0);assert(SendMessageW(GetDlgItem(settings,213),TBM_GETPOS,0,0)==1);SendMessageW(GetDlgItem(settings,213),TBM_SETPOS,TRUE,10);
+    SendMessageW(SettingsItem(213),TBM_SETPOS,TRUE,0);assert(SendMessageW(SettingsItem(213),TBM_GETPOS,0,0)==1);SendMessageW(SettingsItem(213),TBM_SETPOS,TRUE,10);
     SendMessageW(s_interval,TBM_SETPOS,TRUE,15);SetWindowTextW(s_url,L"http://invalid.example");BeginAccountCheck();assert(!s_busy);
     s_connected=TRUE;LayoutSettings();assert(!(GetWindowLongPtrW(s_token,GWL_STYLE)&WS_VISIBLE));
     /* Signing out must rebuild the disconnected form atomically: keep the valid
@@ -760,7 +760,7 @@ int main(void) {
         assert(!(style&(WS_VSCROLL|WS_HSCROLL)));
     }
     RECT done_preference,note_bounds,save_bounds;
-    assert(GetWindowRect(GetDlgItem(settings,246),&done_preference)&&GetWindowRect(s_note,&note_bounds)&&GetWindowRect(GetDlgItem(settings,IDOK),&save_bounds));
+    assert(GetWindowRect(SettingsItem(246),&done_preference)&&GetWindowRect(s_note,&note_bounds)&&GetWindowRect(GetDlgItem(settings,IDOK),&save_bounds));
     assert(done_preference.bottom<=note_bounds.top&&note_bounds.bottom<save_bounds.top); /* The added row fits without a scrollable settings form. */
     assert(GetDlgItem(settings,200)&&GetDlgItem(settings,201));
     assert(GetDlgItem(settings,202)&&!GetDlgItem(settings,220));

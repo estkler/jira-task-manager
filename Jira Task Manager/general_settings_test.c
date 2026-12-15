@@ -47,21 +47,21 @@ static void layout_contract(HWND settings){
         if(bounds.left<previous.right||bounds.right>S(SETTINGS_WIDTH_DIP)-S(14))fprintf(stderr,"Tab bounds id=%d dpi=%u ru=%d: %ld..%ld previous=%ld limit=%d\n",tabs[i],g_dpi,g_russian,bounds.left,bounds.right,previous.right,S(SETTINGS_WIDTH_DIP)-S(14));
         assert(bounds.left>=previous.right&&bounds.right<=S(SETTINGS_WIDTH_DIP)-S(14));previous=bounds;
     }
-    SettingsTab(0);assert(visible(s_interval)&&!visible(SettingsItem(214))&&!visible(SettingsItem(213))&&!visible(SettingsItem(257)));
+    SettingsTab(0);assert(visible(s_interval)&&!visible(s_general)&&!visible(SettingsItem(214))&&!visible(SettingsItem(213)));
     for(int connected=0;connected<2;connected++){
         s_connected=connected;LayoutSettings();
         RECT refresh=relative(s_interval,settings),value=relative(SettingsItem(226),settings),label=relative(SettingsItem(221),settings);
         assert(label.right<=value.left&&value.bottom<=refresh.top&&refresh.left==S(26)&&refresh.right==S(SETTINGS_WIDTH_DIP-26));
     }
-    SettingsTab(3);assert(!visible(s_interval)&&visible(SettingsItem(214))&&visible(SettingsItem(213))&&visible(SettingsItem(257))&&!visible(s_notifications));
+    SettingsTab(3);assert(!visible(s_interval)&&visible(s_general)&&visible(SettingsItem(214))&&visible(SettingsItem(213))&&!visible(s_notifications));
     assert(visible(SettingsItem(277))&&"The General page must expose the regular workday length");
-    const int tab_sequence[]={201,277,280,224,225,246,214,275,213,257,267,IDCANCEL,IDOK};
+    const int tab_sequence[]={201,277,280,224,225,246,214,275,213,IDC_SETTINGS_FOLDER_ROOT,IDC_SETTINGS_FOLDER_BROWSE,IDC_SETTINGS_FOLDER_BINDINGS,267,IDCANCEL,IDOK};
     for(int i=1;i<_countof(tab_sequence);i++){
         HWND next=GetNextDlgTabItem(settings,SettingsItem(tab_sequence[i-1]),FALSE);
         if(next!=SettingsItem(tab_sequence[i]))fprintf(stderr,"Keyboard order from %d: got %d, expected %d\n",tab_sequence[i-1],GetDlgCtrlID(next),tab_sequence[i]);
         assert(next==SettingsItem(tab_sequence[i])&&"General keyboard navigation must follow its visible top-to-bottom order");
     }
-    int ids[]={278,277,279,248,224,225,247,214,275,222,213,264,257};RECT prior={0};
+    int ids[]={278,277,279,248,224,225,247,214,275,222,213,264,IDC_SETTINGS_FOLDER_TITLE,IDC_SETTINGS_FOLDER_ROOT,IDC_SETTINGS_FOLDER_HINT,IDC_SETTINGS_FOLDER_BINDINGS};RECT prior={0};
     for(int i=0;i<_countof(ids);i++){
         HWND item=SettingsItem(ids[i]);assert(item&&visible(item));RECT bounds=relative(item,settings);
         int left_limit=S(ids[i]==264?14:26),right_limit=S(SETTINGS_WIDTH_DIP-26);
@@ -69,44 +69,60 @@ static void layout_contract(HWND settings){
             fprintf(stderr,"General control %d, DPI %u: x=%ld..%ld in %d..%d, y=%ld after %ld\n",ids[i],g_dpi,bounds.left,bounds.right,left_limit,right_limit,bounds.top,prior.bottom);
         assert(bounds.left>=left_limit&&bounds.right<=right_limit&&bounds.top>=prior.bottom);prior=bounds;
     }
-    RECT note=relative(s_note,settings),save=relative(SettingsItem(IDOK),settings);assert(prior.bottom<=note.top&&note.bottom<save.top);
+    RECT save=relative(SettingsItem(IDOK),settings),unobstructed=relative(s_general,settings);
+    assert(!visible(s_note)&&save.top-unobstructed.bottom<=S(13));
     RECT workday_label=relative(SettingsItem(276),settings),workday=relative(SettingsItem(277),settings);
-    assert(workday_label.right<=workday.left&&workday_label.top>=workday.top&&workday_label.bottom<=workday.bottom);
+    assert(workday_label.right<=workday.left&&workday_label.top==workday.top&&workday_label.bottom==workday.bottom);
     RECT all=relative(SettingsItem(225),settings),done=relative(SettingsItem(246),settings);
     assert(all.right<=done.left&&all.top==done.top&&all.bottom==done.bottom);
     named(SettingsItem(278),g_russian?L"Рабочий день":L"Workday");
     named(SettingsItem(280),g_russian?L"Показывать таймер в процентах":L"Show the timer as a percentage");
     named(SettingsItem(275),g_russian?L"Показывать виджет с уведомлениями":L"Show desktop notification widget");
-    named(SettingsItem(257),g_russian?L"Кэш аватаров…":L"Avatar cache…");
-    assert(visible(s_note)&&!(GetWindowLongPtrW(settings,GWL_STYLE)&(WS_VSCROLL|WS_HSCROLL)));
-    HDC dc=GetDC(s_note);HGDIOBJ font=SelectObject(dc,(HFONT)SendMessageW(s_note,WM_GETFONT,0,0));
-    RECT message={0,0,note.right-note.left,0};const wchar_t *error=g_russian?
+    assert(!SettingsItem(257)&&!SettingsItem(259));
+    named(SettingsItem(IDC_SETTINGS_FOLDER_BINDINGS),g_russian?L"Управлять привязками…":L"Manage folder links…");
+    assert(!(GetWindowLongPtrW(settings,GWL_STYLE)&(WS_VSCROLL|WS_HSCROLL)));
+    const wchar_t *error=g_russian?
         L"Не удалось проверить аккаунт Jira. Проверьте подключение к сети и адрес сервера, затем повторите сохранение настроек.":
         L"Could not verify the Jira account. Check your network connection and the server address, then try saving the settings again.";
+    SetWindowTextW(s_note,error);
+    RECT note=relative(s_note,settings);
+    assert(visible(s_note)&&relative(s_general,settings).bottom<=note.top&&note.bottom<save.top);
+    HDC dc=GetDC(s_note);HGDIOBJ font=SelectObject(dc,(HFONT)SendMessageW(s_note,WM_GETFONT,0,0));
+    RECT message={0,0,note.right-note.left,0};
     DrawTextW(dc,error,-1,&message,DT_CALCRECT|DT_WORDBREAK|DT_NOPREFIX);
     assert(message.bottom<=note.bottom-note.top&&"Shared validation messages must remain readable on every page");
     SelectObject(dc,font);ReleaseDC(s_note,dc);
-    const int captions[]={247,248,222,263,264,265,266,257,276,278,279};for(int i=0;i<_countof(captions);i++)readable(SettingsItem(captions[i]));
-    SettingsTab(2);assert(visible(s_notifications)&&visible(SettingsItem(250))&&!visible(SettingsItem(257))&&!visible(SettingsItem(214)));
+    SetWindowTextW(s_note,L"");
+    RECT recovered=relative(s_general,settings);
+    assert(EqualRect(&recovered,&unobstructed)&&!visible(s_note));
+    const int captions[]={247,248,222,263,264,265,266,276,278,279,IDC_SETTINGS_FOLDER_TITLE,IDC_SETTINGS_FOLDER_BINDINGS};
+    for(int i=0;i<_countof(captions);i++)readable(SettingsItem(captions[i]));
+    RECT viewport;GetClientRect(s_general,&viewport);
+    SendMessageW(s_general,WM_VSCROLL,SB_BOTTOM,0);
+    RECT bindings=relative(SettingsItem(IDC_SETTINGS_FOLDER_BINDINGS),s_general);
+    RECT root=relative(SettingsItem(IDC_SETTINGS_FOLDER_ROOT),s_general);
+    RECT browse=relative(SettingsItem(IDC_SETTINGS_FOLDER_BROWSE),s_general);
+    RECT hint=relative(SettingsItem(IDC_SETTINGS_FOLDER_HINT),s_general);
+    assert(s_general_scroll>0&&bindings.top>=0&&bindings.bottom<=viewport.bottom);
+    assert(root.right<browse.left&&root.top==browse.top&&root.bottom==browse.bottom);
+    assert(bindings.left==root.left&&bindings.left==hint.left&&bindings.top>=hint.bottom);
+    assert(viewport.bottom-bindings.bottom>=S(8)&&viewport.bottom-bindings.bottom<=S(12));
+    SendMessageW(SettingsItem(IDC_SETTINGS_FOLDER_ROOT),WM_MOUSEWHEEL,MAKEWPARAM(0,WHEEL_DELTA),0);
+    assert(s_general_scroll>0);
+    SendMessageW(s_general,WM_VSCROLL,SB_TOP,0);assert(!s_general_scroll);
+    SettingsTab(2);assert(visible(s_notifications)&&visible(SettingsItem(250))&&!visible(s_general)&&!visible(SettingsItem(214)));
     assert(!(GetWindowLongPtrW(s_notifications,GWL_STYLE)&WS_VSCROLL));
     RECT notification_bounds=relative(s_notifications,settings);
+    note=relative(s_note,settings);
     assert(notification_bounds.bottom<=note.top&&"Notification page must not cover the shared validation message");
-    SettingsTab(1);assert(visible(SettingsItem(230))&&visible(SettingsItem(242))&&!visible(SettingsItem(257)));
+    SettingsTab(1);assert(visible(SettingsItem(230))&&visible(SettingsItem(242))&&!visible(s_general));
     /* Existing updater navigation depends on About retaining internal index 1. */
     SettingsTab(3);RECT before,after;GetWindowRect(settings,&before);
-    SendMessageW(settings,WM_COMMAND,MAKEWPARAM(257,BN_CLICKED),(LPARAM)SettingsItem(257));
-    assert(s_advanced&&GetWindow(s_advanced_window,GW_OWNER)==settings&&GetAncestor(SettingsItem(259),GA_ROOT)==s_advanced_window);
-    named(s_advanced_window,g_russian?L"Jira Tasklet · Кэш аватаров":L"Jira Tasklet · Avatar cache");
+    assert(GetAncestor(SettingsItem(IDC_SETTINGS_FOLDER_ROOT),GA_ROOT)==settings);
     g_russian=!g_russian;UpdateSettingsLanguage();
     named(settings,g_russian?L"Jira Tasklet · Настройки":L"Jira Tasklet · Settings");
-    named(s_advanced_window,g_russian?L"Jira Tasklet · Кэш аватаров":L"Jira Tasklet · Avatar cache");
     g_russian=!g_russian;UpdateSettingsLanguage();
     GetWindowRect(settings,&after);assert(EqualRect(&before,&after));
-    SetWindowTextW(SettingsItem(259),L"14");SendMessageW(s_advanced_window,WM_CLOSE,0,0);
-    assert(!s_advanced&&NativeAvatarCacheDays(g_settings_path)==7);
-    SendMessageW(settings,WM_COMMAND,MAKEWPARAM(257,BN_CLICKED),(LPARAM)SettingsItem(257));
-    wchar_t text[80];GetWindowTextW(SettingsItem(259),text,80);assert(s_advanced&&!wcscmp(text,L"14"));
-    SetWindowTextW(SettingsItem(259),L"7");SendMessageW(s_advanced_window,WM_CLOSE,0,0);
 }
 static void tray_contract(HWND settings){
     HWND widget=SettingsItem(275);
@@ -135,8 +151,8 @@ static void tray_contract(HWND settings){
     SendMessageW(slider,WM_KEYDOWN,VK_HOME,0);SendMessageW(slider,WM_KEYDOWN,VK_LEFT,0);assert(SendMessageW(slider,TBM_GETPOS,0,0)==1);
     SendMessageW(slider,TBM_SETPOS,TRUE,99);assert(SendMessageW(slider,TBM_GETPOS,0,0)==30);
     SendMessageW(slider,TBM_SETPOS,TRUE,-5);assert(SendMessageW(slider,TBM_GETPOS,0,0)==1);
-    FreezeSettings(TRUE);assert(!IsWindowEnabled(slider)&&!IsWindowEnabled(SettingsItem(257))&&!IsWindowEnabled(SettingsItem(224))&&!IsWindowEnabled(SettingsItem(259)));
-    FreezeSettings(FALSE);assert(IsWindowEnabled(slider)&&IsWindowEnabled(SettingsItem(257))&&IsWindowEnabled(SettingsItem(224)));
+    FreezeSettings(TRUE);assert(!IsWindowEnabled(slider)&&!IsWindowEnabled(SettingsItem(IDC_SETTINGS_FOLDER_BINDINGS))&&!IsWindowEnabled(SettingsItem(224))&&!IsWindowEnabled(SettingsItem(IDC_SETTINGS_FOLDER_ROOT)));
+    FreezeSettings(FALSE);assert(IsWindowEnabled(slider)&&IsWindowEnabled(SettingsItem(IDC_SETTINGS_FOLDER_BINDINGS))&&IsWindowEnabled(SettingsItem(224)));
     SendMessageW(slider,TBM_SETPOS,TRUE,17);SendMessageW(settings,WM_HSCROLL,TB_THUMBTRACK,(LPARAM)slider);
     SettingsTab(2);SettingsTab(0);SettingsTab(3);assert(SendMessageW(slider,TBM_GETPOS,0,0)==17&&UpdateSettingsDirty());
     SendMessageW(widget,BM_SETCHECK,BST_CHECKED,0);
@@ -145,7 +161,7 @@ static void tray_contract(HWND settings){
     assert(SaveNativePreferences()&&g_tray_task_count==17&&GetPrivateProfileIntW(L"Jira",L"TrayTaskCount",0,g_settings_path)==17);
     assert(GetPrivateProfileIntW(L"Interface",L"DesktopWidget",0,g_settings_path)==1);
     assert(GetPrivateProfileIntW(L"Timer",L"WorkdayMinutes",0,g_settings_path)==390);
-    SendMessageW(slider,TBM_SETPOS,TRUE,23);HWND owned=s_advanced_window;DestroyWindow(settings);assert(!IsWindow(owned));
+    SendMessageW(slider,TBM_SETPOS,TRUE,23);HWND general=s_general;DestroyWindow(settings);assert(!IsWindow(general));
     LoadSettings();assert(g_tray_task_count==17&&WorkdayDurationMinutes()==390&&g_bar_time);
 }
 int main(int argc,char **argv){
@@ -173,5 +189,5 @@ int main(int argc,char **argv){
         DestroyWindow(settings);
     }
     DestroyWindow(g_window);assert(DeleteFileW(g_settings_path));
-    puts("General settings: four native pages, owned Advanced window, tray slider endpoints/all integers, drafts, persistence, busy guards and RU/EN/DPI/themes passed");return 0;
+    puts("General settings: scrolling, aligned fields, tray slider, drafts, persistence, busy guards and RU/EN/DPI/themes passed");return 0;
 }

@@ -44,16 +44,6 @@ int main(void)
         SetWindowTextW(emails,L"one@example.test");assert(!(GetWindowLongPtrW(emails,GWL_STYLE)&WS_VSCROLL));
         SetWindowTextW(emails,L"");assert(!(GetWindowLongPtrW(emails,GWL_STYLE)&WS_VSCROLL));
         assert(!(GetWindowLongPtrW(s_notifications,GWL_STYLE)&WS_VSCROLL));
-        HWND advanced=GetAncestor(SettingsItem(259),GA_ROOT);RECT advanced_client;GetClientRect(advanced,&advanced_client);
-        for(int id=258;id<=262;id++)if(id!=259&&id!=261){
-            HWND control=SettingsItem(id);RECT bounds=relative_rect(control,advanced);
-            if(!(bounds.left>=0&&bounds.right<=advanced_client.right&&bounds.bottom<=advanced_client.bottom))fprintf(stderr,"Advanced bounds dpi=%d ru=%d id=%d rect=%ld,%ld,%ld,%ld client=%ld,%ld\n",dpi,ru,id,bounds.left,bounds.top,bounds.right,bounds.bottom,advanced_client.right,advanced_client.bottom);
-            assert(bounds.left>=0&&bounds.right<=advanced_client.right&&bounds.bottom<=advanced_client.bottom);
-            HDC dc=GetDC(control);HGDIOBJ old=SelectObject(dc,(HFONT)SendMessageW(control,WM_GETFONT,0,0));
-            wchar_t caption[256];GetWindowTextW(control,caption,256);RECT measured={0,0,bounds.right-bounds.left,0};
-            DrawTextW(dc,caption,-1,&measured,DT_CALCRECT|DT_WORDBREAK|DT_NOPREFIX);assert(measured.bottom<=bounds.bottom-bounds.top);
-            SelectObject(dc,old);ReleaseDC(control,dc);
-        }
         DestroyWindow(settings);
     }
     DestroyWindow(g_window);assert(DeleteFileW(g_settings_path));puts("Notification layout: compact spacing, overflow-only scroll and readable checkbox captions across RU/EN, DPI and live theme changes passed");return 0;

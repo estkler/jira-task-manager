@@ -5,6 +5,7 @@ static InitialView g_initial_view;
 static HWND g_initial_retry;
 static void UpdateTabLabels(void);
 static void UpdateLastUpdated(void);
+static void UpdateFolderBindingLoading(void);
 static BOOL InitialCountsUnknown(void){return g_initial_view!=INITIAL_NONE&&g_initial_view!=INITIAL_READY;}
 static BOOL InitialLoading(void){return g_initial_view==INITIAL_WAIT||g_initial_view==INITIAL_LOADING;}
 static void LayoutInitialView(void)
@@ -24,6 +25,24 @@ static void SetInitialView(InitialView state)
 {
     g_initial_view=state;UpdateTabLabels();LayoutInitialView();UpdateLastUpdated();
     if(g_list)InvalidateRect(g_list,NULL,FALSE);
+    UpdateFolderBindingLoading();
+}
+static void DrawLoadingSpinner(HDC dc,int cx,int cy,int radius,int dot,BOOL animated)
+{
+    double phase=animated?(GetTickCount64()%1200)*6.283185307179586/1200:0;
+    COLORREF accent=AccentColor(),base=PanelColor();
+    int saved=SaveDC(dc);
+    SelectObject(dc,GetStockObject(NULL_PEN));SelectObject(dc,GetStockObject(DC_BRUSH));
+    for(int i=0;i<10;i++){
+        double a=phase+i*6.283185307179586/10;
+        int x=cx+(int)(cos(a)*radius),y=cy+(int)(sin(a)*radius);
+        int strength=40+i*20;
+        SetDCBrushColor(dc,RGB((GetRValue(accent)*strength+GetRValue(base)*(255-strength))/255,
+            (GetGValue(accent)*strength+GetGValue(base)*(255-strength))/255,
+            (GetBValue(accent)*strength+GetBValue(base)*(255-strength))/255));
+        Ellipse(dc,x-dot,y-dot,x+dot,y+dot);
+    }
+    RestoreDC(dc,saved);
 }
 static void DrawInitialView(HDC dc,RECT body)
 {
@@ -36,14 +55,7 @@ static void DrawInitialView(HDC dc,RECT body)
         (g_russian?L"Подключитесь к Jira в настройках":L"Connect to Jira in settings");
     DrawTextW(dc,text,-1,&title,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS);
     if(InitialLoading()){
-        int cx=(body.left+body.right)/2,cy=middle-D(35);double phase=(GetTickCount64()%1200)*6.283185307179586/1200;
-        for(int i=0;i<10;i++){
-            double a=phase+i*6.283185307179586/10;int x=cx+(int)(cos(a)*D(11)),y=cy+(int)(sin(a)*D(11));
-            COLORREF accent=AccentColor(),base=PanelColor();int strength=40+i*20;
-            COLORREF color=RGB((GetRValue(accent)*strength+GetRValue(base)*(255-strength))/255,(GetGValue(accent)*strength+GetGValue(base)*(255-strength))/255,(GetBValue(accent)*strength+GetBValue(base)*(255-strength))/255);
-            HBRUSH brush=CreateSolidBrush(color);HGDIOBJ old=SelectObject(dc,brush),pen=SelectObject(dc,GetStockObject(NULL_PEN));
-            Ellipse(dc,x-D(2),y-D(2),x+D(2),y+D(2));SelectObject(dc,pen);SelectObject(dc,old);DeleteObject(brush);
-        }
+        DrawLoadingSpinner(dc,(body.left+body.right)/2,middle-D(35),D(11),D(2),TRUE);
     }else if(g_initial_view==INITIAL_FAILED){
         SelectObject(dc,g_small_font);SetTextColor(dc,MutedColor());
         RECT detail={body.left+D(20),middle+D(16),body.right-D(20),middle+D(50)};

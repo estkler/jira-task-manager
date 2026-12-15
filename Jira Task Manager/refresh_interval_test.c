@@ -81,7 +81,7 @@ static void slider_preferences(void)
         g_russian=!ru;UpdateSettingsLanguage();GetWindowTextW(GetDlgItem(settings,226),name,64);assert(!wcscmp(name,ru?L"45 min":L"45 мин"));
         g_russian=ru;UpdateSettingsLanguage();
         FreezeSettings(TRUE);assert(!IsWindowEnabled(s_interval));FreezeSettings(FALSE);assert(IsWindowEnabled(s_interval));
-        SendMessageW(GetDlgItem(settings,213),TBM_SETPOS,TRUE,1);SetWindowTextW(SettingsItem(259),L"1");
+        SendMessageW(SettingsItem(213),TBM_SETPOS,TRUE,1);
         for(int position=0;position<7;position++){
             SendMessageW(s_interval,TBM_SETPOS,TRUE,15+position*5);assert(SaveNativePreferences());
             int minutes=15+position*5;assert(g_refresh_minutes==minutes);

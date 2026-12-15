@@ -52,6 +52,11 @@ int main(void)
     UpdateUiCancel();DestroyWindow(settings);assert(u_work&&"Closing Settings must retain background discovery");complete_auto();
     assert(u_state==UPDATE_UI_AVAILABLE&&auto_notices==1&&g_update_notice&&auto_checks==1&&g_update_available);
     assert(g_activity_feed.count==1&&g_activity_feed.entries[0].kind==ACTIVITY_UPDATE);
+    assert(g_widget_activity_count==1&&!wcscmp(WidgetEventTitle(ACTIVITY_UPDATE),L"Приложение"));
+    assert(ActivateWidgetActivity(g_window,g_widget_activity_rows[0])&&u_details&&u_detail_attention_until>auto_now);
+    assert(!g_widget_activity_count&&g_activity_feed.count==1&&!g_activity_feed.entries[0].unread);
+    assert(!auto_job&&"Opening an update notification must not start a download or a new check");
+    SendMessageW(s_window,WM_COMMAND,IDCANCEL,0);
     assert(AutoLogCount("event=update_check_deferred | reason=windows_locked")==1);
     assert(AutoLogCount("event=update_check_deferred | reason=windows_sleep")==1);
     assert(AutoLogCount("event=update_check_deferred | reason=jira_busy")==1);
@@ -74,11 +79,18 @@ int main(void)
     /* Read suppression from the profile even after the controller is reinitialized. */
     UpdateUiAutoInit();auto_now+=30000;UpdateUiAutoTick();complete_auto();assert(auto_notices==1);
     auto_patch=2;auto_now+=half_hour;UpdateUiAutoTick();complete_auto();assert(auto_notices==2);
+    assert(g_activity_feed.count==2&&g_widget_activity_count==1&&g_widget_activity_rows[0]==0&&
+        "Only the current update belongs in the widget");
+    g_activity_feed.entries[1].unread=TRUE;
+    ProjectWidgetActivity();assert(g_widget_activity_count==1&&g_widget_activity_rows[0]==0);
     auto_status=UPDATE_NETWORK;auto_now+=half_hour;UpdateUiAutoTick();complete_auto();assert(u_state==UPDATE_UI_AVAILABLE&&auto_notices==2);
     assert(AutoLogCount("event=update_check_finished | source=background | result=network_error")==1);
     int before=auto_workers;auto_now+=half_hour-1;UpdateUiAutoTick();assert(auto_workers==before);auto_now++;UpdateUiAutoTick();assert(auto_workers==before+1);complete_auto();
     /* A current version gets no notice, and language changes keep the compact action. */
     auto_status=UPDATE_NONE;auto_patch=0;auto_now+=half_hour;UpdateUiAutoTick();complete_auto();assert(u_state==UPDATE_UI_CURRENT&&auto_notices==2&&!g_update_available);
+    assert(!g_widget_activity_count&&g_activity_feed.count==2);
+    ActivityEntry installed={.kind=ACTIVITY_UPDATE,.reference=APP_VERSION};
+    WidgetActivityDetail(&installed,label,_countof(label),TRUE);assert(wcsstr(label,L"Установлена версия"));
     auto_status=UPDATE_NETWORK;auto_now+=half_hour;UpdateUiAutoTick();complete_auto();assert(u_state==UPDATE_UI_CURRENT&&"Offline check must not offer reinstalling a release already current");
     settings=CreateWindowW(L"STATIC",L"",WS_POPUP,30000,30000,500,400,g_window,NULL,g_instance,NULL);CreateWindowW(L"BUTTON",L"",WS_CHILD,0,0,200,30,settings,(HMENU)242,g_instance,NULL);g_russian=FALSE;UpdateUiAttach(settings);GetWindowTextW(GetDlgItem(settings,242),label,80);assert(!wcscmp(label,L"Update"));
     auto_status=UPDATE_NONE;UpdateUiBeginCheck(settings);assert(u_work&&!u_work->background);complete_auto();
