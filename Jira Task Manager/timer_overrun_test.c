@@ -77,8 +77,8 @@ int main(void)
                 if(i==0){RECT automatic=bounds(g_timer);assert(automatic.right>before.right);} /* The threshold tick, without resizing, reveals the caption. */
                 LayoutFooterControls(D(width),D(550));
                 RECT actual=bounds(g_timer);if(i==0)overtime=actual;else assert(EqualRect(&overtime,&actual));
-                HWND buttons[]={g_refresh,g_density_button,g_language,g_theme,g_settings};RECT previous=actual;
-                for(int b=0;b<5;b++){RECT current=bounds(buttons[b]);assert(previous.right<=current.left);previous=current;}
+                HWND buttons[]={g_refresh,g_theme,g_settings};RECT previous=actual;
+                for(int b=0;b<_countof(buttons);b++){RECT current=bounds(buttons[b]);assert(previous.right<=current.left);previous=current;}
                 g_hover_button=g_timer;paint_timer();g_hover_button=NULL;
                 assert(painted_count>=2&&!wcscmp(painted[0].text,number));
                 assert(painted[0].weight>=FW_BOLD&&painted[0].height==normal_height);

@@ -335,7 +335,7 @@ static void assert_widget_magnet(HWND widget)
     assert(released.bottom-released.top==original.bottom-original.top);
     wchar_t saved[64];
     GetPrivateProfileStringW(L"DesktopWidget",L"Position",L"",saved,_countof(saved),g_settings_path);
-    assert(wcsrchr(saved,L',')&&_wtoi(wcsrchr(saved,L',')+1)==WIDGET_TOP);
+    assert(wcsrchr(saved,L',')&&_wtoi(wcsrchr(saved,L',')+1)==3&&WidgetRestoreEdge(3)==WIDGET_TOP);
 
     send_widget_pointer(widget,WM_LBUTTONDOWN,(POINT){released.left+WidgetScale(16),released.top+offset_y});
     g_widget_motion.animate=FALSE;
@@ -390,6 +390,44 @@ static void assert_widget_side_snap(HWND widget,WidgetEdge edge)
 static void click_widget_bell(HWND widget){
     SendMessageW(GetDlgItem(widget,WIDGET_BELL),BM_CLICK,0,0);
     AdvanceWidgetFeedMotion(widget,g_widget_feed_motion.started+WIDGET_FEED_ANIMATION_MS);
+}
+
+static void assert_widget_corner_snap(HWND widget)
+{
+    HMONITOR monitor=MonitorFromWindow(g_window,MONITOR_DEFAULTTONEAREST);
+    MONITORINFO info={sizeof(info)};
+    assert(GetMonitorInfoW(monitor,&info));
+    RECT work=info.rcWork;
+    g_widget_edge=WIDGET_FLOATING;
+    POINT origin={work.left+(work.right-work.left)/3,work.top+WidgetScale(110)};
+    PositionDesktopWidget(widget,monitor,GetDpiForWindow(widget),&origin);
+    RECT original;
+    assert(GetWindowRect(widget,&original));
+    int half_width=(original.right-original.left)/2,offset_y=WidgetScale(12);
+    POINT start={original.left+half_width,original.top+offset_y};
+    send_widget_pointer(widget,WM_LBUTTONDOWN,start);
+    g_widget_motion.animate=TRUE;
+    POINT near_corner={original.left+half_width,work.top+offset_y+WidgetScale(5)};
+    send_widget_pointer(widget,WM_MOUSEMOVE,near_corner);
+    assert(g_widget_motion.preview==WIDGET_TOP);
+    near_corner.x=work.right-(original.right-start.x)-WidgetScale(5);
+    send_widget_pointer(widget,WM_MOUSEMOVE,near_corner);
+    RECT frame;
+    assert(GetWindowRect(widget,&frame)&&frame.right==work.right&&frame.top==work.top);
+    assert(g_widget_motion.preview==(WIDGET_RIGHT|WIDGET_TOP));
+
+    POINT corner={work.right-2,work.top+1};
+    send_widget_pointer(widget,WM_MOUSEMOVE,corner);
+    send_widget_pointer(widget,WM_LBUTTONUP,corner);
+    assert(g_widget_edge==(WIDGET_RIGHT|WIDGET_TOP)&&g_widget_motion.settling);
+    AdvanceWidgetMotion(widget,g_widget_motion.release_started+WIDGET_CONTACT_MS+WIDGET_STRETCH_MS/2);
+    assert(GetWindowRect(tray_snap_frame,&frame)&&frame.right==work.right&&frame.top==work.top);
+    AdvanceWidgetMotion(widget,g_widget_motion.release_started+WIDGET_SETTLE_MS);
+    assert(GetWindowRect(widget,&frame)&&frame.right==work.right&&frame.top==work.top);
+    click_widget_bell(widget);
+    assert(g_widget_feed_open&&GetWindowRect(widget,&frame)&&frame.right==work.right&&frame.top==work.top);
+    click_widget_bell(widget);
+    assert(!g_widget_feed_open&&GetWindowRect(widget,&frame)&&frame.right==work.right&&frame.top==work.top);
 }
 
 static void drain_widget_folder_probe(void)
@@ -503,7 +541,7 @@ static void desktop_widget_contract(void){
     assert(wcslen(other_folder)>MAX_PATH);
     tasks[0].folder_path=DuplicateWide(other_folder);assert(tasks[0].folder_path);
     tasks[0].folder_checked_at=GetTickCount64();
-    assert(SetTaskFolderUnavailable(&tasks[0],TRUE));RefreshDesktopWidgetFolderWarning();
+    assert(SetTaskFolderAccess(&tasks[0],ERROR_PATH_NOT_FOUND));RefreshDesktopWidgetFolderWarning();
     GetWindowTextW(folder_warning,label,_countof(label));assert(wcsstr(label,L" · 2"));
     assert(g_activity_feed.count==1&&ActivityUnread(&g_activity_feed)==1&&SendMessageW(WidgetFeedList(feed),LB_GETCOUNT,0,0)==1);
     SendMessageW(folder_warning,BM_CLICK,0,0);
@@ -533,9 +571,18 @@ static void desktop_widget_contract(void){
     ListView_GetItemText(folders,0,FOLDER_ISSUE,text,_countof(text));assert(!wcscmp(text,L"DEMO-17"));
     ListView_GetItemText(folders,0,FOLDER_SUMMARY,text,_countof(text));assert(!wcscmp(text,tasks[0].summary));
     GetWindowTextW(full_path,text,_countof(text));assert(!wcscmp(text,other_folder));
+    HWND explanation=GetDlgItem(details,WIDGET_DETAILS_HELP);
+    GetWindowTextW(explanation,text,_countof(text));assert(wcsstr(text,L"Папка не найдена"));
+    assert(GetWindowLongPtrW(explanation,GWL_STYLE)&WS_VISIBLE);
+    RECT path_bounds,help_bounds;GetWindowRect(full_path,&path_bounds);GetWindowRect(explanation,&help_bounds);
+    assert(path_bounds.bottom<=help_bounds.top);
+    int first_index=0;
+    assert(!SetTaskFolderAccess(&tasks[0],ERROR_ACCESS_DENIED));
+    UpdateFolderBindingStatuses(&first_index,1,FALSE);
+    GetWindowTextW(explanation,text,_countof(text));assert(wcsstr(text,L"Windows отказала в доступе"));
     ListView_SetItemState(folders,1,LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);
     GetWindowTextW(full_path,text,_countof(text));assert(!wcscmp(text,folder));
-    free(tasks[0].folder_path);tasks[0].folder_path=NULL;assert(SetTaskFolderUnavailable(&tasks[0],FALSE));
+    free(tasks[0].folder_path);tasks[0].folder_path=NULL;assert(SetTaskFolderAccess(&tasks[0],ERROR_SUCCESS));
     RequestFolderBindingRefresh();
     RefreshDesktopWidgetFolderWarning();
     assert(ListView_GetItemCount(folders)==1);
@@ -647,15 +694,16 @@ static void desktop_widget_contract(void){
     assert_widget_magnet(widget);
     assert_widget_side_snap(widget,WIDGET_LEFT);
     assert_widget_side_snap(widget,WIDGET_RIGHT);
+    assert_widget_corner_snap(widget);
     g_timer_bar_amount=saved_progress;
 
     const RECT work={-1280,-100,0,900};
     const RECT edge_samples[]={{-1275,100,-1085,138},{-193,100,-3,138},
         {-700,-97,-510,-59},{-700,705,-510,896}};
-    for(int i=0;i<4;i++){
-        WidgetEdge edge=(WidgetEdge)(WIDGET_LEFT+i);
+    for(int i=0;i<_countof(edge_samples);i++){
+        WidgetEdge edge=(WidgetEdge)(WIDGET_LEFT<<i);
         const RECT sample=edge_samples[i];
-        assert(WidgetEdgeNear(work,sample,10)==edge);
+        assert(WidgetMagnetEdge(work,sample,WIDGET_FLOATING,10,10)==edge);
         assert(WidgetMagnetEdge(work,sample,WIDGET_FLOATING,24,44)==edge);
         RECT snapped=WidgetMagnetPreview(work,sample,edge,24,10);
         assert(WidgetEdgeGap(work,snapped,edge)==0);
@@ -686,7 +734,22 @@ static void desktop_widget_contract(void){
     assert(WidgetMagnetEdge(work,above,WIDGET_TOP,24,44)==WIDGET_TOP);
     OffsetRect(&above,0,20);
     assert(WidgetMagnetEdge(work,above,WIDGET_TOP,24,44)==WIDGET_FLOATING);
-    assert(WidgetEdgeNear(work,(RECT){-700,220,-510,258},10)==WIDGET_FLOATING);
+    assert(WidgetMagnetEdge(work,(RECT){-700,220,-510,258},WIDGET_FLOATING,10,10)==WIDGET_FLOATING);
+    assert(WidgetRestoreEdge(1)==WIDGET_LEFT&&WidgetRestoreEdge(2)==WIDGET_RIGHT&&WidgetRestoreEdge(4)==WIDGET_BOTTOM);
+    for(WidgetEdge horizontal=WIDGET_LEFT;horizontal<=WIDGET_RIGHT;horizontal<<=1)
+        for(WidgetEdge vertical=WIDGET_TOP;vertical<=WIDGET_BOTTOM;vertical<<=1){
+            WidgetEdge corner=horizontal|vertical;
+            RECT pinned=WidgetPlacement(work,(POINT){-700,220},190,38,corner);
+            assert(WidgetEdgesWithin(work,pinned,corner,0)==corner);
+            assert(WidgetRestoreEdge(WidgetSavedEdge(corner))==corner);
+            RECT near_corner=pinned;
+            OffsetRect(&near_corner,horizontal==WIDGET_LEFT?5:-5,vertical==WIDGET_TOP?5:-5);
+            assert(WidgetMagnetEdge(work,near_corner,horizontal,24,36)==corner);
+            RECT preview=WidgetMagnetPreview(work,near_corner,corner,24,10);
+            assert(EqualRect(&pinned,&preview));
+            OffsetRect(&near_corner,horizontal==WIDGET_LEFT?40:-40,0);
+            assert(WidgetMagnetEdge(work,near_corner,corner,24,36)==vertical);
+        }
     g_widget_edge=WIDGET_BOTTOM;
     PositionDesktopWidget(widget,MonitorFromWindow(g_window,MONITOR_DEFAULTTONEAREST),96,NULL);
     GetWindowRect(widget,&before);
@@ -1049,23 +1112,26 @@ static void desktop_widget_resize_contract(void){
     ActivityEntry entry={.kind=ACTIVITY_TASK,.detected=CurrentFileTime(),.key=L"RESIZE-1",.unread=TRUE};
     for(int i=0;i<12;i++){entry.detected++;assert(ActivityInsert(&g_activity_feed,&entry));}
     ShowDesktopWidget();HWND widget=g_desktop_widget;assert(widget);
-    for(int i=0;i<2;i++){
-        g_widget_edge=i?WIDGET_BOTTOM:WIDGET_TOP;
-        g_widget_position=(POINT){work.left+(work.right-work.left)/2,i?work.bottom-WidgetScale(WIDGET_TOP_HEIGHT):work.top};
+    for(int i=0;i<4;i++){
+        BOOL bottom=i%2;
+        WidgetEdge edges=(bottom?WIDGET_BOTTOM:WIDGET_TOP)|(i>=2?WIDGET_RIGHT:WIDGET_FLOATING);
+        g_widget_edge=edges;
+        g_widget_feed_height=4*WIDGET_FEED_ROW;
+        g_widget_position=(POINT){work.left+(work.right-work.left)/2,bottom?work.bottom-WidgetScale(WIDGET_TOP_HEIGHT):work.top};
         g_widget_position_saved=TRUE;SaveWidgetPosition();
         PositionDesktopWidget(widget,monitor,GetDpiForWindow(widget),&g_widget_position);
         click_widget_bell(widget);
         RECT before,after;assert(GetWindowRect(widget,&before));
         HWND viewport=GetDlgItem(widget,WIDGET_FEED);
         RECT feed_before,feed_after;assert(GetClientRect(viewport,&feed_before));
-        POINT grip={(before.left+before.right)/2,i?before.top+WidgetScale(4):before.bottom-WidgetScale(4)};
-        POINT pulled={grip.x,grip.y+(i?-1:1)*WidgetScale(64)};
+        POINT grip={(before.left+before.right)/2,bottom?before.top+WidgetScale(4):before.bottom-WidgetScale(4)};
+        POINT pulled={grip.x,grip.y+(bottom?-1:1)*WidgetScale(64)};
         send_widget_pointer(widget,WM_LBUTTONDOWN,grip);
         send_widget_pointer(widget,WM_MOUSEMOVE,pulled);
         send_widget_pointer(widget,WM_LBUTTONUP,pulled);
         assert(GetWindowRect(widget,&after));
         assert(after.left==before.left&&after.right==before.right&&"The grip changes height only");
-        assert(i?after.bottom==work.bottom:after.top==work.top);
+        assert(WidgetEdgesWithin(work,after,edges,0)==edges);
         int height=after.bottom-after.top;
         assert(height>before.bottom-before.top+WidgetScale(50)&&"Dragging the free edge resizes the open feed");
         assert(GetClientRect(viewport,&feed_after)&&feed_after.bottom>feed_before.bottom+WidgetScale(WIDGET_FEED_ROW)&&
@@ -1074,7 +1140,9 @@ static void desktop_widget_resize_contract(void){
         click_widget_bell(widget);assert(GetWindowRect(widget,&after)&&after.bottom-after.top==height);
         DestroyWindow(widget);g_widget_feed_open=FALSE;
         ShowDesktopWidget();widget=g_desktop_widget;assert(widget);
+        assert(g_widget_edge==edges);
         click_widget_bell(widget);assert(GetWindowRect(widget,&after)&&after.bottom-after.top==height&&"The expanded height survives recreating the widget");
+        assert(WidgetEdgesWithin(work,after,edges,0)==edges);
         click_widget_bell(widget);
     }
     g_widget_edge=WIDGET_RIGHT;g_widget_position=(POINT){work.right-WidgetScale(250),work.bottom-WidgetScale(WIDGET_TOP_HEIGHT)};

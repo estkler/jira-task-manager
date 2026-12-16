@@ -27,7 +27,7 @@
 #include "native_refresh_interval.h"
 #include "native_auto_refresh.h"
 
-#define APP_VERSION L"0.9.141"
+#define APP_VERSION L"0.9.144"
 #define TASK_FOLDER_PATH_CAP 4096
 #define APP_TITLE TASK_MANAGER_TITLE
 #define WM_TRAYICON (WM_APP + 1)
@@ -46,9 +46,7 @@
 #define IDC_REFRESH      1009
 #define IDC_COMMENTS     1010
 #define IDC_THEME        1011
-#define IDC_LANGUAGE     1012
 #define IDC_SETTINGS     1013
-#define IDC_DENSITY      1014
 #define IDC_START_EDIT   1016
 #define IDC_NOTE_EDIT    1017
 #define IDC_TRANSITION_RATING 1020
@@ -126,6 +124,7 @@ typedef struct TaskItem {
     BOOL folder_loaded;
     BOOL folder_automatic,folder_ambiguous;
     BOOL folder_unavailable;
+    DWORD folder_error;
     BOOL folder_recheck;
     ULONG folder_revision;
     HANDLE folder_watch;
@@ -216,9 +215,7 @@ static HWND g_updated;
 static HWND g_refresh;
 static HWND g_comments;
 static HWND g_theme;
-static HWND g_language;
 static HWND g_settings;
-static HWND g_density_button;
 static int g_density;
 static int g_refresh_minutes=30;
 static BOOL g_pause_when_locked=TRUE,g_dispatching_auto_refresh;
@@ -438,6 +435,7 @@ static void UpdateFonts(void);
 static void UpdateTooltips(void);
 static void UpdateCommentAttention(ULONGLONG now);
 static BOOL SaveSettings(void);
+static void ReadSavedAppearance(BOOL *russian,int *density);
 static ULONGLONG CurrentFileTime(void);
 static void UpdateTimer(void);
 static void RefreshDesktopWidgetTask(void);
@@ -626,10 +624,13 @@ static BOOL SaveSettings(void)
 {
     wchar_t value[64];
     BOOL saved=TRUE;
-    swprintf(value, 64, L"%d", g_density);
+    BOOL russian;
+    int density;
+    ReadSavedAppearance(&russian,&density);
+    swprintf(value, 64, L"%d", density);
     saved=WritePrivateProfileStringW(L"Interface", L"InterfaceSize", value, g_settings_path)&&saved;
     saved=WritePrivateProfileStringW(L"Interface", L"Dark", g_dark ? L"1" : L"0", g_settings_path)&&saved;
-    saved=WritePrivateProfileStringW(L"Interface", L"Russian", g_russian ? L"1" : L"0", g_settings_path)&&saved;
+    saved=WritePrivateProfileStringW(L"Interface", L"Russian", russian ? L"1" : L"0", g_settings_path)&&saved;
     saved=WritePrivateProfileStringW(L"Interface",L"DueDateBar",g_due_bar_mode?L"1":L"0",g_settings_path)&&saved;
     saved=WritePrivateProfileStringW(L"Timer",L"Format",g_bar_time?L"2":L"0",g_settings_path)&&saved;
     saved=WritePrivateProfileStringW(L"Timer",L"Countdown",g_timer_countdown?L"1":L"0",g_settings_path)&&saved;
@@ -1085,7 +1086,6 @@ static void UpdateLastUpdated(void)
 
 static void UpdateLanguage(void)
 {
-    SetWindowTextW(g_language, g_russian ? L"RU" : L"EN");
     SetWindowTextW(g_filter,g_russian?L"Фильтр статусов":L"Status filter");
     SetWindowTextW(g_refresh,g_russian?L"Обновить Jira":L"Refresh Jira");
     SetWindowTextW(g_comments,g_russian?L"Комментарии":L"Comments");
@@ -1206,10 +1206,9 @@ static void LayoutFooterControls(int width,int height)
     if(!g_footer_right)g_footer_right=g_footer_target_right;
     if(!g_footer_pinned&&!g_footer_animating)g_footer_right=g_footer_target_right;
     int right=g_footer_right;
-    HWND buttons[]={g_settings,g_theme,g_language,g_density_button,g_refresh};
-    int widths[]={28,28,32,28,28};
-    for(int i=0;i<5;i++){
-        right-=D(widths[i]);MoveWindow(buttons[i],right,footer_y,D(widths[i]),D(28),TRUE);
+    HWND buttons[]={g_settings,g_theme,g_refresh};
+    for(int i=0;i<_countof(buttons);i++){
+        right-=D(28);MoveWindow(buttons[i],right,footer_y,D(28),D(28),TRUE);
         right-=D(3);
     }
     timer_width=min(timer_width,max(0,right-margin-D(8)));
@@ -1621,7 +1620,7 @@ static void DrawOwnerButton(const DRAWITEMSTRUCT *draw)
 
 
     BOOL framed = id==IDC_REFRESH || id==IDC_COMMENTS ||
-        id==IDC_DENSITY || id==IDC_THEME || id==IDC_LANGUAGE || id==IDC_SETTINGS || id==IDC_INITIAL_RETRY;
+        id==IDC_THEME || id==IDC_SETTINGS || id==IDC_INITIAL_RETRY;
     if(framed){
         HPEN border=CreatePen(PS_SOLID,1,hovered?AccentColor():(g_dark?RGB(67,76,88):RGB(174,174,174)));
         HGDIOBJ previous_pen=SelectObject(draw->hDC,border);
@@ -5090,6 +5089,7 @@ static BOOL InstallSnapshot(JiraSnapshot *snapshot)
         int old_index=TaskByKey(source->key);
         if(old_index>=0&&same_scope){
             items[i].folder_unavailable=g_tasks[old_index].folder_unavailable;
+            items[i].folder_error=g_tasks[old_index].folder_error;
             items[i].folder_recheck=g_tasks[old_index].folder_recheck||g_tasks[old_index].folder_watch;
             items[i].folder_revision=g_tasks[old_index].folder_revision;
             items[i].folder_checked_at=g_tasks[old_index].folder_checked_at;
@@ -5277,9 +5277,10 @@ static void OpenPortal(void)
     ShellExecuteW(g_window, L"open", L"https://portal.kama.gs/company/building_access.php", NULL, NULL, SW_SHOWNORMAL);
 }
 
-static void ToggleDensity(void)
+static void ApplyInterfaceDensity(int density)
 {
-    g_density = !g_density;
+    if(g_density==density)return;
+    g_density=density;
     UpdateFonts();
     UpdateTooltips();
     RECT client;
@@ -5292,7 +5293,6 @@ static void ToggleDensity(void)
         LayoutTaskPopoverContents();RepositionTaskPopover();RefreshTaskPopover();g_active_popover=previous;
     }
     RedrawWindow(g_window, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
-    SaveSettings();
 }
 
 static POINT TimerMenuAnchor(RECT timer_rect,RECT visible_frame)
@@ -5587,9 +5587,7 @@ static void CreateControls(void)
     g_comments = CreateOwnerButton(g_window, IDC_COMMENTS, L"");
     ShowWindow(g_comments,SW_HIDE);
     g_theme = CreateOwnerButton(g_window, IDC_THEME, g_dark ? L"☀" : L"☾");
-    g_language = CreateOwnerButton(g_window, IDC_LANGUAGE, g_russian ? L"RU" : L"EN");
     g_settings = CreateOwnerButton(g_window, IDC_SETTINGS, L"···");
-    g_density_button = CreateOwnerButton(g_window, IDC_DENSITY, L"Aa");
     UpdateFonts();
     g_tooltips=CreateWindowExW(WS_EX_TOPMOST,TOOLTIPS_CLASSW,NULL,WS_POPUP|TTS_ALWAYSTIP|TTS_NOPREFIX,
         CW_USEDEFAULT,CW_USEDEFAULT,CW_USEDEFAULT,CW_USEDEFAULT,g_window,NULL,g_instance,NULL);
@@ -5615,7 +5613,7 @@ static void UpdateFonts(void)
     g_italic_font=CreateFontW(-D(13),0,0,0,FW_NORMAL,TRUE,FALSE,FALSE,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Segoe UI");
     if(g_search_count)SendMessageW(g_search_count,WM_SETFONT,(WPARAM)g_small_font,TRUE);
     if(g_start_edit)SendMessageW(g_start_edit,WM_SETFONT,(WPARAM)g_font,TRUE);
-    HWND controls[]={g_search,g_filter,g_tab_all,g_tab_current,g_tab_done,g_tab_reported,g_tab_assigned,g_list,g_note_edit,g_timer,g_updated,g_refresh,g_comments,g_theme,g_language,g_settings,g_density_button};
+    HWND controls[]={g_search,g_filter,g_tab_all,g_tab_current,g_tab_done,g_tab_reported,g_tab_assigned,g_list,g_note_edit,g_timer,g_updated,g_refresh,g_comments,g_theme,g_settings};
     for(int i=0;i<_countof(controls);i++)if(controls[i])SendMessageW(controls[i],WM_SETFONT,(WPARAM)(controls[i]==g_timer?g_timer_font:controls[i]==g_updated?g_small_font:g_font),TRUE);
     if(g_popover.input)SendMessageW(g_popover.input,WM_SETFONT,(WPARAM)g_font,TRUE);
     if(g_popover.send)SendMessageW(g_popover.send,WM_SETFONT,(WPARAM)g_font,TRUE);
@@ -5654,20 +5652,12 @@ static void UpdateTooltips(void)
     clear_tip.lpszText=g_russian?L"Очистить поиск":L"Clear search";
     SendMessageW(g_tooltips,TTM_DELTOOLW,0,(LPARAM)&clear_tip);
     SendMessageW(g_tooltips,TTM_ADDTOOLW,0,(LPARAM)&clear_tip);
-    TOOLINFOW density_tip={0};density_tip.cbSize=sizeof(density_tip)-sizeof(void*);
-    density_tip.uFlags=TTF_IDISHWND|TTF_SUBCLASS;density_tip.hwnd=g_window;
-    density_tip.uId=(UINT_PTR)g_density_button;
-    density_tip.lpszText=g_russian
-        ? (g_density?L"Крупный → переключить на обычный":L"Обычный → переключить на крупный")
-        : (g_density?L"Large → switch to regular":L"Regular → switch to large");
-    SendMessageW(g_tooltips,TTM_DELTOOLW,0,(LPARAM)&density_tip);
-    SendMessageW(g_tooltips,TTM_ADDTOOLW,0,(LPARAM)&density_tip);
     CancelTaskListTip();
     TOOLINFOW list_tip=TaskListTooltipTool();
     SendMessageW(g_tooltips,TTM_DELTOOLW,0,(LPARAM)&list_tip);
     SendMessageW(g_tooltips,TTM_ADDTOOLW,0,(LPARAM)&list_tip);
     SendMessageW(g_tooltips,TTM_SETMAXTIPWIDTH,0,D(520));
-    HWND buttons[]={g_filter,g_refresh,g_comments,g_theme,g_language,g_settings,g_timer,g_tab_assigned,g_tab_reported};
+    HWND buttons[]={g_filter,g_refresh,g_comments,g_theme,g_settings,g_timer,g_tab_assigned,g_tab_reported};
     for(int reported=0;reported<2;reported++){
         const wchar_t *name=g_russian?(reported?L"Исходящие задачи":L"Входящие задачи"):(reported?L"Outgoing tasks":L"Incoming tasks");
         ScopeCounts counts=ScopeActivityCounts(reported);
@@ -5676,9 +5666,9 @@ static void UpdateTooltips(void)
             L"%ls\nTasks with updates: %d\nNew tasks: %d\nTasks with unread comments: %d",
             name,counts.updates,counts.new_tasks,counts.unread_tasks);
     }
-    const wchar_t *ru[]={L"Фильтр статусов этой вкладки",L"Обновить задачи Jira",g_comments_mode==0?L"Без комментариев → комментарии Jira":g_comments_mode==1?L"Комментарии Jira → локальные заметки":L"Локальные заметки → без комментариев",L"Переключить светлую / тёмную тему",L"Switch language / Язык",L"О приложении и подключении",NULL,g_scope_tip[0],g_scope_tip[1]};
-    const wchar_t *en[]={L"Status filter for this tab",L"Refresh Jira tasks",g_comments_mode==0?L"No comments → Jira comments":g_comments_mode==1?L"Jira comments → local notes":L"Local notes → no comments",L"Switch light / dark theme",L"Язык / Switch language",L"About and connection",NULL,g_scope_tip[0],g_scope_tip[1]};
-    for(int i=0;i<9;i++){
+    const wchar_t *ru[]={L"Фильтр статусов этой вкладки",L"Обновить задачи Jira",g_comments_mode==0?L"Без комментариев → комментарии Jira":g_comments_mode==1?L"Комментарии Jira → локальные заметки":L"Локальные заметки → без комментариев",L"Переключить светлую / тёмную тему",L"О приложении и подключении",NULL,g_scope_tip[0],g_scope_tip[1]};
+    const wchar_t *en[]={L"Status filter for this tab",L"Refresh Jira tasks",g_comments_mode==0?L"No comments → Jira comments":g_comments_mode==1?L"Jira comments → local notes":L"Local notes → no comments",L"Switch light / dark theme",L"About and connection",NULL,g_scope_tip[0],g_scope_tip[1]};
+    for(int i=0;i<_countof(buttons);i++){
         TOOLINFOW tip={0};tip.cbSize=sizeof(tip)-sizeof(void*);tip.uFlags=TTF_IDISHWND|TTF_SUBCLASS;tip.hwnd=g_window;tip.uId=(UINT_PTR)buttons[i];tip.lpszText=buttons[i]==g_timer?LPSTR_TEXTCALLBACKW:(wchar_t*)(g_russian?ru[i]:en[i]);
         SendMessageW(g_tooltips,TTM_DELTOOLW,0,(LPARAM)&tip);
         SendMessageW(g_tooltips,TTM_ADDTOOLW,0,(LPARAM)&tip);
@@ -5896,7 +5886,6 @@ static LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM w_para
             else if(g_filter_dismissed_tick&&GetTickCount()-g_filter_dismissed_tick<200)g_filter_dismissed_tick=0;
             else {g_filter_dismissed_tick=0;ShowFilterMenu();}
         }
-        else if (id == IDC_DENSITY) ToggleDensity();
         else if (id == IDC_TAB_REPORTED || id == IDC_TAB_ASSIGNED) {
             SelectTaskScope(id==IDC_TAB_REPORTED);
         } else if (id == IDC_TAB_ALL || id == IDC_TAB_CURRENT || id == IDC_TAB_DONE) {
@@ -5928,15 +5917,6 @@ static LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM w_para
                 RedrawWindow(s_window,NULL,NULL,RDW_INVALIDATE|RDW_ERASE|RDW_ALLCHILDREN|RDW_UPDATENOW);
             }
             SaveSettings();
-        } else if (id == IDC_LANGUAGE) {
-            g_russian = !g_russian;
-            UpdateLanguage();
-            ApplyWidgetHistoryAppearance();
-            CompletionRefreshEditors();
-            SaveSettings();
-            RECT client;
-            GetClientRect(window, &client);
-            LayoutControls(client.right, client.bottom);
         } else if (id == IDC_SETTINGS) {
             BOOL show_updates=g_update_available&&!s_window;
             OpenSettingsWindow();

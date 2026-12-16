@@ -212,8 +212,8 @@ static void UpdateFolderBindingStatuses(const int *indices,int count,BOOL availa
         if(wcscmp(old,status)){
             if(g_folder_sort_column==FOLDER_STATUS){RequestFolderBindingRefresh();return;}
             ListView_SetItemText(list,row,FOLDER_STATUS,(wchar_t*)status);
-            if(ListView_GetItemState(list,row,LVIS_SELECTED))ShowSelectedWidgetFolderPath(GetParent(list));
         }
+        if(ListView_GetItemState(list,row,LVIS_SELECTED))ShowSelectedWidgetFolderPath(GetParent(list));
     }
 }
 
@@ -237,7 +237,10 @@ static void ShowSelectedWidgetFolderPath(HWND window)
     }else if(ambiguous){
         label=g_russian?L"Нужно выбрать папку":L"Choose a folder";
         message=g_russian?L"Найдено несколько подходящих папок. Выберите нужную из списка.":L"Several folders match this issue. Select the one you want from the list.";
-    }else if(unavailable)label=g_russian?L"Папка недоступна":L"Folder unavailable";
+    }else if(unavailable&&index>=0){
+        label=g_russian?L"Папка недоступна":L"Folder unavailable";
+        message=TaskFolderAccessHelp(g_tasks[index].folder_error);
+    }
     else if(!*current)message=index>=0?
         (status[0]==L'…'?(g_russian?L"Ищем подходящую папку…":L"Looking for a matching folder…"):
             (g_russian?L"Папка пока не привязана. Её можно выбрать вручную.":L"No folder is linked yet. You can choose one manually.")):
@@ -251,10 +254,13 @@ static void ShowSelectedWidgetFolderPath(HWND window)
     wchar_t previous[TASK_FOLDER_PATH_CAP]=L"";
     GetWindowTextW(path,previous,_countof(previous));
     if(wcscmp(previous,current))SetWindowTextW(path,current);
+    BOOL was_expanded=(GetWindowLongPtrW(path,GWL_STYLE)&WS_VISIBLE)&&(GetWindowLongPtrW(help,GWL_STYLE)&WS_VISIBLE);
+    BOOL expanded=*current&&*message;
     ShowWindow(path,*current?SW_SHOW:SW_HIDE);
-    ShowWindow(help,*current?SW_HIDE:SW_SHOW);
+    ShowWindow(help,*message?SW_SHOW:SW_HIDE);
     g_folder_selection_warning=!g_folder_binding_loading&&(ambiguous||unavailable);
-    InvalidateRect(window,&g_folder_footer,FALSE);
+    if(expanded!=was_expanded)LayoutWidgetFolderDetails(window);
+    else InvalidateRect(window,&g_folder_footer,FALSE);
 }
 
 static int PickDiscoveredFolder(HWND window,const FolderDiscovery *scan,const TaskItem *task,wchar_t *chosen)
@@ -516,7 +522,9 @@ static void LayoutWidgetFolderDetails(HWND window)
     GetClientRect(window,&bounds);
     UINT dpi=GetDpiForWindow(window);
     int scale=HistoryScale(window,1);
-    int bottom=max(0,bounds.bottom-MulDiv(94,dpi,96));
+    HWND path=GetDlgItem(window,WIDGET_DETAILS_PATH),help=GetDlgItem(window,WIDGET_DETAILS_HELP);
+    BOOL expanded=(GetWindowLongPtrW(path,GWL_STYLE)&WS_VISIBLE)&&(GetWindowLongPtrW(help,GWL_STYLE)&WS_VISIBLE);
+    int bottom=max(0,bounds.bottom-MulDiv(expanded?121:94,dpi,96));
     int inset=MulDiv(12,dpi,96),width=max(0,bounds.right-2*inset);
     int action=MulDiv(142,dpi,96),filter=MulDiv(159,dpi,96),field=MulDiv(28,dpi,96),scope=MulDiv(104,dpi,96);
     BOOL wide=width>=MulDiv(720,dpi,96);
@@ -538,8 +546,8 @@ static void LayoutWidgetFolderDetails(HWND window)
     int footer_inset=inset+MulDiv(10,dpi,96),action_left=bounds.right-footer_inset-action;
     int detail_width=max(0,action_left-footer_inset-MulDiv(12,dpi,96)),detail_top=bottom+MulDiv(37,dpi,96);
     MoveWindow(GetDlgItem(window,WIDGET_DETAILS_PATH_LABEL),footer_inset,bottom+MulDiv(17,dpi,96),detail_width,MulDiv(19,dpi,96),TRUE);
-    MoveWindow(GetDlgItem(window,WIDGET_DETAILS_PATH),footer_inset,detail_top,detail_width,MulDiv(24,dpi,96),TRUE);
-    MoveWindow(GetDlgItem(window,WIDGET_DETAILS_HELP),footer_inset,detail_top,detail_width,MulDiv(38,dpi,96),TRUE);
+    MoveWindow(path,footer_inset,detail_top,detail_width,MulDiv(22,dpi,96),TRUE);
+    MoveWindow(help,footer_inset,detail_top+MulDiv(expanded?22:0,dpi,96),detail_width,MulDiv(expanded?47:38,dpi,96),TRUE);
     MoveWindow(GetDlgItem(window,WIDGET_DETAILS_PICK),action_left,bottom+MulDiv(26,dpi,96),action,MulDiv(32,dpi,96),TRUE);
     int number=MulDiv(38,dpi,96),issue=MulDiv(97,dpi,96),status=MulDiv(145,dpi,96);
     int remaining=width-number-issue-status-GetSystemMetricsForDpi(SM_CXVSCROLL,dpi);

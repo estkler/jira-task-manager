@@ -260,7 +260,7 @@ static void TestTaskFolder(const wchar_t *directory)
     wchar_t warning_title[96],shown_path[MAX_PATH];
     GetWindowTextW(notice,warning_title,_countof(warning_title));
     GetWindowTextW(GetWindow(notice,GW_CHILD),shown_path,_countof(shown_path));
-    assert(!wcscmp(warning_title,L"Не удалось найти папку :(")&&!wcscmp(shown_path,path));
+    assert(!wcscmp(warning_title,L"Папка не найдена")&&!wcscmp(shown_path,path));
     HDC notice_dc=GetDC(notice);
     assert(notice_dc);
     SendMessageW(notice,WM_CTLCOLORSTATIC,(WPARAM)notice_dc,(LPARAM)GetWindow(notice,GW_CHILD));

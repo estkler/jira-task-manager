@@ -54,7 +54,11 @@ static BOOL StatusMarksLoad(NativeStatusMarks *m,const wchar_t *settings,const J
         ok=ok&&StatusMarksUnpack(&at,server,800)&&StatusMarksUnpack(&at,owner,256)&&!wcscmp(server,scope->server)&&!wcscmp(owner,StatusMarksAccount(scope));
         while(ok&&*at){
             NativeStatusMark v={0};ok=StatusMarksUnpack(&at,v.key,80)&&StatusMarksUnpack(&at,v.id,80)&&StatusMarksUnpack(&at,v.previous,128)&&StatusMarksUnpack(&at,v.current,128)&&v.key[0]&&v.id[0]&&v.current[0]&&!NativeStatusMarksFind(m,v.key)&&StatusMarksReserve(m);
-            if(ok)m->items[m->count++]=v;
+            if(ok){
+                JiraNormalizeStatusName(v.previous,NULL);
+                JiraNormalizeStatusName(v.current,v.id);
+                m->items[m->count++]=v;
+            }
         }
     }
     SecureZeroMemory(text,(wcslen(text)+1)*sizeof(wchar_t));free(text);

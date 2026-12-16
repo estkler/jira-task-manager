@@ -168,7 +168,7 @@ static RECT DesktopWidgetTimerRect(HWND window)
 {
     RECT bounds;
     GetClientRect(window,&bounds);
-    int header=g_widget_edge==WIDGET_BOTTOM?bounds.bottom-WidgetScale(WIDGET_TOP_HEIGHT):0;
+    int header=(g_widget_edge&WIDGET_BOTTOM)?bounds.bottom-WidgetScale(WIDGET_TOP_HEIGHT):0;
     bounds.right-=WidgetScale(WIDGET_CLOSE_SPACE+WIDGET_BELL_SPACE);
     bounds.left=WidgetScale(WIDGET_OPEN_SPACE);
     bounds.top=header+WidgetScale(3);
@@ -179,7 +179,7 @@ static RECT DesktopWidgetTimerRect(HWND window)
 static RECT DesktopWidgetFeedBody(RECT client)
 {
     int grip=g_widget_activity_count?WidgetScale(WIDGET_FEED_GRIP):0;
-    if(g_widget_edge==WIDGET_BOTTOM){
+    if(g_widget_edge&WIDGET_BOTTOM){
         client.top=grip;
         client.bottom-=WidgetScale(WIDGET_TOP_HEIGHT);
     }else{
@@ -377,20 +377,20 @@ static WidgetEdge WidgetOutlineEdge(void)
     BOOL follows=g_widget_drag_source&&g_widget_moved;
     if(!follows&&!g_widget_motion.settling)return g_widget_edge;
     WidgetEdge edge=follows?g_widget_motion.preview:g_widget_edge;
-    if(abs(WidgetEdgeGap(g_widget_motion.work,g_widget_motion.frame,edge))>1)return WIDGET_FLOATING;
-    return edge;
+    return WidgetEdgesWithin(g_widget_motion.work,g_widget_motion.frame,edge,1);
 }
 
 static HRGN WidgetRegion(int width,int height,int corner)
 {
     HRGN round=CreateRoundRectRgn(0,0,width+1,height+1,corner,corner);
-    HRGN edge=NULL;
     WidgetEdge visible=WidgetOutlineEdge();
-    if(visible==WIDGET_LEFT)edge=CreateRectRgn(0,0,corner,height);
-    if(visible==WIDGET_RIGHT)edge=CreateRectRgn(width-corner,0,width,height);
-    if(visible==WIDGET_TOP)edge=CreateRectRgn(0,0,width,corner);
-    if(visible==WIDGET_BOTTOM)edge=CreateRectRgn(0,height-corner,width,height);
-    if(edge){if(round)CombineRgn(round,round,edge,RGN_OR);DeleteObject(edge);}
+    const RECT strips[]={{0,0,corner,height},{width-corner,0,width,height},
+        {0,0,width,corner},{0,height-corner,width,height}};
+    if(round)for(int i=0;i<_countof(strips);i++){
+        if(!(visible&(WIDGET_LEFT<<i)))continue;
+        HRGN edge=CreateRectRgnIndirect(&strips[i]);
+        if(edge){CombineRgn(round,round,edge,RGN_OR);DeleteObject(edge);}
+    }
     return round;
 }
 
@@ -662,7 +662,7 @@ static void PaintWidgetResizeGrip(HDC dc,RECT bounds)
     if(!g_widget_feed_open||!g_widget_activity_count||bounds.bottom<WidgetScale(WIDGET_TOP_HEIGHT+WIDGET_FEED_GRIP))return;
     int center=bounds.right/2,half=WidgetScale(13),thickness=max(1,WidgetScale(2));
     int y=WidgetScale(WIDGET_FEED_GRIP)/2;
-    if(g_widget_edge!=WIDGET_BOTTOM)y=bounds.bottom-1-y;
+    if(!(g_widget_edge&WIDGET_BOTTOM))y=bounds.bottom-1-y;
     COLORREF color=g_widget_resize.edge?AccentColor():ProgressBlend(WidgetBackground(),MutedColor(),0.55);
     WidgetFill(dc,(RECT){center-half,y,center+half,y+thickness},color);
 }
@@ -678,7 +678,7 @@ static void StopWidgetMotionTimer(HWND widget)
 static void SaveWidgetPosition(void)
 {
     wchar_t position[64];
-    swprintf(position,_countof(position),L"%ld,%ld,%d",g_widget_position.x,g_widget_position.y,g_widget_edge);
+    swprintf(position,_countof(position),L"%ld,%ld,%d",g_widget_position.x,g_widget_position.y,WidgetSavedEdge(g_widget_edge));
     WritePrivateProfileStringW(L"DesktopWidget",L"Position",position,g_settings_path);
 }
 
@@ -778,8 +778,8 @@ static WidgetEdge DesktopWidgetResizeEdge(HWND widget,POINT screen)
     if(!g_widget_feed_open||!g_widget_activity_count||g_widget_feed_motion.active||g_widget_motion.settling)return WIDGET_FLOATING;
     RECT client;GetClientRect(widget,&client);ScreenToClient(widget,&screen);
     if(!PtInRect(&client,screen))return WIDGET_FLOATING;
-    if(g_widget_edge!=WIDGET_BOTTOM&&screen.y>=client.bottom-WidgetScale(WIDGET_FEED_GRIP))return WIDGET_BOTTOM;
-    if(g_widget_edge!=WIDGET_TOP&&screen.y<WidgetScale(g_widget_edge==WIDGET_BOTTOM?WIDGET_FEED_GRIP:3))return WIDGET_TOP;
+    if(!(g_widget_edge&WIDGET_BOTTOM)&&screen.y>=client.bottom-WidgetScale(WIDGET_FEED_GRIP))return WIDGET_BOTTOM;
+    if(!(g_widget_edge&WIDGET_TOP)&&screen.y<WidgetScale((g_widget_edge&WIDGET_BOTTOM)?WIDGET_FEED_GRIP:3))return WIDGET_TOP;
     return WIDGET_FLOATING;
 }
 
@@ -811,7 +811,7 @@ static void FinishWidgetResize(HWND widget)
         g_widget_feed_height=max(WIDGET_FEED_ROW,min(WIDGET_MAX_FEED_HEIGHT,content));
         wchar_t value[24];swprintf(value,_countof(value),L"%d",g_widget_feed_height);
         WritePrivateProfileStringW(L"DesktopWidget",L"FeedHeight",value,g_settings_path);
-        if(bounds.top!=g_widget_resize.from.top&&g_widget_edge!=WIDGET_TOP&&g_widget_edge!=WIDGET_BOTTOM){
+        if(bounds.top!=g_widget_resize.from.top&&!(g_widget_edge&(WIDGET_TOP|WIDGET_BOTTOM))){
             if(!g_widget_position_saved)g_widget_position.x=bounds.left;
             g_widget_position.y=bounds.top;g_widget_position_saved=TRUE;
             SaveWidgetPosition();
@@ -878,7 +878,7 @@ static void MoveWidgetWithPointer(HWND source,LPARAM lp)
     g_widget_motion.preview=edge;
     g_widget_motion.raw=raw;
     RECT frame=WidgetMagnetPreview(g_widget_motion.work,raw,edge,engage,WidgetScale(10));
-    BOOL magnetic=WidgetEdgeGap(g_widget_motion.work,frame,edge)<=WidgetScale(14)&&edge!=WIDGET_FLOATING;
+    BOOL magnetic=WidgetEdgesWithin(g_widget_motion.work,frame,edge,WidgetScale(14))!=WIDGET_FLOATING;
     BOOL was_magnetic=g_widget_motion.magnetic;
     g_widget_motion.magnetic=magnetic;
     ApplyWidgetMotionFrame(g_desktop_widget,frame);
@@ -1228,7 +1228,7 @@ static void ShowDesktopWidget(void)
         wchar_t position[64],extra;int edge;
         GetPrivateProfileStringW(L"DesktopWidget",L"Position",L"",position,_countof(position),g_settings_path);
         g_widget_position_saved=swscanf(position,L"%ld,%ld,%d%lc",&g_widget_position.x,&g_widget_position.y,&edge,&extra)==3;
-        g_widget_edge=g_widget_position_saved&&edge>=WIDGET_LEFT&&edge<=WIDGET_BOTTOM?(WidgetEdge)edge:WIDGET_FLOATING;
+        g_widget_edge=g_widget_position_saved?WidgetRestoreEdge(edge):WIDGET_FLOATING;
         if(!g_widget_position_saved){
             g_widget_position_saved=swscanf(position,L"%ld,%ld%lc",&g_widget_position.x,&g_widget_position.y,&extra)==2;
             if(!g_widget_position_saved)g_widget_edge=WIDGET_TOP;

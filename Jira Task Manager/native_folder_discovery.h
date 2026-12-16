@@ -294,6 +294,7 @@ static BOOL RefreshDiscoveredTaskFolders(void)
         task->folder_path=path;
         task->folder_automatic=path!=NULL;
         task->folder_unavailable=FALSE;
+        task->folder_error=ERROR_SUCCESS;
         task->folder_recheck=path!=NULL;
         task->folder_checked_at=task->folder_shake_started=0;
         task->folder_revision++;

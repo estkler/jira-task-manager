@@ -207,7 +207,6 @@ static void toolbar_regression(void)
     TaskItem task={0};g_tasks=&task;g_task_count=1;
     for(int dpi=96;dpi<=192;dpi+=48)for(int density=0;density<2;density++)for(int width=478;width<=740;width+=131){
         g_dpi=dpi;g_density=density;UpdateFonts();
-        assert((HFONT)SendMessageW(g_density_button,WM_GETFONT,0,0)==g_font);
         RECT baseline[6],search_frame;
         for(int variant=0;variant<16;variant++){
             g_russian=variant&1;g_reported_scope=variant&2;

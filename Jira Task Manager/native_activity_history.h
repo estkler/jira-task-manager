@@ -68,6 +68,19 @@ static void SelectActivityHistory(ULONGLONG hash)
             SaveActivityHistory();
         }
     }else g_activity_load_failed=!ActivityLoad(&g_activity_feed,path);
+    for(UINT i=0;i<g_activity_feed.count;i++){
+        ActivityEntry *entry=&g_activity_feed.entries[i];
+        if(entry->kind!=ACTIVITY_STATUS)continue;
+        wchar_t *arrow=wcsstr(entry->detail,L" → ");
+        if(!arrow)continue;
+        wchar_t previous[128],current[128];
+        size_t length=min((size_t)(arrow-entry->detail),_countof(previous)-1);
+        wmemcpy(previous,entry->detail,length);previous[length]=0;
+        wcsncpy_s(current,_countof(current),arrow+3,_TRUNCATE);
+        JiraNormalizeStatusName(previous,NULL);
+        JiraNormalizeStatusName(current,NULL);
+        swprintf(entry->detail,_countof(entry->detail),L"%.88ls → %.88ls",previous,current);
+    }
     RefreshDesktopWidgetFeed();
 }
 

@@ -7,6 +7,7 @@
 #include <winhttp.h>
 #include <wincred.h>
 #include <shlobj.h>
+#include <shlwapi.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,28 +15,54 @@
 static BOOL fail(JiraConnection *c,const wchar_t *message){wcsncpy_s(c->error,256,message,_TRUNCATE);return FALSE;}
 static BOOL field(const NJDoc *d,int obj,const char *key,wchar_t *out,size_t cap){return nj_string(d,nj_get(d,obj,key),out,cap);}
 
-static void NormalizeKnownStatus(wchar_t name[128])
+static BOOL EnglishStatusName(wchar_t name[128])
 {
     static const struct {const wchar_t *translated,*english;} aliases[]={
         {L"В работе",L"In Progress"},{L"В процессе",L"In Progress"},{L"Выполняется",L"In Progress"},
-        {L"К выполнению",L"To Do"},{L"Сделать",L"To Do"},
-        {L"Приостановлено",L"On Hold"},{L"На паузе",L"On Hold"},
-        {L"Готово",L"Done"},{L"Выполнено",L"Done"},{L"Сделано",L"Done"},
+        {L"К выполнению",L"To Do"},{L"Сделать",L"To Do"},{L"Новый",L"New"},{L"Новая",L"New"},{L"Новое",L"New"},
+        {L"Приостановлено",L"On Hold"},{L"Приостановлен",L"On Hold"},{L"На паузе",L"On Hold"},
+        {L"Готово",L"Done"},{L"Выполнено",L"Done"},{L"Выполнен",L"Done"},{L"Сделано",L"Done"},
         {L"На проверке",L"In Review"},{L"Загрузка проекта",L"Upload project"},
-        {L"Открыто",L"Open"},{L"Закрыто",L"Closed"},{L"Переоткрыто",L"Reopened"},
-        {L"Решено",L"Resolved"},{L"Отменено",L"Canceled"},
+        {L"Открыто",L"Open"},{L"Открыт",L"Open"},{L"Открыта",L"Open"},
+        {L"Закрыто",L"Closed"},{L"Закрыт",L"Closed"},{L"Закрыта",L"Closed"},
+        {L"Переоткрыто",L"Reopened"},{L"Переоткрыт",L"Reopened"},{L"Переоткрыта",L"Reopened"},
+        {L"Решено",L"Resolved"},{L"Решён",L"Resolved"},{L"Решен",L"Resolved"},{L"Решена",L"Resolved"},
+        {L"Отменено",L"Canceled"},{L"Отменён",L"Canceled"},{L"Отменен",L"Canceled"},{L"Отменена",L"Canceled"},
     };
+    StrTrimW(name,L" \t\r\n");
     for(size_t i=0;i<_countof(aliases);i++)if(CompareStringOrdinal(name,-1,aliases[i].translated,-1,TRUE)==CSTR_EQUAL){
         wcscpy_s(name,128,aliases[i].english);
-        return;
+        return TRUE;
     }
+    BOOL has_english_letter=FALSE;
+    for(const wchar_t *at=name;*at;at++){
+        if((*at>=L'A'&&*at<=L'Z')||(*at>=L'a'&&*at<=L'z'))has_english_letter=TRUE;
+        else if(*at>127){
+            WORD kind=0;
+            if(GetStringTypeW(CT_CTYPE1,at,1,&kind)&&(kind&C1_ALPHA))return FALSE;
+        }
+    }
+    return has_english_letter;
+}
+
+void JiraNormalizeStatusName(wchar_t name[128],const wchar_t *id)
+{
+    if(!name[0]||EnglishStatusName(name))return;
+    if(id&&*id&&id[wcsspn(id,L"0123456789")]==0)swprintf(name,128,L"Custom status #%ls",id);
+    else wcscpy_s(name,128,L"Custom status");
 }
 
 static BOOL ReadStatusName(const NJDoc *doc,int status,wchar_t name[128])
 {
-    if(field(doc,status,"untranslatedName",name,128)&&name[0])return TRUE;
-    if(!field(doc,status,"name",name,128)||!name[0])return FALSE;
-    NormalizeKnownStatus(name);
+    wchar_t alternate[128]=L"",id[80]=L"";
+    if(field(doc,status,"untranslatedName",alternate,128)&&EnglishStatusName(alternate)){
+        wcscpy_s(name,128,alternate);
+        return TRUE;
+    }
+    if(!field(doc,status,"name",name,128)||!name[0])wcscpy_s(name,128,alternate);
+    if(!name[0])return FALSE;
+    field(doc,status,"id",id,_countof(id));
+    JiraNormalizeStatusName(name,id);
     return TRUE;
 }
 

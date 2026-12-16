@@ -301,11 +301,10 @@ int main(void) {
     assert(name_with_scroll==name_without_scroll);
     ListView_DeleteAllItems(g_list);
     assert(!(GetWindowLongPtrW(g_comments,GWL_STYLE)&WS_VISIBLE));
-    RECT refresh_position,settings_position,language_position,theme_position;
+    RECT refresh_position,settings_position,theme_position;
     GetWindowRect(g_refresh,&refresh_position);GetWindowRect(g_settings,&settings_position);
-    GetWindowRect(g_language,&language_position);GetWindowRect(g_theme,&theme_position);
-    assert(refresh_position.left<settings_position.left);
-    assert(language_position.right<theme_position.left);
+    GetWindowRect(g_theme,&theme_position);
+    assert(refresh_position.right<theme_position.left&&theme_position.right<settings_position.left);
     RECT timer_anchor_rect={123,40,210,68},visible_frame={104,20,700,500};
     POINT timer_anchor=TimerMenuAnchor(timer_anchor_rect,visible_frame);
     assert(timer_anchor.x==104&&timer_anchor.y==68);
@@ -678,7 +677,7 @@ int main(void) {
     assert(g_popover.window&&g_popover.comment_scroll>0);
     g_russian=!g_russian;UpdateLanguage();
     assert(g_popover.window&&g_popover.comment_scroll>0);
-    ToggleDensity();
+    ApplyInterfaceDensity(!g_density);
     assert(g_popover.window&&g_popover.comment_scroll>0);
     assert(IsWindow(detached_note->window));
     GetWindowTextW(g_popover.input,draft,_countof(draft));

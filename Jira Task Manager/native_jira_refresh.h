@@ -40,7 +40,6 @@ BOOL JiraRefreshWithReporter(JiraConnection *c,const JiraSnapshot *previous,Jira
     BOOL reuse=previous&&previous->refresh_cache&&!wcscmp(result.server,previous->server)&&SameJiraUser(&result.identity,&previous->identity)&&
         previous->credential_stamp==c->credential_stamp&&!wcscmp(filter,previous->comment_filter);
     if(!reuse&&JiraSnapshotCacheLoad(c,&result,filter,&disk)){
-        for(int i=0;i<disk.count;i++)NormalizeKnownStatus(disk.items[i].status_name);
         previous=&disk;reuse=TRUE;
     }
     int offset=0,total=0,index_total=-1;

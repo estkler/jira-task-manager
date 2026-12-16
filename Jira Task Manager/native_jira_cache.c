@@ -74,7 +74,9 @@ BOOL JiraSnapshotCacheLoad(const JiraConnection *client,const JiraSnapshot *veri
     JiraItem *items=(JiraItem*)(plain.pbData+sizeof(*header));
     for(DWORD i=0;i<header->count;i++)if(!CacheItemValid(&items[i]))goto done;
     JiraSnapshot result={0};if(header->count){result.items=malloc((size_t)header->count*sizeof(JiraItem));if(!result.items)goto done;
-        memcpy(result.items,items,(size_t)header->count*sizeof(JiraItem));}
+        memcpy(result.items,items,(size_t)header->count*sizeof(JiraItem));
+        for(DWORD i=0;i<header->count;i++)JiraNormalizeStatusName(result.items[i].status_name,result.items[i].status_id);
+    }
     result.count=(int)header->count;wcscpy_s(result.account,256,verified->account);result.identity=verified->identity;
     wcscpy_s(result.server,800,verified->server);wcscpy_s(result.comment_filter,2048,filter);
     result.credential_stamp=verified->credential_stamp;result.refresh_cache=TRUE;*out=result;ok=TRUE;

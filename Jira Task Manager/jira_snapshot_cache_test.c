@@ -17,13 +17,14 @@ int main(void)
     JiraConnection c={0};assert(JiraConfigureSnapshotCache(&c,settings));
     JiraItem item={0};wcscpy_s(item.key,80,L"A-1");wcscpy_s(item.id,80,L"10");wcscpy_s(item.updated,80,L"v1");
     wcscpy_s(item.summary,1024,L"PRIVATE-CACHE-MARKER");wcscpy_s(item.status_id,80,L"1");
-    wcscpy_s(item.status_name,128,L"To Do");wcscpy_s(item.category,32,L"new");item.assigned_to_me=TRUE;
+    wcscpy_s(item.status_name,128,L"Закрыт");wcscpy_s(item.category,32,L"done");item.assigned_to_me=TRUE;
     JiraSnapshot scope={0},loaded={0};scope.items=&item;scope.count=1;scope.refresh_cache=TRUE;scope.credential_stamp=123;
     wcscpy_s(scope.account,256,L"Fixture User");wcscpy_s(scope.identity.key,256,L"fixture-user");wcscpy_s(scope.server,800,L"fixture.invalid:443");
     assert(!JiraSnapshotCacheLoad(&c,&scope,L"",&loaded));
     assert(JiraSnapshotCacheSave(&c,&scope));
     assert(JiraSnapshotCacheLoad(&c,&scope,L"",&loaded));
-    assert(loaded.count==1&&!wcscmp(loaded.items[0].summary,item.summary)&&loaded.refresh_cache);JiraFreeSnapshot(&loaded);
+    assert(loaded.count==1&&!wcscmp(loaded.items[0].summary,item.summary)&&loaded.refresh_cache);
+    assert(!wcscmp(loaded.items[0].status_name,L"Closed"));JiraFreeSnapshot(&loaded);
     scope.credential_stamp++;assert(!JiraSnapshotCacheLoad(&c,&scope,L"",&loaded));scope.credential_stamp--;
     scope.identity.key[0]=L'x';assert(!JiraSnapshotCacheLoad(&c,&scope,L"",&loaded));scope.identity.key[0]=L'f';
     scope.server[0]=L'x';assert(!JiraSnapshotCacheLoad(&c,&scope,L"",&loaded));scope.server[0]=L'f';

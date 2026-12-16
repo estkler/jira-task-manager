@@ -124,7 +124,7 @@ static void timer_input(void){
         assert(!g_bar_time&&!g_timer_countdown&&g_workday_started==start&&GetPrivateProfileIntW(L"Timer",L"Format",2,g_settings_path)==0);
         GetWindowTextW(g_timer,text,128);assert(!wcscmp(text,L"01:02:03"));
         SendMessageW(g_window,WM_COMMAND,MAKEWPARAM(IDC_TIMER,BN_CLICKED),(LPARAM)g_timer);assert(g_timer_countdown);
-        SendMessageW(g_language,WM_RBUTTONUP,0,MAKELPARAM(3,3));assert(g_timer_countdown&&!g_bar_time);
+        SendMessageW(g_theme,WM_RBUTTONUP,0,MAKELPARAM(3,3));assert(g_timer_countdown&&!g_bar_time);
         menus=menu_count;SendMessageW(g_timer,WM_RBUTTONUP,0,MAKELPARAM(3,3));
         assert(menu_count==menus+1&&g_timer_countdown&&!g_bar_time&&g_workday_started==start);
         g_workday_started=0;SendMessageW(g_timer,WM_RBUTTONUP,0,MAKELPARAM(3,3));assert(!g_workday_started);

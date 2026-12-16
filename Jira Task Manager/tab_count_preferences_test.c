@@ -10,6 +10,11 @@ static void click_checkbox(HWND settings,int id,BOOL checked){
     SendMessageW(checkbox,BM_SETCHECK,checked?BST_CHECKED:BST_UNCHECKED,0);
     SendMessageW(settings,WM_COMMAND,MAKEWPARAM(id,BN_CLICKED),(LPARAM)checkbox);
 }
+static void select_language(BOOL russian){
+    HWND combo=SettingsItem(IDC_SETTINGS_LANGUAGE);
+    SendMessageW(combo,CB_SETCURSEL,russian,0);
+    SendMessageW(GetParent(combo),WM_COMMAND,MAKEWPARAM(IDC_SETTINGS_LANGUAGE,CBN_SELCHANGE),(LPARAM)combo);
+}
 int main(void){
     g_instance=GetModuleHandleW(NULL);g_dpi=96;g_russian=TRUE;RecreateBrushes();
     INITCOMMONCONTROLSEX common={sizeof(common),ICC_LISTVIEW_CLASSES|ICC_STANDARD_CLASSES};assert(InitCommonControlsEx(&common));
@@ -46,9 +51,9 @@ int main(void){
     click_checkbox(settings,224,TRUE);GetWindowTextW(g_tab_all,label,80);assert(!wcscmp(label,L"Все 3"));
     assert(SaveSettings()); /* Saving timer/theme while previewing must not commit this checkbox. */
     assert(GetPrivateProfileIntW(L"Interface",L"ShowTabTaskCounts",1,g_settings_path)==0);
-    g_russian=FALSE;UpdateLanguage();GetWindowTextW(g_tab_all,label,80);assert(!wcscmp(label,L"All 3"));
+    select_language(FALSE);GetWindowTextW(g_tab_all,label,80);assert(!wcscmp(label,L"All 3"));
     GetWindowRect(settings,&after);assert(EqualRect(&before,&after));DestroyWindow(settings);
-    GetWindowTextW(g_tab_all,label,80);assert(!wcscmp(label,L"All"));
+    GetWindowTextW(g_tab_all,label,80);assert(!wcscmp(label,L"Все"));
     /* Hiding All must remove the actual tab and give its slot to search, not
        merely blank its label. Cancel must undo the live preview. */
     g_tab=0;SetWindowTextW(g_search,L"CNT");RefreshTaskList();assert(ListView_GetItemCount(g_list)==3);
@@ -74,7 +79,7 @@ int main(void){
     GetWindowTextW(SettingsItem(225),label,80);assert(wcsstr(label,L"All"));
     click_checkbox(settings,225,TRUE);assert(GetWindowLongPtrW(g_tab_all,GWL_STYLE)&WS_VISIBLE);
     assert(SaveSettings());assert(GetPrivateProfileIntW(L"Interface",L"ShowAllTab",1,g_settings_path)==0);
-    g_russian=TRUE;UpdateLanguage();GetWindowTextW(SettingsItem(225),label,80);assert(wcsstr(label,L"Все"));
+    select_language(TRUE);GetWindowTextW(SettingsItem(225),label,80);assert(wcsstr(label,L"Все"));
     DestroyWindow(settings);assert(!(GetWindowLongPtrW(g_tab_all,GWL_STYLE)&WS_VISIBLE));
     /* Neither the Done filter nor the query is replaced when All is hidden. */
     settings=CreateWindowExW(0,wc.lpszClassName,L"",WS_POPUP,30000,30000,S(SETTINGS_WIDTH_DIP),S(SETTINGS_HEIGHT_DIP),g_window,NULL,g_instance,NULL);

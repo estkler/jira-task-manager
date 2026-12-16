@@ -114,6 +114,7 @@ void JiraFreeSnapshot(JiraSnapshot *snapshot);
 BOOL JiraParsePage(const char *json,size_t length,JiraSnapshot *snapshot,int *total,int *start);
 BOOL JiraParsePageFiltered(const char *json,size_t length,JiraSnapshot *snapshot,int *total,int *start,const wchar_t *excluded_emails);
 BOOL JiraParseTransitions(const char *json,size_t length,JiraTransitions *transitions);
+void JiraNormalizeStatusName(wchar_t name[128],const wchar_t *id);
 BOOL JiraParseComments(const char *json,size_t length,JiraComments *comments,int *total,int *start);
 BOOL JiraCheckHttpStatus(JiraConnection *client,DWORD status);
 #endif

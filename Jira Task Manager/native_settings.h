@@ -13,6 +13,12 @@
 #define IDC_SETTINGS_FOLDER_TITLE 283
 #define IDC_SETTINGS_FOLDER_HINT 284
 #define IDC_SETTINGS_FOLDER_BINDINGS 285
+#define IDC_SETTINGS_APPEARANCE 286
+#define IDC_SETTINGS_LANGUAGE_LABEL 287
+#define IDC_SETTINGS_LANGUAGE 288
+#define IDC_SETTINGS_FONT_SIZE_LABEL 289
+#define IDC_SETTINGS_FONT_SIZE 290
+enum { GENERAL_APPEARANCE_HEIGHT=86 };
 #define SETTINGS_UPDATE_ATTENTION_TIMER 6
 #define SETTINGS_FOLDER_PREVIEW_TIMER 7
 #define SETTINGS_HEIGHT_DIP 468 /* Client height, excluding the native caption/frame. */
@@ -75,9 +81,26 @@ static void UpdateSettingsCheckboxThemes(void)
     SetWindowTheme(s_general,g_dark?L"DarkMode_Explorer":L"Explorer",NULL);
     SetWindowTheme(SettingsItem(IDC_SETTINGS_FOLDER_ROOT),g_dark?L"DarkMode_CFD":L"Explorer",NULL);
     SetWindowTheme(SettingsItem(IDC_SETTINGS_WORKDAY),g_dark?L"DarkMode_CFD":L"Explorer",NULL);
+    SetWindowTheme(SettingsItem(IDC_SETTINGS_LANGUAGE),g_dark?L"DarkMode_CFD":L"Explorer",NULL);
+    SetWindowTheme(SettingsItem(IDC_SETTINGS_FONT_SIZE),g_dark?L"DarkMode_CFD":L"Explorer",NULL);
 }
 static void LayoutNotificationPage(void);
 static void LayoutGeneralPage(void);
+
+static int SettingsComboSelection(int id,int fallback)
+{
+    LRESULT selection=SendMessageW(SettingsItem(id),CB_GETCURSEL,0,0);
+    return selection==0||selection==1?(int)selection:fallback;
+}
+
+static void SetSettingsFontSizeOptions(int selection)
+{
+    HWND font_size=SettingsItem(IDC_SETTINGS_FONT_SIZE);
+    SendMessageW(font_size,CB_RESETCONTENT,0,0);
+    SendMessageW(font_size,CB_ADDSTRING,0,(LPARAM)(g_russian?L"Обычный":L"Regular"));
+    SendMessageW(font_size,CB_ADDSTRING,0,(LPARAM)(g_russian?L"Крупный":L"Large"));
+    SendMessageW(font_size,CB_SETCURSEL,selection,0);
+}
 static void UpdateExclusionScrollBar(void);
 static BOOL s_busy,s_connected;
 static BOOL s_reload_tasks;
@@ -102,7 +125,42 @@ static BOOL s_original_startup;
 static BOOL s_original_task_alerts,s_original_comment_alerts,s_original_status_alerts,s_original_tab_counts,s_preferences_saved;
 static BOOL s_original_all_tab,s_original_done_tab;
 static BOOL s_defaults_staged;
+static BOOL s_original_russian;
+static int s_original_density;
 static int s_hidden_tab_fallback=-1;
+
+static void ReadSavedAppearance(BOOL *russian,int *density)
+{
+    *russian=s_window?s_original_russian:g_russian;
+    *density=s_window?s_original_density:g_density;
+}
+
+static void ApplySettingsAppearance(BOOL russian,int density)
+{
+    BOOL language_changed=g_russian!=russian;
+    g_russian=russian;
+    ApplyInterfaceDensity(density);
+    if(!language_changed)return;
+    UpdateLanguage();
+    ApplyWidgetHistoryAppearance();
+    CompletionRefreshEditors();
+    RECT client;GetClientRect(g_window,&client);LayoutControls(client.right,client.bottom);
+}
+
+static BOOL SaveSettingsAppearance(BOOL russian,int density)
+{
+    if(russian!=s_original_russian&&
+       !WritePrivateProfileStringW(L"Interface",L"Russian",russian?L"1":L"0",g_settings_path))return FALSE;
+    if(density!=s_original_density&&
+       !WritePrivateProfileStringW(L"Interface",L"InterfaceSize",density?L"1":L"0",g_settings_path)){
+        if(russian!=s_original_russian)
+            WritePrivateProfileStringW(L"Interface",L"Russian",s_original_russian?L"1":L"0",g_settings_path);
+        return FALSE;
+    }
+    s_original_russian=russian;
+    s_original_density=density;
+    return TRUE;
+}
 static void RefreshSettingsPreview(void){
     int previous_tab=g_tab;
     if((!g_show_all_tab&&g_tab==0)||(!g_show_done_tab&&g_tab==2))g_tab=1;
@@ -132,6 +190,8 @@ static BOOL UpdateSettingsDirty(void){
     GetWindowTextW(SettingsItem(252),exclusions,_countof(exclusions));
     GetWindowTextW(SettingsItem(IDC_SETTINGS_FOLDER_ROOT),root,_countof(root));
     return (SendMessageW(SettingsItem(270),BM_GETCHECK,0,0)==BST_CHECKED)!=g_pause_when_locked||
+        SettingsComboSelection(IDC_SETTINGS_LANGUAGE,g_russian)!=s_original_russian||
+        SettingsComboSelection(IDC_SETTINGS_FONT_SIZE,g_density)!=s_original_density||
         ReadWorkdayDuration(SettingsItem(IDC_SETTINGS_WORKDAY))!=g_workday_default_minutes||
         (SendMessageW(SettingsItem(IDC_SETTINGS_WORKDAY_PERCENT),BM_GETCHECK,0,0)==BST_CHECKED)!=g_bar_time||
         (SendMessageW(SettingsItem(IDC_SETTINGS_DESKTOP_WIDGET),BM_GETCHECK,0,0)==BST_CHECKED)!=g_desktop_widget_enabled||
@@ -291,13 +351,19 @@ static void LayoutGeneralPage(void)
     laying_out=TRUE;
     RECT client;
     GetClientRect(s_general,&client);
-    int content=S(461),limit=max(0,content-client.bottom);
+    int content=S(GENERAL_APPEARANCE_HEIGHT+461),limit=max(0,content-client.bottom);
     s_general_scroll=max(0,min(s_general_scroll,limit));
     SCROLLINFO info={sizeof(info),SIF_RANGE|SIF_PAGE|SIF_POS,0,content-1,(UINT)client.bottom,s_general_scroll,0};
     SetScrollInfo(s_general,SB_VERT,&info,TRUE);
     GetClientRect(s_general,&client);
     int offset=MulDiv(s_general_scroll,96,g_dpi),width=MulDiv(client.right,96,g_dpi)-24;
     int x=12,half=(width-12)/2,bindings_width=SettingsTextWidthDip(IDC_SETTINGS_FOLDER_BINDINGS,s_font)+4;
+    PlaceSettings(IDC_SETTINGS_APPEARANCE,x,8-offset,width,18);
+    PlaceSettings(IDC_SETTINGS_LANGUAGE_LABEL,x,32-offset,half,17);
+    PlaceSettings(IDC_SETTINGS_FONT_SIZE_LABEL,x+half+12,32-offset,width-half-12,17);
+    PlaceSettings(IDC_SETTINGS_LANGUAGE,x,51-offset,half,100);
+    PlaceSettings(IDC_SETTINGS_FONT_SIZE,x+half+12,51-offset,width-half-12,100);
+    offset-=GENERAL_APPEARANCE_HEIGHT;
     const struct {int id,x,y,w,h;} fields[]={
         {IDC_SETTINGS_WORKDAY_SECTION,x,8,width,18},
         {IDC_SETTINGS_WORKDAY_LABEL,x,32,width-76,24},{IDC_SETTINGS_WORKDAY,x+width-60,32,60,24},
@@ -353,14 +419,14 @@ static LRESULT CALLBACK SettingsPageProcedure(HWND window,UINT message,WPARAM wp
     }
     if(message==WM_MOUSEWHEEL){*scroll-=MulDiv(GET_WHEEL_DELTA_WPARAM(wp),S(48),WHEEL_DELTA);layout();return 0;}
     if(message==WM_SIZE){if(window==s_general||window==s_notifications)layout();return 0;}
-    if(message==WM_COMMAND||message==WM_HSCROLL||message==WM_CTLCOLORSTATIC||message==WM_CTLCOLOREDIT||message==WM_DRAWITEM)
+    if(message==WM_COMMAND||message==WM_HSCROLL||message==WM_CTLCOLORSTATIC||message==WM_CTLCOLOREDIT||message==WM_CTLCOLORLISTBOX||message==WM_DRAWITEM)
         return SendMessageW(s_window,message,wp,lp);
     if(message==WM_ERASEBKGND){RECT client;GetClientRect(window,&client);FillRect((HDC)wp,&client,g_window_brush);return 1;}
     if(general&&message==WM_PAINT){
         PAINTSTRUCT paint;
         HDC dc=BeginPaint(window,&paint);
         RECT area;GetClientRect(window,&area);
-        int dividers[]={110,194,339};
+        int dividers[]={GENERAL_APPEARANCE_HEIGHT,GENERAL_APPEARANCE_HEIGHT+110,GENERAL_APPEARANCE_HEIGHT+194,GENERAL_APPEARANCE_HEIGHT+339};
         for(int i=0;i<_countof(dividers);i++){
             int y=S(dividers[i])-s_general_scroll;
             WidgetFill(dc,(RECT){S(12),y,area.right-S(12),y+1},BorderColor());
@@ -509,6 +575,10 @@ static void UpdateSettingsLanguage(void)
     SetWindowTextW(SettingsItem(IDC_SETTINGS_FOLDER_BROWSE),g_russian?L"Выбрать…":L"Browse…");
     SetWindowTextW(SettingsItem(IDC_SETTINGS_FOLDER_HINT),FolderDiscoveryHint());
     SetWindowTextW(SettingsItem(IDC_SETTINGS_FOLDER_BINDINGS),g_russian?L"Управлять привязками…":L"Manage folder links…");
+    SetWindowTextW(SettingsItem(IDC_SETTINGS_APPEARANCE),g_russian?L"Интерфейс":L"Appearance");
+    SetWindowTextW(SettingsItem(IDC_SETTINGS_LANGUAGE_LABEL),g_russian?L"Язык":L"Language");
+    SetWindowTextW(SettingsItem(IDC_SETTINGS_FONT_SIZE_LABEL),g_russian?L"Размер шрифта":L"Font size");
+    SetSettingsFontSizeOptions(SettingsComboSelection(IDC_SETTINGS_FONT_SIZE,g_density));
     SetFolderDiscoveryCue();
     SetWindowTextW(GetDlgItem(s_window,216),g_russian?L"Аккаунт Jira":L"Jira account");
     if(!g_snapshot.account[0])SetWindowTextW(GetDlgItem(s_window,217),g_russian?L"Подключён":L"Connected");
@@ -561,6 +631,9 @@ static void ResetSettingsDraft(void)
     SetWindowTextW(SettingsItem(252),NATIVE_EXCLUDED_EMAILS_DEFAULT);
     SetWindowTextW(SettingsItem(IDC_SETTINGS_WORKDAY),L"09:00");
     SetWindowTextW(SettingsItem(IDC_SETTINGS_FOLDER_ROOT),L"");
+    SendMessageW(SettingsItem(IDC_SETTINGS_LANGUAGE),CB_SETCURSEL,s_original_russian,0);
+    SendMessageW(SettingsItem(IDC_SETTINGS_FONT_SIZE),CB_SETCURSEL,s_original_density,0);
+    ApplySettingsAppearance(s_original_russian,s_original_density);
     s_initializing=initializing;s_preferences_saved=FALSE;s_defaults_staged=TRUE;
     UpdateExclusionScrollBar();UpdateSettingsLanguage();
     SetWindowTextW(s_note,g_russian?L"Значения по умолчанию. Нажмите «Сохранить» или «Отмена».":L"Default values staged. Choose Save to apply or Cancel to discard.");
@@ -596,6 +669,8 @@ static BOOL SaveNativePreferences(void)
     BOOL startup=SendMessageW(SettingsItem(214),BM_GETCHECK,0,0)==BST_CHECKED;
     BOOL desktop_widget=SendMessageW(SettingsItem(IDC_SETTINGS_DESKTOP_WIDGET),BM_GETCHECK,0,0)==BST_CHECKED;
     BOOL workday_percent=SendMessageW(SettingsItem(IDC_SETTINGS_WORKDAY_PERCENT),BM_GETCHECK,0,0)==BST_CHECKED;
+    BOOL russian=SettingsComboSelection(IDC_SETTINGS_LANGUAGE,g_russian);
+    int density=SettingsComboSelection(IDC_SETTINGS_FONT_SIZE,g_density);
     if(startup!=NativeStartupEnabled()&&!SetNativeStartup(startup)){SettingsTab(3);SetWindowTextW(s_note,g_russian?L"Не удалось сохранить автозапуск Native.":L"Could not save Native startup preference.");return FALSE;}
     if(!WritePrivateProfileStringW(L"Jira",L"RefreshMinutes",interval,g_settings_path)||!WritePrivateProfileStringW(L"Jira",L"TrayTaskCount",tray,g_settings_path)||
         !NativeRememberRemovedExclusions(g_settings_path,g_notifications.excluded,preferences.excluded)||!NativeNotificationsSave(g_settings_path,&preferences)||
@@ -606,7 +681,8 @@ static BOOL SaveNativePreferences(void)
         !WritePrivateProfileStringW(L"Interface",L"ShowDoneTab",SendMessageW(SettingsItem(246),BM_GETCHECK,0,0)==BST_CHECKED?L"1":L"0",g_settings_path)||
         !WritePrivateProfileStringW(L"Interface",L"DesktopWidget",desktop_widget?L"1":L"0",g_settings_path)||
         !WritePrivateProfileStringW(L"Timer",L"Format",workday_percent?L"2":L"0",g_settings_path)||
-        !WritePrivateProfileStringW(L"Timer",L"WorkdayMinutes",workday,g_settings_path)||!SaveFolderDiscoveryRoot(root)){
+        !WritePrivateProfileStringW(L"Timer",L"WorkdayMinutes",workday,g_settings_path)||!SaveFolderDiscoveryRoot(root)||
+        !SaveSettingsAppearance(russian,density)){
         SettingsTab(0);SetWindowTextW(s_note,g_russian?L"Не удалось сохранить настройки. Проверьте доступ к папке.":L"Could not save settings. Check folder access.");return FALSE;
     }
     if(wcscmp(g_notifications.excluded,preferences.excluded)&&g_image_viewer&&IsWindow(g_image_viewer))DestroyWindow(g_image_viewer);
@@ -646,6 +722,7 @@ static BOOL SaveNativePreferences(void)
     BOOL schedule_changed=g_pause_when_locked!=pause||g_refresh_minutes!=minutes;
     g_pause_when_locked=pause;g_refresh_minutes=minutes;g_tray_task_count=count;
     if(schedule_changed){RefreshPresenceChanged();g_auto_was_allowed=NativeAutoRefreshAllowed(g_pause_when_locked,&g_refresh_presence);ResetAutomaticRefresh(FALSE);}
+    ApplySettingsAppearance(russian,density);
     RefreshTaskList();UpdateTooltips();return TRUE;
 }
 static void QueueSettingsTaskRefresh(void)
@@ -661,7 +738,7 @@ static void SettingsSaveComplete(void)
 }
 static void FreezeSettings(BOOL freeze)
 {
-    int ids[]={IDOK,210,211,212,213,214,215,224,225,246,267,270,274,IDC_SETTINGS_DESKTOP_WIDGET,IDC_SETTINGS_WORKDAY,IDC_SETTINGS_WORKDAY_PERCENT};for(int i=0;i<_countof(ids);i++)EnableWindow(SettingsItem(ids[i]),!freeze);
+    int ids[]={IDOK,210,211,212,213,214,215,224,225,246,267,270,274,IDC_SETTINGS_DESKTOP_WIDGET,IDC_SETTINGS_WORKDAY,IDC_SETTINGS_WORKDAY_PERCENT,IDC_SETTINGS_LANGUAGE,IDC_SETTINGS_FONT_SIZE};for(int i=0;i<_countof(ids);i++)EnableWindow(SettingsItem(ids[i]),!freeze);
     for(int id=250;id<=252;id++)EnableWindow(SettingsItem(id),!freeze);
     EnableWindow(SettingsItem(261),!freeze);
     EnableWindow(SettingsItem(IDC_SETTINGS_FOLDER_BINDINGS),!freeze);
@@ -717,6 +794,7 @@ static LRESULT CALLBACK SettingsProcedure(HWND window,UINT message,WPARAM wp,LPA
         s_window=window;s_url=NULL;s_initializing=TRUE;memset(s_counts,0,sizeof(s_counts));s_busy=s_replacing_token=s_reload_tasks=FALSE;s_hover=NULL;s_has_account=s_connected=JiraHasAccount();
         s_original_task_alerts=g_notifications.tasks;s_original_comment_alerts=g_notifications.comments;s_original_status_alerts=g_notifications.statuses;s_original_tab_counts=g_show_tab_task_counts;s_preferences_saved=FALSE;
         s_original_all_tab=g_show_all_tab;s_original_done_tab=g_show_done_tab;s_hidden_tab_fallback=-1;s_defaults_staged=FALSE;
+        s_original_russian=g_russian;s_original_density=g_density;
         s_font=CreateFontW(-S(12),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Segoe UI");
         s_small=CreateFontW(-S(10),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Segoe UI");
         s_bold=CreateFontW(-S(12),0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Segoe UI Semibold");
@@ -770,6 +848,15 @@ static LRESULT CALLBACK SettingsProcedure(HWND window,UINT message,WPARAM wp,LPA
         SendMessageW(SettingsItem(270),BM_SETCHECK,g_pause_when_locked?BST_CHECKED:BST_UNCHECKED,0);
         UpdateSettingsRefreshReadout();
         /* LayoutSettings positions these controls. Creation order sets keyboard order. */
+        SettingsControl(L"STATIC",g_russian?L"Интерфейс":L"Appearance",SS_CENTERIMAGE,0,0,0,0,IDC_SETTINGS_APPEARANCE,3);
+        SettingsControl(L"STATIC",g_russian?L"Язык":L"Language",SS_CENTERIMAGE,0,0,0,0,IDC_SETTINGS_LANGUAGE_LABEL,3);
+        HWND language=SettingsControl(L"COMBOBOX",L"",WS_TABSTOP|CBS_DROPDOWNLIST,0,0,0,0,IDC_SETTINGS_LANGUAGE,3);
+        SendMessageW(language,CB_ADDSTRING,0,(LPARAM)L"English");
+        SendMessageW(language,CB_ADDSTRING,0,(LPARAM)L"Русский");
+        SendMessageW(language,CB_SETCURSEL,g_russian,0);
+        SettingsControl(L"STATIC",g_russian?L"Размер шрифта":L"Font size",SS_CENTERIMAGE,0,0,0,0,IDC_SETTINGS_FONT_SIZE_LABEL,3);
+        SettingsControl(L"COMBOBOX",L"",WS_TABSTOP|CBS_DROPDOWNLIST,0,0,0,0,IDC_SETTINGS_FONT_SIZE,3);
+        SetSettingsFontSizeOptions(g_density);
         SettingsControl(L"STATIC",g_russian?L"Рабочий день":L"Workday",SS_CENTERIMAGE,0,0,0,0,IDC_SETTINGS_WORKDAY_SECTION,3);
         SettingsControl(L"STATIC",g_russian?L"Длительность по умолчанию":L"Default workday length",SS_CENTERIMAGE,0,0,0,0,IDC_SETTINGS_WORKDAY_LABEL,3);
         wchar_t workday_text[16];swprintf(workday_text,_countof(workday_text),L"%02u:%02u",g_workday_default_minutes/60,g_workday_default_minutes%60);
@@ -823,7 +910,7 @@ static LRESULT CALLBACK SettingsProcedure(HWND window,UINT message,WPARAM wp,LPA
         SettingsControl(L"BUTTON",g_russian?L"Сохранить":L"Save",WS_TABSTOP|BS_OWNERDRAW,349,392,85,28,IDOK,-1);
         int small_ids[]={216,219,223,227,228,229,231,264,265,266,268,269,271,IDC_SETTINGS_WORKDAY_HINT,IDC_SETTINGS_FOLDER_HINT};for(int i=0;i<_countof(small_ids);i++)SendMessageW(SettingsItem(small_ids[i]),WM_SETFONT,(WPARAM)s_small,TRUE);
         SendMessageW(GetDlgItem(window,230),WM_SETFONT,(WPARAM)s_title,TRUE);
-        int section_ids[]={232,236,IDC_SETTINGS_WORKDAY_SECTION,248,247,IDC_SETTINGS_FOLDER_TITLE};
+        int section_ids[]={232,236,IDC_SETTINGS_APPEARANCE,IDC_SETTINGS_WORKDAY_SECTION,248,247,IDC_SETTINGS_FOLDER_TITLE};
         for(int i=0;i<_countof(section_ids);i++)SendMessageW(SettingsItem(section_ids[i]),WM_SETFONT,(WPARAM)s_bold,TRUE);
         for(HWND child=GetWindow(window,GW_CHILD);child;child=GetWindow(child,GW_HWNDNEXT)){
             wchar_t name[32];GetClassNameW(child,name,32);
@@ -842,6 +929,14 @@ static LRESULT CALLBACK SettingsProcedure(HWND window,UINT message,WPARAM wp,LPA
         if((HWND)lp==s_interval){SendMessageW(s_interval,TBM_SETPOS,TRUE,SettingsRefreshMinutes());UpdateSettingsRefreshReadout();return 0;}
         if((HWND)lp==SettingsItem(213)){UpdateSettingsTrayReadout();return 0;}break;
     case WM_COMMAND:
+        if(LOWORD(wp)==IDC_SETTINGS_LANGUAGE||LOWORD(wp)==IDC_SETTINGS_FONT_SIZE){
+            HWND combo=SettingsItem(LOWORD(wp));
+            if(!s_initializing&&!s_busy&&IsWindowEnabled(combo)&&
+               (HIWORD(wp)==CBN_CLOSEUP||(HIWORD(wp)==CBN_SELCHANGE&&!SendMessageW(combo,CB_GETDROPPEDSTATE,0,0))))
+                ApplySettingsAppearance(SettingsComboSelection(IDC_SETTINGS_LANGUAGE,g_russian),
+                    SettingsComboSelection(IDC_SETTINGS_FONT_SIZE,g_density));
+            return 0;
+        }
         if(LOWORD(wp)==267){
             if(s_busy||g_jira_busy||UpdateUiBusy()||g_update_handoff||!IsWindowEnabled(SettingsItem(267))){
                 SetWindowTextW(s_note,g_russian?L"Дождитесь завершения текущей операции.":L"Wait for the current operation to finish.");return 0;
@@ -972,6 +1067,10 @@ static LRESULT CALLBACK SettingsProcedure(HWND window,UINT message,WPARAM wp,LPA
             RefreshSettingsPreview();
         }
         SetWindowTextW(s_token,L"");s_window=NULL;s_general=NULL;s_notifications=NULL;DeleteObject(s_font);DeleteObject(s_small);DeleteObject(s_bold);DeleteObject(s_title);DeleteObject(s_link_underline);s_link_underline=NULL;
+        if(InterlockedCompareExchange(&g_jira_closing,0,0)){
+            g_russian=s_original_russian;
+            g_density=s_original_density;
+        }else ApplySettingsAppearance(s_original_russian,s_original_density);
         QueueSettingsTaskRefresh();
         return 0;
     case WM_TIMER:
@@ -986,9 +1085,9 @@ static LRESULT CALLBACK SettingsProcedure(HWND window,UINT message,WPARAM wp,LPA
             InvalidateRect(SettingsItem(242),NULL,FALSE);return 0;
         }
         break;
-    case WM_CTLCOLORSTATIC:case WM_CTLCOLOREDIT:{
+    case WM_CTLCOLORSTATIC:case WM_CTLCOLOREDIT:case WM_CTLCOLORLISTBOX:{
         HDC dc=(HDC)wp;int id=GetDlgCtrlID((HWND)lp);BOOL muted=id==209||id==216||id==219||id==223||(id>=227&&id<=229)||id==231||id==239||id==241||id==255||(id>=264&&id<=266)||id==268||id==269||id==271||id==IDC_SETTINGS_WORKDAY_HINT||id==IDC_SETTINGS_FOLDER_HINT;
-        BOOL input=message==WM_CTLCOLOREDIT;SetTextColor(dc,muted?MutedColor():TextColor());SetBkColor(dc,input?PanelColor():WindowColor());return (LRESULT)(input?g_panel_brush:g_window_brush);
+        BOOL input=message!=WM_CTLCOLORSTATIC;SetTextColor(dc,muted?MutedColor():TextColor());SetBkColor(dc,input?PanelColor():WindowColor());return (LRESULT)(input?g_panel_brush:g_window_brush);
     }
     case WM_ERASEBKGND:{RECT r;GetClientRect(window,&r);FillRect((HDC)wp,&r,g_window_brush);return 1;}
     case WM_PRINTCLIENT:return SendMessageW(window,WM_PAINT,wp,lp);

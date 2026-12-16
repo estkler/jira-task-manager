@@ -19,6 +19,11 @@ static BOOL GeneralHiddenShow(HWND window,int command){
 static BOOL visible(HWND window){return (GetWindowLongPtrW(window,GWL_STYLE)&WS_VISIBLE)!=0;}
 static RECT relative(HWND window,HWND parent){RECT r;assert(GetWindowRect(window,&r));MapWindowPoints(NULL,parent,(POINT*)&r,2);return r;}
 static void named(HWND window,const wchar_t *expected){wchar_t caption[256];GetWindowTextW(window,caption,256);assert(!wcscmp(caption,expected)&&"Visible app name must stay Jira Tasklet on every surface and language switch");}
+static void select_appearance(int id,int selection){
+    HWND combo=SettingsItem(id);
+    assert(SendMessageW(combo,CB_SETCURSEL,selection,0)==selection);
+    SendMessageW(GetParent(combo),WM_COMMAND,MAKEWPARAM(id,CBN_SELCHANGE),(LPARAM)combo);
+}
 static void readable(HWND window){
     assert(window);wchar_t text[128];GetWindowTextW(window,text,128);RECT client;GetClientRect(window,&client);
     HDC dc=GetDC(window);HGDIOBJ old=SelectObject(dc,(HFONT)SendMessageW(window,WM_GETFONT,0,0));SIZE size;
@@ -55,13 +60,13 @@ static void layout_contract(HWND settings){
     }
     SettingsTab(3);assert(!visible(s_interval)&&visible(s_general)&&visible(SettingsItem(214))&&visible(SettingsItem(213))&&!visible(s_notifications));
     assert(visible(SettingsItem(277))&&"The General page must expose the regular workday length");
-    const int tab_sequence[]={201,277,280,224,225,246,214,275,213,IDC_SETTINGS_FOLDER_ROOT,IDC_SETTINGS_FOLDER_BROWSE,IDC_SETTINGS_FOLDER_BINDINGS,267,IDCANCEL,IDOK};
+    const int tab_sequence[]={201,IDC_SETTINGS_LANGUAGE,IDC_SETTINGS_FONT_SIZE,277,280,224,225,246,214,275,213,IDC_SETTINGS_FOLDER_ROOT,IDC_SETTINGS_FOLDER_BROWSE,IDC_SETTINGS_FOLDER_BINDINGS,267,IDCANCEL,IDOK};
     for(int i=1;i<_countof(tab_sequence);i++){
         HWND next=GetNextDlgTabItem(settings,SettingsItem(tab_sequence[i-1]),FALSE);
         if(next!=SettingsItem(tab_sequence[i]))fprintf(stderr,"Keyboard order from %d: got %d, expected %d\n",tab_sequence[i-1],GetDlgCtrlID(next),tab_sequence[i]);
         assert(next==SettingsItem(tab_sequence[i])&&"General keyboard navigation must follow its visible top-to-bottom order");
     }
-    int ids[]={278,277,279,248,224,225,247,214,275,222,213,264,IDC_SETTINGS_FOLDER_TITLE,IDC_SETTINGS_FOLDER_ROOT,IDC_SETTINGS_FOLDER_HINT,IDC_SETTINGS_FOLDER_BINDINGS};RECT prior={0};
+    int ids[]={IDC_SETTINGS_APPEARANCE,IDC_SETTINGS_LANGUAGE_LABEL,IDC_SETTINGS_LANGUAGE,278,277,279,248,224,225,247,214,275,222,213,264,IDC_SETTINGS_FOLDER_TITLE,IDC_SETTINGS_FOLDER_ROOT,IDC_SETTINGS_FOLDER_HINT,IDC_SETTINGS_FOLDER_BINDINGS};RECT prior={0};
     for(int i=0;i<_countof(ids);i++){
         HWND item=SettingsItem(ids[i]);assert(item&&visible(item));RECT bounds=relative(item,settings);
         int left_limit=S(ids[i]==264?14:26),right_limit=S(SETTINGS_WIDTH_DIP-26);
@@ -75,6 +80,8 @@ static void layout_contract(HWND settings){
     assert(workday_label.right<=workday.left&&workday_label.top==workday.top&&workday_label.bottom==workday.bottom);
     RECT all=relative(SettingsItem(225),settings),done=relative(SettingsItem(246),settings);
     assert(all.right<=done.left&&all.top==done.top&&all.bottom==done.bottom);
+    RECT language=relative(SettingsItem(IDC_SETTINGS_LANGUAGE),settings),font_size=relative(SettingsItem(IDC_SETTINGS_FONT_SIZE),settings);
+    assert(language.top==font_size.top&&language.bottom==font_size.bottom&&language.right<font_size.left);
     named(SettingsItem(278),g_russian?L"Рабочий день":L"Workday");
     named(SettingsItem(280),g_russian?L"Показывать таймер в процентах":L"Show the timer as a percentage");
     named(SettingsItem(275),g_russian?L"Показывать виджет с уведомлениями":L"Show desktop notification widget");
@@ -176,6 +183,9 @@ int main(int argc,char **argv){
         assert(WritePrivateProfileStringW(L"Jira",L"TrayTaskCount",L"20",g_settings_path));
         assert(WritePrivateProfileStringW(L"Timer",L"WorkdayMinutes",NULL,g_settings_path));
         assert(WritePrivateProfileStringW(L"Timer",L"Format",NULL,g_settings_path));
+        assert(WritePrivateProfileStringW(L"Interface",L"Russian",language?L"1":L"0",g_settings_path));
+        assert(WritePrivateProfileStringW(L"Interface",L"InterfaceSize",density?L"1":L"0",g_settings_path));
+        assert(WritePrivateProfileStringW(L"Interface",L"Dark",dark?L"1":L"0",g_settings_path));
         assert(WritePrivateProfileStringW(L"Interface",L"DesktopWidget",NULL,g_settings_path));LoadSettings();
         HWND settings=CreateWindowW(cls.lpszClassName,L"",WS_POPUP,30000,30000,S(SETTINGS_WIDTH_DIP),S(SETTINGS_HEIGHT_DIP),g_window,NULL,g_instance,NULL);assert(settings);
         if(argc>1&&!strcmp(argv[1],"slider"))tray_contract(settings);
@@ -185,8 +195,33 @@ int main(int argc,char **argv){
         assert(SendMessageW(SettingsItem(275),BM_GETCHECK,0,0)==BST_CHECKED);
         assert(SendMessageW(SettingsItem(280),BM_GETCHECK,0,0)==BST_CHECKED);
         SendMessageW(SettingsItem(275),BM_SETCHECK,BST_UNCHECKED,0);
+        assert(SettingsComboSelection(IDC_SETTINGS_LANGUAGE,-1)==language&&SettingsComboSelection(IDC_SETTINGS_FONT_SIZE,-1)==density);
+        SettingsTab(3);UpdateFonts();
+        LOGFONTW before,after;
+        assert(GetObjectW(g_font,sizeof(before),&before));
+        select_appearance(IDC_SETTINGS_LANGUAGE,!language);
+        assert(UpdateSettingsDirty()&&g_russian==!language&&g_density==density);
+        named(settings,g_russian?L"Jira Tasklet · Настройки":L"Jira Tasklet · Settings");
+        named(g_window,g_russian?L"Jira Tasklet — Входящие":L"Jira Tasklet — Incoming");
+        SendMessageW(SettingsItem(IDC_SETTINGS_FONT_SIZE),WM_KEYDOWN,density?VK_UP:VK_DOWN,0);
+        assert(UpdateSettingsDirty()&&g_density==!density);
+        assert(GetObjectW(g_font,sizeof(after),&after)&&before.lfHeight!=after.lfHeight);
+        assert(SaveSettings()&&"An unrelated timer or theme save must leave appearance as a preview");
+        assert(GetPrivateProfileIntW(L"Interface",L"Russian",2,g_settings_path)==(UINT)language);
+        assert(GetPrivateProfileIntW(L"Interface",L"InterfaceSize",2,g_settings_path)==(UINT)density);
         assert(SaveNativePreferences()&&GetPrivateProfileIntW(L"Interface",L"DesktopWidget",1,g_settings_path)==0);
-        DestroyWindow(settings);
+        assert(g_russian==!language&&g_density==!density&&!UpdateSettingsDirty());
+        named(settings,g_russian?L"Jira Tasklet · Настройки":L"Jira Tasklet · Settings");
+        assert(GetPrivateProfileIntW(L"Interface",L"Russian",2,g_settings_path)==(UINT)!language);
+        assert(GetPrivateProfileIntW(L"Interface",L"InterfaceSize",2,g_settings_path)==(UINT)!density);
+        select_appearance(IDC_SETTINGS_LANGUAGE,language);
+        select_appearance(IDC_SETTINGS_FONT_SIZE,density);
+        assert(g_russian==language&&g_density==density&&UpdateSettingsDirty());
+        SendMessageW(settings,WM_COMMAND,IDCANCEL,0);
+        assert(!IsWindow(settings));
+        assert(g_russian==!language&&g_density==!density);
+        named(g_window,g_russian?L"Jira Tasklet — Входящие":L"Jira Tasklet — Incoming");
+        assert(GetObjectW(g_font,sizeof(before),&before)&&before.lfHeight==after.lfHeight);
     }
     DestroyWindow(g_window);assert(DeleteFileW(g_settings_path));
     puts("General settings: scrolling, aligned fields, tray slider, drafts, persistence, busy guards and RU/EN/DPI/themes passed");return 0;

@@ -21,22 +21,26 @@ static void due_fields(void){
     }
 }
 static void localized_statuses(void){
-    const char *page="{\"startAt\":0,\"total\":2,\"issues\":["
+    const char *page="{\"startAt\":0,\"total\":4,\"issues\":["
         "{\"key\":\"A-1\",\"fields\":{\"summary\":\"Active\",\"status\":{\"id\":\"3\",\"name\":\"В работе\",\"statusCategory\":{\"key\":\"indeterminate\"}}}},"
-        "{\"key\":\"A-2\",\"fields\":{\"summary\":\"Custom\",\"status\":{\"id\":\"307\",\"name\":\"Загрузка проекта\",\"untranslatedName\":\"Upload project\",\"statusCategory\":{\"key\":\"indeterminate\"}}}}]}";
+        "{\"key\":\"A-2\",\"fields\":{\"summary\":\"Custom\",\"status\":{\"id\":\"307\",\"name\":\"Загрузка проекта\",\"untranslatedName\":\"Upload project\",\"statusCategory\":{\"key\":\"indeterminate\"}}}},"
+        "{\"key\":\"A-3\",\"fields\":{\"summary\":\"Closed\",\"status\":{\"id\":\"6\",\"name\":\"Закрыт\",\"untranslatedName\":\"Закрыт\",\"statusCategory\":{\"key\":\"done\"}}}},"
+        "{\"key\":\"A-4\",\"fields\":{\"summary\":\"Named in English\",\"status\":{\"id\":\"308\",\"name\":\"Awaiting Assets\",\"untranslatedName\":\"Ждёт материалов\",\"statusCategory\":{\"key\":\"indeterminate\"}}}}]}";
     JiraSnapshot snapshot={0};int total,start;
     assert(JiraParsePage(page,strlen(page),&snapshot,&total,&start));
     assert(!wcscmp(snapshot.items[0].status_name,L"In Progress"));
     assert(!wcscmp(snapshot.items[1].status_name,L"Upload project"));
+    assert(!wcscmp(snapshot.items[2].status_name,L"Closed")&&!wcscmp(snapshot.items[2].status_id,L"6"));
+    assert(!wcscmp(snapshot.items[3].status_name,L"Awaiting Assets"));
     JiraFreeSnapshot(&snapshot);
     const char *json="{\"transitions\":[{\"id\":\"19\",\"name\":\"Начать\",\"to\":{\"name\":\"В работе\"}},"
         "{\"id\":\"23\",\"name\":\"Передать\",\"to\":{\"name\":\"Передано\",\"untranslatedName\":\"Handoff to QA\"}},"
-        "{\"id\":\"29\",\"name\":\"Escalate\",\"to\":{\"name\":\"Требует решения\"}}]}";
+        "{\"id\":\"29\",\"name\":\"Escalate\",\"to\":{\"id\":\"409\",\"name\":\"Внутренний этап 2\"}}]}";
     JiraTransitions transitions;
     assert(JiraParseTransitions(json,strlen(json),&transitions)&&transitions.count==3);
     assert(!wcscmp(transitions.items[0].status_name,L"In Progress")&&!wcscmp(transitions.items[0].id,L"19"));
     assert(!wcscmp(transitions.items[1].status_name,L"Handoff to QA"));
-    assert(!wcscmp(transitions.items[2].status_name,L"Требует решения"));
+    assert(!wcscmp(transitions.items[2].status_name,L"Custom status #409")&&!wcscmp(transitions.items[2].status_id,L"409"));
 }
 int main(void){
     due_fields();

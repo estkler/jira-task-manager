@@ -81,7 +81,8 @@ int main(void)
     assert(OpenCompletionEditor(&transition,L"A-1",FALSE));assert(OpenCompletionEditor(&transition,L"A-1",FALSE));
     assert(g_completion_editors&&!g_completion_editors->next);CompletionEditor *editor=g_completion_editors;popup=editor->dialog.window;
     SetWindowTextW(GetDlgItem(popup,IDC_TRANSITION_COMMENT),L"Preserve this draft");SendMessageW(popup,WM_COMMAND,MAKEWPARAM(IDC_TRANSITION_RATING+4,BN_CLICKED),0);
-    WindowProcedure(g_window,WM_COMMAND,IDC_LANGUAGE,0);wchar_t caption[128];GetWindowTextW(GetDlgItem(popup,IDOK),caption,128);assert(!wcscmp(caption,L"Complete"));
+    g_russian=FALSE;UpdateLanguage();CompletionRefreshEditors();
+    wchar_t caption[128];GetWindowTextW(GetDlgItem(popup,IDOK),caption,128);assert(!wcscmp(caption,L"Complete"));
     GetWindowTextW(popup,completion_title,128);assert(!wcscmp(completion_title,L"Jira Tasklet · Complete task"));
     WindowProcedure(g_window,WM_COMMAND,IDC_THEME,0);WindowProcedure(g_window,WM_COMMAND,IDC_TAB_REPORTED,0);SetWindowTextW(g_search,L"another task");
     assert(IsWindow(popup)&&editor->dialog.selected_score==4&&!wcscmp(editor->dialog.key,L"A-1"));

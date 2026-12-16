@@ -171,8 +171,10 @@ static void StopTaskFolderShake(void)
     g_folder_shake_active=FALSE;
 }
 
-static BOOL SetTaskFolderUnavailable(TaskItem *task,BOOL unavailable)
+static BOOL SetTaskFolderAccess(TaskItem *task,DWORD error)
 {
+    BOOL unavailable=error!=ERROR_SUCCESS;
+    task->folder_error=error;
     if(task->folder_unavailable==unavailable)return FALSE;
     task->folder_unavailable=unavailable;
     task->folder_shake_started=0;
@@ -238,11 +240,45 @@ static BOOL TaskFolderPathSyntax(const wchar_t *path)
     return share&&share[1]&&share[1]!=L'\\';
 }
 
+static DWORD TaskFolderAccessError(const wchar_t *path)
+{
+    if(!TaskFolderPathSyntax(path))return ERROR_INVALID_NAME;
+    DWORD attrs=GetFileAttributesW(path);
+    if(attrs!=INVALID_FILE_ATTRIBUTES)return attrs&FILE_ATTRIBUTE_DIRECTORY?ERROR_SUCCESS:ERROR_DIRECTORY;
+    DWORD error=GetLastError();
+    if((error==ERROR_PATH_NOT_FOUND||error==ERROR_FILE_NOT_FOUND)&&path[1]==L':'){
+        wchar_t root[]={path[0],L':',L'\\',0};
+        if(GetDriveTypeW(root)==DRIVE_NO_ROOT_DIR)return ERROR_INVALID_DRIVE;
+    }
+    return error?error:ERROR_GEN_FAILURE;
+}
+
 static BOOL TaskFolderExists(const wchar_t *path)
 {
-    if(!TaskFolderPathSyntax(path))return FALSE;
-    DWORD attrs=GetFileAttributesW(path);
-    return attrs!=INVALID_FILE_ATTRIBUTES&&(attrs&FILE_ATTRIBUTE_DIRECTORY)!=0;
+    return TaskFolderAccessError(path)==ERROR_SUCCESS;
+}
+
+static const wchar_t *TaskFolderAccessHelp(DWORD error)
+{
+    switch(error){
+    case ERROR_FILE_NOT_FOUND:case ERROR_PATH_NOT_FOUND:
+        return g_russian?L"Папка не найдена. Если её перенесли или переименовали, выберите новый путь.":
+            L"Folder not found. If it was moved or renamed, choose its new location.";
+    case ERROR_ACCESS_DENIED:case ERROR_NETWORK_ACCESS_DENIED:case ERROR_LOGON_FAILURE:
+        return g_russian?L"Windows отказала в доступе к папке. Проверьте права доступа.":
+            L"Windows denied access to the folder. Check your permissions.";
+    case ERROR_INVALID_DRIVE:case ERROR_NOT_READY:case ERROR_DEVICE_NOT_CONNECTED:
+    case ERROR_BAD_NETPATH:case ERROR_BAD_NET_NAME:case ERROR_NETNAME_DELETED:
+    case ERROR_NETWORK_UNREACHABLE:case ERROR_CONNECTION_UNAVAIL:case ERROR_NOT_CONNECTED:
+        return g_russian?L"Диск или сетевая папка недоступны. Проверьте подключение.":
+            L"The drive or network share is unavailable. Check your connection.";
+    case ERROR_DIRECTORY:case ERROR_INVALID_NAME:
+        return g_russian?L"Путь не указывает на папку. Выберите папку заново.":
+            L"The path does not point to a folder. Choose a folder again.";
+    default:
+        return g_russian?L"Проверьте, открывается ли путь в Проводнике, или выберите другую папку.":
+            L"Check the path in File Explorer, or choose another folder.";
+    }
 }
 
 static wchar_t *FindDiscoveredTaskFolder(TaskItem *task);
@@ -271,7 +307,8 @@ enum { TASK_FOLDER_PROBE_INTERVAL_MS=5000,TASK_FOLDER_PROBE_CAP=64,TASK_FOLDER_W
 typedef struct {
     wchar_t key[80];
     wchar_t *path;
-    BOOL unavailable,urgent,needs_watch;
+    BOOL urgent,needs_watch;
+    DWORD error;
     ULONG revision;
     HANDLE watch;
 } TaskFolderProbeItem;
@@ -325,7 +362,7 @@ static DWORD WINAPI RunTaskFolderProbe(void *parameter)
     for(int i=0;i<probe->count;i++){
         TaskFolderProbeItem *item=&probe->items[i];
         if(item->needs_watch)item->watch=WatchTaskFolderParent(item->path);
-        item->unavailable=!TaskFolderExists(item->path);
+        item->error=TaskFolderAccessError(item->path);
     }
     if(!PostMessageW(probe->owner,WM_TASK_FOLDER_PROBED,0,(LPARAM)probe))FreeTaskFolderProbe(probe);
     return 0;
@@ -416,10 +453,11 @@ static void FinishTaskFolderProbe(TaskFolderProbe *probe)
            (g_task_folder_watch_count||SetTimer(g_window,TASK_FOLDER_WATCH_TIMER,TASK_FOLDER_WATCH_INTERVAL_MS,NULL))){
             task->folder_watch=item->watch;item->watch=NULL;g_task_folder_watch_count++;
         }
-        BOOL availability_changed=SetTaskFolderUnavailable(task,item->unavailable);
+        BOOL reason_changed=task->folder_error!=item->error;
+        BOOL availability_changed=SetTaskFolderAccess(task,item->error);
         changed|=availability_changed;
-        if(availability_changed||!task->folder_checked_at||item->urgent)status_indices[status_count++]=index;
-        if(availability_changed&&!item->unavailable&&g_folder_notice.window&&g_folder_notice.task==index)CloseTaskFolderNotice();
+        if(reason_changed||availability_changed||!task->folder_checked_at||item->urgent)status_indices[status_count++]=index;
+        if(availability_changed&&!item->error&&g_folder_notice.window&&g_folder_notice.task==index)CloseTaskFolderNotice();
         task->folder_checked_at=GetTickCount64();
     }
     FreeTaskFolderProbe(probe);
@@ -492,6 +530,7 @@ static BOOL SaveTaskFolder(const wchar_t *issue,const wchar_t *path)
     task->folder_loaded=TRUE;
     BOOL was_unavailable=task->folder_unavailable;
     task->folder_unavailable=FALSE;
+    task->folder_error=ERROR_SUCCESS;
     task->folder_shake_started=0;
     task->folder_recheck=copy!=NULL;
     task->folder_revision++;
@@ -516,18 +555,19 @@ static void OpenTaskFolder(int index)
     if(index<0||index>=g_task_count)return;
     TaskItem *task=&g_tasks[index];const wchar_t *path=TaskFolderPath(task);
     if(!path)return;
-    BOOL exists=TaskFolderExists(path);
-    BOOL availability_changed=SetTaskFolderUnavailable(task,!exists);
+    DWORD error=TaskFolderAccessError(path);
+    BOOL reason_changed=task->folder_error!=error;
+    BOOL availability_changed=SetTaskFolderAccess(task,error);
     BOOL first_check=!task->folder_checked_at||task->folder_recheck;
     task->folder_checked_at=GetTickCount64();
     task->folder_revision++;
     if(availability_changed)RefreshDesktopWidgetFolderWarning();
-    if(availability_changed||first_check)UpdateFolderBindingStatuses(&index,1,availability_changed);
+    if(reason_changed||availability_changed||first_check)UpdateFolderBindingStatuses(&index,1,availability_changed);
     CancelTaskListTip();InvalidateRect(g_list,NULL,FALSE);
-    if(exists&&(INT_PTR)ShellExecuteW(g_window,L"open",path,NULL,NULL,SW_SHOWNORMAL)>32)return;
-    const wchar_t *message=exists?
-        (g_russian?L"Не удалось открыть папку :(":L"Could not open the folder :("):
-        (g_russian?L"Не удалось найти папку :(":L"Could not find the folder :(");
+    if(!error&&(INT_PTR)ShellExecuteW(g_window,L"open",path,NULL,NULL,SW_SHOWNORMAL)>32)return;
+    const wchar_t *message=error==ERROR_FILE_NOT_FOUND||error==ERROR_PATH_NOT_FOUND?
+        (g_russian?L"Папка не найдена":L"Folder not found"):
+        (g_russian?L"Не удалось открыть папку":L"Could not open the folder");
     ShowTaskFolderNotice(index,message,path);
 }
 
