@@ -4,6 +4,7 @@
 static UINT command=2355;static BOOL dimmed_expected;static int warnings;
 static BOOL expect_reset_menu;
 static BOOL expect_folder_menu;
+static int expected_choice=-1;
 static void (*during_menu)(void);
 static wchar_t capture_directory[MAX_PATH];
 static BOOL check_title_font;
@@ -61,6 +62,10 @@ static LRESULT WINAPI DefaultWindowFixture(HWND window,UINT message,WPARAM wp,LP
 #undef SystemParametersInfoW
 
 static BOOL WINAPI MenuFixture(HMENU menu,UINT flags,int x,int y,int reserved,HWND owner,const RECT *rect){
+    if(expected_choice>=0){
+        assert(owner==g_window&&GetMenuItemCount(menu)==4&&GetMenuItemID(menu,0)==1&&GetMenuItemID(menu,1)==2);
+        int result=expected_choice;expected_choice=-1;return result;
+    }
     MENUITEMINFOW info={.cbSize=sizeof(info),.fMask=MIIM_DATA};
     if(expect_reset_menu){assert(GetMenuItemInfoW(menu,IDM_MARK_RESET_PINNED,FALSE,&info));return command;}
     if(expect_folder_menu){
@@ -339,6 +344,106 @@ static void TestTaskFolder(const wchar_t *directory)
     assert(SUCCEEDED(RevokeDragDrop(g_list)));OleUninitialize();
     free(g_tasks[index].local_note);g_tasks[index].local_note=NULL;g_tasks[index].latest_comment_id=NULL;
 }
+static void TestCompactFolderActions(void)
+{
+    int dpi=g_dpi,density=g_density;BOOL dark=g_dark;
+    HDC screen=GetDC(g_list),dc=CreateCompatibleDC(screen);
+    HBITMAP image=CreateCompatibleBitmap(screen,80,48);HGDIOBJ old=SelectObject(dc,image);
+    for(int scale=96;scale<=192;scale+=24)for(int mode=0;mode<2;mode++)for(int theme=0;theme<2;theme++){
+        g_dpi=scale;g_density=mode;g_dark=theme;
+        UpdateFonts();
+        for(int multiple=0;multiple<=1;multiple++){
+            RECT rect={0,0,D(multiple?FOLDER_CHOICE_WIDTH:FOLDER_ACTION_WIDTH),
+                D(multiple?FOLDER_CHOICE_HEIGHT:FOLDER_ACTION_HEIGHT)};
+            COLORREF background=theme?RGB(31,35,39):RGB(246,248,250);
+            SetDCBrushColor(dc,background);
+            FillRect(dc,&rect,GetStockObject(DC_BRUSH));
+            DrawFolderChoice(dc,rect,FALSE,FALSE,multiple,background);
+            int r=D(multiple?7:6),x=rect.right-r,y=rect.top+r;
+            assert(GetPixel(dc,D(5),D(2))==background&&"No surrounding pill");
+            assert(GetPixel(dc,D(4),rect.bottom/2)!=background&&"Folder remains visible");
+            assert(GetPixel(dc,x-r-1,y)==background&&"Separate the badge from the outline");
+            int pixels=0,sections=0;
+            BOOL previous_ink=FALSE;
+            for(int j=1;j<2*r-1;j++){
+                int before=pixels;
+                for(int i=x-r/2;i<x+r/2;i++){
+                    /* Exclude the antialiased rim, where the row shows through. */
+                    double dx=i+0.5-x,dy=j+0.5-y;
+                    if(dx*dx+dy*dy>(r-1)*(r-1))continue;
+                    int green=GetGValue(GetPixel(dc,i,j));
+                    pixels+=theme?green<150:green>150;
+                }
+                if(pixels>before&&!previous_ink)sections++;
+                previous_ink=pixels>before;
+            }
+            assert(pixels>=r);
+            if(multiple)assert(sections==2&&"The dot must remain distinct from the question mark hook");
+            else{
+                COLORREF ink=theme?RGB(24,30,36):RGB(255,255,255);
+                int arm=D(3)-1;
+                assert(GetPixel(dc,x,y-arm)==ink&&GetPixel(dc,x,y+arm)==ink);
+                assert(GetPixel(dc,x-arm,y)==ink&&GetPixel(dc,x+arm,y)==ink);
+            }
+        }
+    }
+    g_dpi=dpi;g_density=density;g_dark=dark;UpdateFonts();
+    SelectObject(dc,old);DeleteObject(image);DeleteDC(dc);ReleaseDC(g_list,screen);
+}
+static void TestInlineFolderChoice(const wchar_t *root)
+{
+    TaskItem *task=&g_tasks[TaskIndexAtRow(0)];
+    NameIndicatorLayout layout;
+    SendMessageW(g_list,WM_MOUSELEAVE,0,0);
+    assert(NameIndicatorsForRow(0,&layout)&&!layout.has_folder);
+    RECT row;ListView_GetItemRect(g_list,0,&row,LVIR_BOUNDS);
+    SendMessageW(g_list,WM_MOUSEMOVE,0,MAKELPARAM(12,(row.top+row.bottom)/2));
+    assert(NameIndicatorsForRow(0,&layout)&&layout.has_folder);
+    assert(layout.folder.right-layout.folder.left==D(FOLDER_ACTION_WIDTH));
+    assert(TaskFolderAtPoint((POINT){layout.folder.left+3,layout.folder.top+3})==TaskIndexAtRow(0));
+    assert(TaskFolderAtPoint((POINT){layout.folder.right-D(7),layout.folder.top+D(8)})==TaskIndexAtRow(0));
+    SendMessageW(g_list,WM_MOUSELEAVE,0,0);
+    FolderDiscoveryItem candidates[2]={{0}};
+    for(int i=0;i<2;i++)wcscpy_s(candidates[i].key,80,task->key);
+    wcscpy_s(candidates[0].name,MAX_PATH,L"First");wcscpy_s(candidates[1].name,MAX_PATH,L"Second");
+    FolderDiscovery scan={.count=2,.items=candidates,.complete=TRUE};wcscpy_s(scan.root,_countof(scan.root),root);
+    wchar_t path[MAX_PATH];assert(JoinDiscoveredFolder(root,L"Second",path,MAX_PATH)&&CreateDirectoryW(path,NULL));
+    g_folder_discovery=&scan;task->folder_loaded=FALSE;
+    task->latest_comment_id=L"123";task->local_note=DuplicateWide(L"note");
+    ListView_SetItemState(g_list,0,LVIS_SELECTED,LVIS_SELECTED);
+    assert(NameIndicatorsForRow(0,&layout)&&task->folder_ambiguous&&layout.has_folder);
+    assert(layout.folder.right-layout.folder.left>D(20)&&layout.folder.right<layout.comment.left&&layout.comment.right<layout.note.left);
+    assert(layout.quick_marks==3&&layout.note.right<layout.favorite.left&&layout.favorite.right==layout.pin.left);
+    int original_width=ListView_GetColumnWidth(g_list,2);
+    ListView_SetColumnWidth(g_list,2,D(180));
+    assert(NameIndicatorsForRow(0,&layout)&&layout.has_folder&&layout.folder.right-layout.folder.left==D(FOLDER_CHOICE_WIDTH));
+    assert(layout.folder.right<layout.comment.left&&layout.comment.right<layout.note.left);
+    LPARAM click=MAKELPARAM(layout.folder.right-D(7),layout.folder.top+D(8));
+    for(int choice=0;choice<=2;choice+=2){
+        expected_choice=choice;
+        SendMessageW(g_list,WM_LBUTTONDOWN,MK_LBUTTON,click);SendMessageW(g_list,WM_LBUTTONUP,0,click);
+        assert(expected_choice==-1);
+        if(!choice)assert(!task->folder_path&&task->folder_ambiguous);
+    }
+    assert(!task->folder_ambiguous&&task->folder_path&&!wcscmp(task->folder_path,path));
+    ListView_SetItemState(g_list,0,LVIS_SELECTED,LVIS_SELECTED);
+    assert(NameIndicatorsForRow(0,&layout)&&layout.has_folder&&layout.quick_marks==3);
+    assert(layout.folder.right<layout.comment.left&&layout.comment.right<layout.note.left&&layout.note.right<layout.favorite.left);
+    ListView_SetColumnWidth(g_list,2,original_width);
+    if(g_task_folder_probe_pending)FinishTaskFolderProbe(WaitForFolderProbe());
+    g_folder_discovery=NULL;
+    assert(SaveTaskFolder(task->key,NULL));assert(RemoveDirectoryW(path));
+    SendMessageW(g_list,WM_MOUSELEAVE,0,0);
+    NameIndicatorLayout idle;
+    assert(NameIndicatorsForRow(0,&idle)&&!idle.has_folder&&idle.quick_marks==3);
+    SendMessageW(g_list,WM_MOUSEMOVE,0,MAKELPARAM(12,(row.top+row.bottom)/2));
+    assert(NameIndicatorsForRow(0,&layout)&&layout.has_folder&&layout.folder.right<layout.comment.left);
+    assert(EqualRect(&idle.comment,&layout.comment)&&EqualRect(&idle.note,&layout.note));
+    assert(EqualRect(&idle.favorite,&layout.favorite)&&EqualRect(&idle.pin,&layout.pin));
+    SendMessageW(g_list,WM_MOUSELEAVE,0,0);
+    ListView_SetItemState(g_list,0,0,LVIS_SELECTED);
+    free(task->local_note);task->local_note=NULL;task->latest_comment_id=NULL;
+}
 static void SwitchAccount(void){wcscpy_s(g_snapshot.identity.account_id,256,L"another-account");RefreshTaskList();}
 static void PaintRows(void){
     check_title_font=TRUE;
@@ -564,6 +669,8 @@ int main(int argc,char **argv){
     g_tasks=tasks;g_task_count=2;g_status_count=STATUS_COUNT;g_sort_column=-1;RefreshTaskList();
     expect_folder_menu=TRUE;ShowTaskContextMenu(PointFor(0));expect_folder_menu=FALSE;
     TestTaskFolder(folder);
+    TestCompactFolderActions();
+    TestInlineFolderChoice(folder);
     assert(!(GetWindowLongPtrW(g_list,GWL_STYLE)&LVS_SINGLESEL)&&"Task rows must support native Ctrl and Shift selection");
     wcscpy_s(g_status_names[STATUS_TODO],128,L"To Do");wcscpy_s(g_status_names[STATUS_HOLD],128,L"On Hold");
     assert(TaskStatusDisplayText(&tasks[1])[0]);

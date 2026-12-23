@@ -8,7 +8,7 @@
 /* Schema and item-size checks intentionally invalidate old layouts after a build change.
    No JiraSnapshot (which owns a pointer), token, notes or media is serialized. */
 typedef struct CacheHeader {
-    BYTE magic[8];DWORD version,item_size,count,reserved;
+    BYTE magic[8];DWORD version,item_size,count,departures;
     ULONGLONG saved_at,credential_stamp;
     wchar_t account[256],server[800],comment_filter[2048];JiraUserIdentity identity;
 } CacheHeader;
@@ -66,8 +66,9 @@ BOOL JiraSnapshotCacheLoad(const JiraConnection *client,const JiraSnapshot *veri
     DATA_BLOB source={(DWORD)size.QuadPart,encrypted},entropy=CacheEntropy();
     if(!CryptUnprotectData(&source,NULL,&entropy,NULL,NULL,CRYPTPROTECT_UI_FORBIDDEN,&plain)||plain.cbData<sizeof(CacheHeader)||plain.cbData>JIRA_SNAPSHOT_CACHE_MAX_BYTES)goto done;
     CacheHeader *header=(CacheHeader*)plain.pbData;ULONGLONG now=CacheNow();
-    if(memcmp(header->magic,cache_magic,8)||header->version!=1||header->item_size!=sizeof(JiraItem)||header->count>JIRA_MAX_TASKS||
-       sizeof(*header)+(ULONGLONG)header->count*sizeof(JiraItem)!=plain.cbData||header->saved_at>now||now-header->saved_at>JIRA_SNAPSHOT_CACHE_MAX_AGE||
+    if(memcmp(header->magic,cache_magic,8)||header->version!=(header->departures?2:1)||header->item_size!=sizeof(JiraItem)||header->count>JIRA_MAX_TASKS||
+       header->departures>JIRA_MAX_TASKS||sizeof(*header)+(ULONGLONG)header->count*sizeof(JiraItem)+header->departures*sizeof(JiraDeparture)!=plain.cbData||
+       header->saved_at>now||now-header->saved_at>JIRA_SNAPSHOT_CACHE_MAX_AGE||
        !CACHE_STRING(header,account)||!CACHE_STRING(header,server)||!CACHE_STRING(header,comment_filter)||!CacheIdentityPresent(&header->identity)||
        header->credential_stamp!=verified->credential_stamp||wcscmp(header->server,verified->server)||wcscmp(header->comment_filter,filter)||
        !CacheSameIdentity(&header->identity,&verified->identity))goto done;
@@ -78,6 +79,18 @@ BOOL JiraSnapshotCacheLoad(const JiraConnection *client,const JiraSnapshot *veri
         for(DWORD i=0;i<header->count;i++)JiraNormalizeStatusName(result.items[i].status_name,result.items[i].status_id);
     }
     result.count=(int)header->count;wcscpy_s(result.account,256,verified->account);result.identity=verified->identity;
+    if(header->departures){
+        const JiraDeparture *marks=(const JiraDeparture*)(items+header->count);
+        for(DWORD i=0;i<header->departures;i++){
+            if(!CACHE_STRING(&marks[i],id)||!marks[i].id[0]||wcsspn(marks[i].id,L"0123456789")!=wcslen(marks[i].id)){
+                JiraFreeSnapshot(&result);goto done;
+            }
+        }
+        size_t bytes=header->departures*sizeof(*marks);
+        result.departures=malloc(bytes);
+        if(!result.departures){JiraFreeSnapshot(&result);goto done;}
+        memcpy(result.departures,marks,bytes);result.departure_count=(int)header->departures;
+    }
     wcscpy_s(result.server,800,verified->server);wcscpy_s(result.comment_filter,2048,filter);
     result.credential_stamp=verified->credential_stamp;result.refresh_cache=TRUE;*out=result;ok=TRUE;
 done:
@@ -87,13 +100,19 @@ BOOL JiraSnapshotCacheSave(const JiraConnection *client,const JiraSnapshot *snap
 {
     if(!client||!client->snapshot_cache_path[0]||!CacheScopeValid(snapshot)||!snapshot->refresh_cache||snapshot->count<0||
        snapshot->count>JIRA_MAX_TASKS||(snapshot->count&&!snapshot->items))return FALSE;
-    size_t bytes=sizeof(CacheHeader)+(size_t)snapshot->count*sizeof(JiraItem);if(bytes>JIRA_SNAPSHOT_CACHE_MAX_BYTES)return FALSE;
+    if(snapshot->departure_count<0||snapshot->departure_count>JIRA_MAX_TASKS||(snapshot->departure_count&&!snapshot->departures))return FALSE;
+    size_t base=sizeof(CacheHeader)+(size_t)snapshot->count*sizeof(JiraItem);
+    size_t bytes=base+snapshot->departure_count*sizeof(JiraDeparture);if(bytes>JIRA_SNAPSHOT_CACHE_MAX_BYTES)return FALSE;
     for(int i=0;i<snapshot->count;i++)if(!CacheItemValid(&snapshot->items[i]))return FALSE;
     BYTE *plain=calloc(1,bytes);if(!plain)return FALSE;CacheHeader *header=(CacheHeader*)plain;
     memcpy(header->magic,cache_magic,8);header->version=1;header->item_size=sizeof(JiraItem);header->count=(DWORD)snapshot->count;
     header->saved_at=CacheNow();header->credential_stamp=snapshot->credential_stamp;header->identity=snapshot->identity;
     wcscpy_s(header->account,256,snapshot->account);wcscpy_s(header->server,800,snapshot->server);wcscpy_s(header->comment_filter,2048,snapshot->comment_filter);
     if(snapshot->count)memcpy(plain+sizeof(*header),snapshot->items,(size_t)snapshot->count*sizeof(JiraItem));
+    if(snapshot->departure_count){
+        header->version=2;header->departures=(DWORD)snapshot->departure_count;
+        memcpy(plain+base,snapshot->departures,bytes-base);
+    }
     DATA_BLOB input={(DWORD)bytes,plain},encrypted={0},entropy=CacheEntropy();
     BOOL protected=CryptProtectData(&input,NULL,&entropy,NULL,NULL,CRYPTPROTECT_UI_FORBIDDEN,&encrypted);
     SecureZeroMemory(plain,bytes);free(plain);if(!protected)return FALSE;

@@ -21,8 +21,18 @@ typedef struct JiraItem {
     wchar_t due_date[11];
     ULONGLONG created_utc;
 } JiraItem;
+/* Only confirmed departures (pending=0) can generate a return. Keep failed
+   checks separately from the visible list, including across restarts. */
+typedef struct JiraDeparture { wchar_t id[21]; WORD pending; } JiraDeparture;
+typedef enum JiraAssignmentKind { JIRA_UNASSIGNED=1,JIRA_TRANSFERRED,JIRA_RETURNED } JiraAssignmentKind;
+typedef struct JiraAssignmentEvent {
+    JiraAssignmentKind kind;
+    wchar_t key[80],summary[192],owner[128],revision[80];
+} JiraAssignmentEvent;
 typedef struct JiraSnapshot { JiraItem *items; int count; wchar_t account[256]; JiraUserIdentity identity; wchar_t server[800];
     wchar_t comment_filter[2048];BOOL refresh_cache;ULONGLONG credential_stamp;
+    JiraDeparture *departures;int departure_count;
+    JiraAssignmentEvent *assignments;int assignment_count; /* Transient, never cached. */
 } JiraSnapshot;
 typedef struct JiraRatingOption { wchar_t id[80], value[64]; } JiraRatingOption;
 typedef struct JiraTransitionItem {
@@ -68,6 +78,7 @@ typedef struct JiraConnection {
     DWORD retry_after_seconds;
     JiraSnapshot account_cache;BOOL account_cache_verified; /* Metadata only, no item ownership. */
     wchar_t snapshot_cache_path[MAX_PATH]; /* Optional encrypted restart baseline. */
+    BOOL track_assignments;
 } JiraConnection;
 BOOL JiraConnect(JiraConnection *client);
 BOOL JiraParseUrl(JiraConnection *client,const wchar_t *url);

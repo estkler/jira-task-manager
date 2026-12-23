@@ -466,10 +466,10 @@ static void SetAboutCaptions(void)
     SetWindowTextW(SettingsItem(268),g_russian?L"Версия " APP_VERSION:L"Version " APP_VERSION);
     SetWindowTextW(SettingsItem(231),g_russian?
         L"Настольное приложение для работы с задачами Jira. В нём можно просматривать задачи, менять их статус и открывать привязанные рабочие папки. "
-        L"В центре уведомлений виджета появляются сообщения о новых задачах, комментариях и смене статусов. "
+        L"Виджет сообщает о новых задачах, смене исполнителя, комментариях и смене статусов. "
         L"Таймер показывает, сколько времени прошло с начала рабочего дня.":
         L"A desktop app for working with Jira issues. You can view issues, change their status, and open linked work folders. "
-        L"The widget’s notification center shows new issues, comments, and status changes. "
+        L"The widget reports new issues, assignment changes, comments, and status changes. "
         L"The timer shows how much time has passed since the start of the workday.");
     SetWindowTextW(SettingsItem(232),g_russian?L"Обновления":L"Updates");
     SetWindowTextW(SettingsItem(236),g_russian?L"Поддержка":L"Support");
@@ -566,7 +566,7 @@ static void UpdateSettingsLanguage(void)
     SetWindowTextW(GetDlgItem(s_window,201),g_russian?L"О приложении":L"About");
     SetWindowTextW(GetDlgItem(s_window,202),g_russian?L"Уведомления":L"Notifications");
     SetWindowTextW(GetDlgItem(s_window,203),g_russian?L"Общие":L"General");
-    SetWindowTextW(SettingsItem(250),g_russian?L"Уведомлять о новых задачах":L"Notify about new tasks");
+    SetWindowTextW(SettingsItem(250),g_russian?L"Новые задачи и смена исполнителя":L"New tasks and assignment changes");
     SetWindowTextW(SettingsItem(251),g_russian?L"Уведомлять о новых комментариях":L"Notify about new comments");
     SetWindowTextW(SettingsItem(261),g_russian?L"Уведомлять об изменении статуса менеджером":L"Notify about status changes by a manager");
     SetWindowTextW(SettingsItem(256),g_russian?L"Скрывать комментарии от":L"Hide comments from");
@@ -809,7 +809,7 @@ static LRESULT CALLBACK SettingsProcedure(HWND window,UINT message,WPARAM wp,LPA
         s_general=CreateWindowExW(WS_EX_CONTROLPARENT,page_class.lpszClassName,L"",WS_CHILD|WS_CLIPCHILDREN|WS_VSCROLL,0,0,0,0,window,NULL,g_instance,NULL);
         s_notifications=CreateWindowExW(WS_EX_CONTROLPARENT,page_class.lpszClassName,L"",WS_CHILD|WS_CLIPCHILDREN|WS_VSCROLL,S(20),S(52),S(390),S(248),window,NULL,g_instance,NULL);
         if(!s_general||!s_notifications)return -1;
-        SettingsControl(L"BUTTON",g_russian?L"Уведомлять о новых задачах":L"Notify about new tasks",WS_TABSTOP|BS_AUTOCHECKBOX,12,90,340,26,250,2);
+        SettingsControl(L"BUTTON",g_russian?L"Новые задачи и смена исполнителя":L"New tasks and assignment changes",WS_TABSTOP|BS_AUTOCHECKBOX,12,90,340,26,250,2);
         SettingsControl(L"BUTTON",g_russian?L"Уведомлять о новых комментариях":L"Notify about new comments",WS_TABSTOP|BS_AUTOCHECKBOX,12,126,340,26,251,2);
         SettingsControl(L"BUTTON",g_russian?L"Уведомлять об изменении статуса менеджером":L"Notify about status changes by a manager",WS_TABSTOP|BS_AUTOCHECKBOX,12,64,340,26,261,2);
         SendMessageW(SettingsItem(250),BM_SETCHECK,g_notifications.tasks?BST_CHECKED:BST_UNCHECKED,0);

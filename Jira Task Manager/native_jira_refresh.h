@@ -4,6 +4,7 @@ static BOOL RefreshIssueId(const wchar_t *id)
     size_t length=wcslen(id);if(!length||length>20)return FALSE;
     for(size_t i=0;i<length;i++)if(id[i]<L'0'||id[i]>L'9')return FALSE;return TRUE;
 }
+#include "native_jira_assignments.h"
 static BOOL RefreshIndexPage(JiraConnection *c,JiraSnapshot *result,const char *json,size_t length,int offset,int *total)
 {
     NJDoc d={0};if(!nj_parse(&d,json,length))return fail(c,L"Invalid Jira index response.");
@@ -87,6 +88,9 @@ BOOL JiraRefreshWithReporter(JiraConnection *c,const JiraSnapshot *previous,Jira
         JiraFreeSnapshot(&details);
     }
     wcscpy_s(result.comment_filter,2048,filter);result.refresh_cache=TRUE;result.credential_stamp=c->credential_stamp;
+    if(c->track_assignments&&previous&&previous->refresh_cache&&!wcscmp(previous->server,result.server)&&
+       previous->credential_stamp==result.credential_stamp&&SameJiraUser(&previous->identity,&result.identity))
+        AssignmentChanges(c,previous,&result);
     /* Persistence is optional: a failed cache write must not fail a verified refresh. */
     JiraSnapshotCacheSave(c,&result);JiraFreeSnapshot(&disk);*snapshot=result;return TRUE;
 failed:JiraFreeSnapshot(&disk);JiraFreeSnapshot(&result);return FALSE;

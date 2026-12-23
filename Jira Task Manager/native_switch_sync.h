@@ -62,7 +62,9 @@ static BOOL InstallIssueStatuses(const JiraSnapshot *patch,const wchar_t *prefer
         task->active=source->assigned_to_me&&!_wcsicmp(source->status_name,L"In Progress");
         for(int j=0;j<g_snapshot.count;j++)if(!_wcsicmp(g_snapshot.items[j].key,source->key)){
             JiraItem *item=&g_snapshot.items[j];item->updated[0]=0;wcscpy_s(item->status_id,80,source->status_id);wcscpy_s(item->status_name,128,source->status_name);
-            wcscpy_s(item->category,32,source->category);item->assigned_to_me=source->assigned_to_me;item->reported_by_me=source->reported_by_me;break;
+            /* The live row reflects current ownership. Keep the last full
+               membership baseline until the assignment check has run. */
+            wcscpy_s(item->category,32,source->category);break;
         }
     }
     free(mapped);

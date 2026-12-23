@@ -4,6 +4,9 @@ static const wchar_t *WidgetEventTitle(ActivityKind kind)
     case ACTIVITY_TASK:return g_russian?L"Новая задача":L"New task";
     case ACTIVITY_COMMENT:return g_russian?L"Новый комментарий":L"New comment";
     case ACTIVITY_STATUS:return g_russian?L"Статус изменён":L"Status changed";
+    case ACTIVITY_UNASSIGNED:return g_russian?L"С вас снята задача":L"Task unassigned from you";
+    case ACTIVITY_TRANSFERRED:return g_russian?L"Задача переназначена":L"Task reassigned";
+    case ACTIVITY_RETURNED:return g_russian?L"Вам снова назначена задача":L"Assigned to you again";
     default:return g_russian?L"Приложение":L"Application";
     }
 }
@@ -515,7 +518,7 @@ static BOOL ActivateWidgetActivity(HWND owner,UINT index)
     }else if(RevealWidgetIssue(entry->key)){
         opened=TRUE;
         int task=TaskByKey(entry->key);
-        if(entry->kind==ACTIVITY_TASK)MarkTaskSeen(task);
+        if(entry->kind==ACTIVITY_TASK||entry->kind==ACTIVITY_RETURNED)MarkTaskSeen(task);
         if(entry->kind==ACTIVITY_COMMENT&&task>=0&&
             !(g_popover.window&&g_popover.kind==1&&!_wcsicmp(g_popover.key,entry->key))){
             LVFINDINFOW find={.flags=LVFI_PARAM,.lParam=task};

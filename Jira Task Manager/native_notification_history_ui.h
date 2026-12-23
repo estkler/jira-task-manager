@@ -95,7 +95,7 @@ static void FitNotificationHistoryColumns(HWND list)
 {
     RECT bounds;
     GetClientRect(list,&bounds);
-    int event=min(HistoryScale(list,140),max(HistoryScale(list,113),bounds.right/3)),time=HistoryScale(list,119);
+    int event=min(HistoryScale(list,204),max(HistoryScale(list,113),bounds.right/3)),time=HistoryScale(list,119);
     if(bounds.right>0){
         ListView_SetColumnWidth(list,HISTORY_EVENT,event);
         ListView_SetColumnWidth(list,HISTORY_DETAIL,max(1,bounds.right-event-time));

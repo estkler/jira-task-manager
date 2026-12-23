@@ -73,7 +73,7 @@ static void user_identity(const NJDoc *doc,int user,JiraUserIdentity *identity)
     field(doc,user,"key",identity->key,_countof(identity->key));
     field(doc,user,"name",identity->name,_countof(identity->name));
 }
-void JiraFreeSnapshot(JiraSnapshot *s){free(s->items);memset(s,0,sizeof(*s));}
+void JiraFreeSnapshot(JiraSnapshot *s){free(s->items);free(s->departures);free(s->assignments);memset(s,0,sizeof(*s));}
 
 static void append_comment_text(const NJDoc *doc,int token,wchar_t *out,size_t capacity,size_t *used)
 {

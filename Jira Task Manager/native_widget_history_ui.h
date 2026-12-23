@@ -263,7 +263,7 @@ static void ShowSelectedWidgetFolderPath(HWND window)
     else InvalidateRect(window,&g_folder_footer,FALSE);
 }
 
-static int PickDiscoveredFolder(HWND window,const FolderDiscovery *scan,const TaskItem *task,wchar_t *chosen)
+static int PickDiscoveredFolder(HWND window,const FolderDiscovery *scan,const TaskItem *task,wchar_t *chosen,POINT anchor)
 {
     FolderDiscoveryMatches matches=FindTaskFolderMatches(scan,task);
     if(matches.count<2)return -1;
@@ -284,8 +284,7 @@ static int PickDiscoveredFolder(HWND window,const FolderDiscovery *scan,const Ta
     }
     if(count)AppendMenuW(menu,MF_SEPARATOR,0,NULL);
     AppendMenuW(menu,MF_STRING,count+1,g_russian?L"Указать другую папку…":L"Browse for another folder…");
-    RECT anchor;GetWindowRect(GetDlgItem(window,WIDGET_DETAILS_PICK),&anchor);
-    UINT selected=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_RIGHTALIGN|TPM_RIGHTBUTTON,anchor.right,anchor.bottom,0,window,NULL);
+    UINT selected=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_RIGHTALIGN|TPM_RIGHTBUTTON,anchor.x,anchor.y,0,window,NULL);
     DestroyMenu(menu);
     if(!selected)return 0;
     if(selected>count)return -1;
@@ -293,13 +292,39 @@ static int PickDiscoveredFolder(HWND window,const FolderDiscovery *scan,const Ta
     return 1;
 }
 
+static void ChooseFolderBinding(HWND window,int index,const FolderDiscovery *matches,const wchar_t *initial,POINT anchor)
+{
+    if(index<0||index>=g_task_count||g_update_handoff||g_allow_close)return;
+    ULONGLONG scope=g_bookmark_identity_generation;
+    wchar_t key[80],chosen[TASK_FOLDER_PATH_CAP];
+    wcscpy_s(key,_countof(key),g_tasks[index].key);
+    int choice=matches?PickDiscoveredFolder(window,matches,&g_tasks[index],chosen,anchor):-1;
+    if(!choice||scope!=g_bookmark_identity_generation||!IsWindow(window))return;
+    PWSTR picked=choice<0?ChooseTaskFolderFrom(window,initial):NULL;
+    const wchar_t *path=choice>0?chosen:picked;
+    if(path&&scope==g_bookmark_identity_generation&&TaskByKey(key)>=0&&IsWindow(window)){
+        if(!TaskFolderExists(path)||!SaveTaskFolder(key,path))TaskFolderSaveError();
+        else CheckVisibleTaskFolders();
+    }
+    CoTaskMemFree(picked);
+}
+
+static void PickTaskFolder(const wchar_t *key,ULONGLONG scope,POINT anchor)
+{
+    int index=TaskByKey(key);
+    if(scope!=g_bookmark_identity_generation||index<0)return;
+    TaskItem *task=&g_tasks[index];
+    const wchar_t *path=TaskFolderPath(task);
+    wchar_t initial[TASK_FOLDER_PATH_CAP];
+    wcscpy_s(initial,_countof(initial),path&&!task->folder_unavailable?path:g_folder_discovery_root);
+    ChooseFolderBinding(g_window,index,task->folder_ambiguous?g_folder_discovery:NULL,initial,anchor);
+}
+
 static void EditFolderBinding(HWND window,int row)
 {
     int index=FolderBindingTask(GetDlgItem(window,WIDGET_DETAILS_LIST),row);
     if(index<0||g_update_handoff||g_allow_close)return;
-    ULONGLONG scope=g_bookmark_identity_generation;
-    wchar_t key[80],initial[TASK_FOLDER_PATH_CAP],chosen[TASK_FOLDER_PATH_CAP];
-    wcscpy_s(key,_countof(key),g_tasks[index].key);
+    wchar_t initial[TASK_FOLDER_PATH_CAP];
     HWND list=GetDlgItem(window,WIDGET_DETAILS_LIST);
     ListView_GetItemText(list,row,FOLDER_PATH,initial,_countof(initial));
     BOOL preview=FolderBindingUsesPreview(&g_tasks[index]);
@@ -311,15 +336,9 @@ static void EditFolderBinding(HWND window,int row)
     }
     wchar_t status[3]=L"";
     ListView_GetItemText(list,row,FOLDER_STATUS,status,_countof(status));
-    int choice=status[0]==L'!'?PickDiscoveredFolder(window,preview?g_folder_preview.result:g_folder_discovery,&g_tasks[index],chosen):-1;
-    if(!choice||scope!=g_bookmark_identity_generation||!IsWindow(window))return;
-    PWSTR picked=choice<0?ChooseTaskFolderFrom(window,initial):NULL;
-    const wchar_t *path=choice>0?chosen:picked;
-    if(path&&scope==g_bookmark_identity_generation&&TaskByKey(key)>=0){
-        if(!TaskFolderExists(path)||!SaveTaskFolder(key,path))TaskFolderSaveError();
-        else CheckVisibleTaskFolders();
-    }
-    CoTaskMemFree(picked);
+    RECT anchor;GetWindowRect(GetDlgItem(window,WIDGET_DETAILS_PICK),&anchor);
+    const FolderDiscovery *scan=preview?g_folder_preview.result:g_folder_discovery;
+    ChooseFolderBinding(window,index,status[0]==L'!'?scan:NULL,initial,(POINT){anchor.right,anchor.bottom});
 }
 
 static LRESULT CALLBACK FolderBindingHeaderProcedure(HWND header,UINT message,WPARAM wp,LPARAM lp,UINT_PTR id,DWORD_PTR data)

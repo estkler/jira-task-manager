@@ -64,7 +64,7 @@ int main(void)
     assert(AutoLogCount("event=update_check_finished | source=background | result=update_available")==1);
     assert(AutoLogCount("event=update_notification | result=accepted_by_windows")==1);
     WindowProcedure(g_window,WM_TRAYICON,0,NIN_BALLOONUSERCLICK);assert(s_window&&s_tab==1&&!g_update_notice);SendMessageW(s_window,WM_COMMAND,IDCANCEL,0);
-    g_update_notice=TRUE;JiraItem notice_task={0};wcscpy_s(notice_task.key,80,L"FIXTURE-1");ShowJiraActivityNotification(1,&notice_task,0,NULL,NULL,NULL);assert(!g_update_notice&&"Jira balloons retain their own click behavior");
+    g_update_notice=TRUE;JiraItem notice_task={0};wcscpy_s(notice_task.key,80,L"FIXTURE-1");ShowJiraActivityNotification(1,&notice_task,0,NULL,NULL,NULL,0,NULL);assert(!g_update_notice&&"Jira balloons retain their own click behavior");
     const ULONGLONG half_hour=30*60000ULL;
     auto_now+=half_hour-1;UpdateUiAutoTick();assert(auto_workers==1);
     auto_now++;UpdateUiAutoTick();assert(auto_workers==2);complete_auto();assert(auto_notices==1);

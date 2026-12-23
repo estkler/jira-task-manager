@@ -27,7 +27,7 @@
 #include "native_refresh_interval.h"
 #include "native_auto_refresh.h"
 
-#define APP_VERSION L"0.9.144"
+#define APP_VERSION L"0.9.149"
 #define TASK_FOLDER_PATH_CAP 4096
 #define APP_TITLE TASK_MANAGER_TITLE
 #define WM_TRAYICON (WM_APP + 1)
@@ -162,7 +162,7 @@ typedef struct JiraJob {
     wchar_t transition_comment[2048], error[256];
     POINT anchor;
     JiraSnapshot snapshot,baseline;JiraTransitions transitions;JiraComments comments;
-    BOOL success, loaded;BOOL automatic,paused;
+    BOOL success, loaded;BOOL automatic,paused,track_assignments;
     wchar_t excluded_emails[NATIVE_EXCLUDED_EMAILS_CAPACITY];
     wchar_t cache_settings_path[MAX_PATH],cache_account_identity[256];
     UINT popover_generation;
@@ -496,8 +496,9 @@ static void RepositionAnchoredTaskPopovers(void);
 static int TaskIndexAtRow(int row);
 static void ShowTaskContextMenu(POINT screen_point);
 static NativeStatusWrites g_status_writes;
+static const wchar_t *WidgetEventTitle(ActivityKind kind);
 static void ShowJiraActivityNotification(int task_count,const JiraItem *first_task,int comment_count,const JiraItem *first_comment,
-    const NativeStatusActivity *statuses,const JiraItem *first_status);
+    const NativeStatusActivity *statuses,const JiraItem *first_status,int assignment_count,const ActivityEntry *first_assignment);
 static LRESULT CALLBACK StartEditProcedure(HWND,UINT,WPARAM,LPARAM,UINT_PTR,DWORD_PTR);
 static LRESULT CALLBACK NoteEditProcedure(HWND,UINT,WPARAM,LPARAM,UINT_PTR,DWORD_PTR);
 static LRESULT CALLBACK ButtonProcedure(HWND window, UINT message, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR data);
@@ -1867,6 +1868,8 @@ typedef struct {
     int text_right,title_end;
 } NameIndicatorLayout;
 
+enum { FOLDER_ACTION_WIDTH=23, FOLDER_ACTION_HEIGHT=18, FOLDER_CHOICE_WIDTH=24, FOLDER_CHOICE_HEIGHT=20 };
+
 static BOOL MeasureNameIndicators(int row,unsigned columns,NameIndicatorLayout *layout)
 {
     if(!layout)return FALSE;
@@ -1877,24 +1880,39 @@ static BOOL MeasureNameIndicators(int row,unsigned columns,NameIndicatorLayout *
     TaskItem *task=&g_tasks[task_index];
     layout->has_note=task->local_note&&task->local_note[0]&&cell.right-cell.left>=D(55);
     layout->has_comment=task->latest_comment_id&&task->latest_comment_id[0]&&cell.right-cell.left>=D(55);
-    layout->has_folder=TaskFolderPath(task)!=NULL;
+    BOOL linked=TaskFolderPath(task)!=NULL;
+    layout->has_folder=linked||task->folder_ambiguous;
     layout->has_new=TaskNewActivity(task)&&cell.right-cell.left>=D(105);
     int note_width=layout->has_note?D(16):0,comment_width=layout->has_comment?D(16):0;
     int new_width=layout->has_new?D(g_russian?48:40):0;
-    int folder_width=layout->has_folder?D(16):0;
+    int folder_width=linked?D(16):task->folder_ambiguous?D(FOLDER_CHOICE_WIDTH):0;
     int count=layout->has_note+layout->has_comment+layout->has_folder+layout->has_new;
     int cluster_width=note_width+comment_width+folder_width+new_width+max(0,count-1)*D(5);
     int text_left=cell.left+D(7),usable=max(0,cell.right-D(5)-text_left);
     unsigned marks=TaskQuickMarkVisibility(row,task);
     if(!columns)columns=marks;
     int mark_width=D(20),marks_width=marks?(((columns&1)!=0)+((columns&2)!=0))*mark_width:0;
+    /* All folder states precede comments, notes and marks. Reserve the hover
+       action's slot when other controls need to stay put. */
+    BOOL add_folder=!layout->has_folder&&TaskFolderCanLink(task->key)&&
+        (row==g_hover_row||count||marks)&&usable-cluster_width-marks_width>=D(FOLDER_ACTION_WIDTH+36);
+    if(add_folder){
+        folder_width=D(FOLDER_ACTION_WIDTH);
+        cluster_width+=folder_width+(count?D(5):0);
+        count++;
+        layout->has_folder=row==g_hover_row;
+    }
+    if(task->folder_ambiguous&&usable-cluster_width+folder_width-marks_width>=D(196)){
+        int button=D(g_russian?112:102);
+        cluster_width+=button-folder_width;folder_width=button;
+    }
     if(layout->has_new&&usable-cluster_width-marks_width-D(marks?11:6)<D(20)){
         layout->has_new=FALSE;new_width=0;count--;
         cluster_width=note_width+comment_width+folder_width+max(0,count-1)*D(5);
     }
     if(usable-cluster_width-marks_width-D(11)<D(18)){marks=0;marks_width=0;}
     if(layout->has_folder&&usable-cluster_width-D(6)<D(18)){
-        layout->has_folder=FALSE;count--;
+        layout->has_folder=FALSE;folder_width=0;count--;
         cluster_width=note_width+comment_width+new_width+max(0,count-1)*D(5);
     }
     layout->quick_marks=marks;
@@ -1915,13 +1933,22 @@ static BOOL MeasureNameIndicators(int row,unsigned columns,NameIndicatorLayout *
         layout->pin=(RECT){mark_x,cell.top,mark_x+mark_width,cell.bottom-1};
     }
     int icon_size=D(16),icon_top=cell.top+(cell.bottom-cell.top-icon_size)/2;
+    int folder_height=linked?icon_size:D(task->folder_ambiguous&&folder_width==D(FOLDER_CHOICE_WIDTH)?
+        FOLDER_CHOICE_HEIGHT:FOLDER_ACTION_HEIGHT);
+    int folder_top=cell.top+(cell.bottom-cell.top-folder_height)/2;
     if(layout->has_new){
         layout->new_badge=(RECT){x,cell.top+D(8),x+new_width,cell.bottom-D(8)};
         x+=new_width+D(5);
     }
-    if(layout->has_folder){
-        layout->folder=(RECT){x,icon_top,x+icon_size,icon_top+icon_size};
-        x+=icon_size+D(5);
+    if(folder_width){
+        if(layout->has_folder)
+            layout->folder=(RECT){x,folder_top,x+folder_width,folder_top+folder_height};
+        else if(!layout->has_new){
+            /* Let a long title use the empty slot until the action appears. */
+            layout->title_end=text_left+min(title_size.cx,max_title+folder_width+D(5));
+            layout->text_right=layout->title_end+D(1);
+        }
+        x+=folder_width+D(5);
     }
     if(layout->has_comment){
         layout->comment=(RECT){x,icon_top,x+icon_size,icon_top+icon_size};
@@ -1992,7 +2019,7 @@ static int TaskFolderAtPoint(POINT point)
     LVHITTESTINFO hit={.pt=point};int row=ListView_SubItemHitTest(g_list,&hit);
     if(row<0||hit.iSubItem!=2)return -1;
     int index=TaskIndexAtRow(row);
-    if(index<0||index>=g_task_count||!TaskFolderPath(&g_tasks[index]))return -1;
+    if(index<0||index>=g_task_count)return -1;
     NameIndicatorLayout layout;
     return NameIndicatorsForRow(row,&layout)&&layout.has_folder&&PtInRect(&layout.folder,point)?index:-1;
 }
@@ -2204,6 +2231,58 @@ static void DrawTaskFolderIcon(HDC dc,RECT rect,RECT row,BOOL hovered,BOOL press
     if(saved)RestoreDC(dc,saved);
     else {SelectObject(dc,old_brush);SelectObject(dc,old_pen);}
     DeleteObject(fill);DeleteObject(pen);
+}
+
+static void DrawFolderChoice(HDC dc,RECT rect,BOOL hovered,BOOL pressed,BOOL multiple,COLORREF row_color)
+{
+    int saved=SaveDC(dc);
+    SelectObject(dc,GetStockObject(DC_BRUSH));
+    SelectObject(dc,GetStockObject(NULL_PEN));
+    SetBkMode(dc,TRANSPARENT);
+    if(rect.right-rect.left>D(FOLDER_CHOICE_WIDTH)){
+        COLORREF ink=g_dark?RGB(255,209,127):RGB(128,75,0);
+        COLORREF fill=g_dark?RGB(79,58,27):RGB(255,231,173);
+        if(hovered||pressed)fill=ProgressBlend(fill,ink,pressed?0.27:0.14);
+        SetDCBrushColor(dc,fill);
+        RoundRect(dc,rect.left,rect.top,rect.right,rect.bottom,D(18),D(18));
+        SelectObject(dc,g_small_font);SetTextColor(dc,ink);
+        DrawTextW(dc,g_russian?L"Выбрать папку":L"Choose folder",-1,&rect,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
+    }else{
+        /* Use the linked folder silhouette and knock out a narrow gap around its badge. */
+        RECT folder=rect;folder.top+=(rect.bottom-rect.top-D(16))/2;
+        DrawTaskFolderIcon(dc,folder,rect,hovered,pressed,FALSE,1.0);
+        int r=D(multiple?7:6),x=rect.right-r,y=rect.top+r,gap=max(1,D(1));
+        COLORREF badge=multiple?(g_dark?RGB(255,197,92):RGB(166,93,0)):(g_dark?RGB(123,195,255):RGB(21,112,198));
+        COLORREF ink=g_dark?RGB(24,30,36):RGB(255,255,255);
+        if(hovered||pressed)badge=ProgressBlend(badge,g_dark?RGB(255,255,255):RGB(0,0,0),pressed?0.32:0.15);
+        SetDCBrushColor(dc,row_color);
+        Ellipse(dc,x-r-gap,y-r-gap,x+r+gap+1,y+r+gap+1);
+        /* Blend just the two boundary pixels on each scanline, without reading the DC. */
+        SetDCBrushColor(dc,badge);
+        for(int i=-r;i<r;i++){
+            double half=sqrt(r*r-(i+0.5)*(i+0.5));
+            int span=(int)half;
+            RECT strip={x-span,y+i,x+span,y+i+1};
+            FillRect(dc,&strip,GetStockObject(DC_BRUSH));
+            COLORREF edge=ProgressBlend(row_color,badge,half-span);
+            SetPixelV(dc,strip.left-1,y+i,edge);
+            SetPixelV(dc,strip.right,y+i,edge);
+        }
+        if(multiple){
+            /* Centre the visible glyph, compensating for Segoe UI's baseline. */
+            RECT label={x-r,y-r-D(1),x+r,y+r-D(1)};
+            SelectObject(dc,g_bold_font);SetTextColor(dc,ink);
+            DrawTextW(dc,L"?",1,&label,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX|DT_NOCLIP);
+        }else{
+            int arm=D(3),stroke=max(1,D(1));
+            RECT horizontal={x-arm,y-stroke/2,x+arm+stroke%2,y-stroke/2+stroke};
+            RECT vertical={x-stroke/2,y-arm,x-stroke/2+stroke,y+arm+stroke%2};
+            SetDCBrushColor(dc,ink);
+            FillRect(dc,&horizontal,GetStockObject(DC_BRUSH));
+            FillRect(dc,&vertical,GetStockObject(DC_BRUSH));
+        }
+    }
+    RestoreDC(dc,saved);
 }
 
 static BOOL CommentPulseActive(const TaskItem *task,ULONGLONG now)
@@ -2457,7 +2536,9 @@ static LRESULT DrawListCustom(NMLVCUSTOMDRAW *custom)
     if(indicators.has_folder){
         RECT folder=indicators.folder;
         OffsetRect(&folder,TaskFolderShakeOffset(task,progress_now),0);
-        DrawTaskFolderIcon(dc,folder,bounds,row==g_hover_row&&g_hover_folder,
+        if(!task->folder_path)DrawFolderChoice(dc,folder,row==g_hover_row&&g_hover_folder,
+            item.lParam==g_pressed_indicator_task&&g_pressed_indicator_kind==TASK_ROW_ACTION_FOLDER,task->folder_ambiguous,row_color);
+        else DrawTaskFolderIcon(dc,folder,bounds,row==g_hover_row&&g_hover_folder,
             item.lParam==g_pressed_indicator_task&&g_pressed_indicator_kind==TASK_ROW_ACTION_FOLDER,task->folder_unavailable,
             TaskFolderRevealPhase((int)item.lParam,progress_now));
     }
@@ -2811,7 +2892,13 @@ static LRESULT CALLBACK ListProcedure(HWND window, UINT message, WPARAM wp, LPAR
         if(GetCapture()==window)ReleaseCapture();
         POINT point={GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};int task;
         if(TaskRowActionAtPoint(point,&task)==action&&task==pressed){
-            if(action==TASK_ROW_ACTION_FOLDER)OpenTaskFolder(pressed);
+            if(action==TASK_ROW_ACTION_FOLDER){
+                if(TaskFolderPath(&g_tasks[pressed]))OpenTaskFolder(pressed);
+                else{
+                    CancelTaskListTip();ClientToScreen(window,&point);
+                    PickTaskFolder(g_tasks[pressed].key,g_bookmark_identity_generation,point);
+                }
+            }
             else NotifyTaskListClick(window,NM_CLICK,point);
         }
         return 0;
@@ -3590,8 +3677,6 @@ static void ShowTaskContextMenu(POINT screen_point)
         AddNativeMenuItem(menu,MF_STRING,IDM_TASK_FOLDER_PICK,has_folder?(g_russian?L"Заменить папку…":L"Replace folder…"):
             (g_russian?L"Привязать папку…":L"Link folder…"));
         if(has_folder&&!g_tasks[task_index].folder_automatic)AddNativeMenuItem(menu,MF_STRING,IDM_TASK_FOLDER_CLEAR,g_russian?L"Убрать ярлык папки":L"Remove folder shortcut");
-        if(g_tasks[task_index].folder_ambiguous)AddNativeMenuItem(menu,MF_STRING|MF_DISABLED,0,
-            g_russian?L"Несколько совпадений. Выберите папку вручную.":L"Several matches. Choose a folder manually.");
     }
     AddNativeMenuItem(menu,MF_SEPARATOR,0,NULL);
     const NativeTaskMarkStore stores[]={TASK_MARK_PINNED,TASK_MARK_DIMMED,TASK_MARK_BOOKMARKS};
@@ -3630,7 +3715,7 @@ static void ShowTaskContextMenu(POINT screen_point)
     if(command==IDM_TASK_FOLDER_OPEN||command==IDM_TASK_FOLDER_PICK||command==IDM_TASK_FOLDER_CLEAR){
         if(!folder_allowed||bookmark_identity!=g_bookmark_identity_generation)return;
         if(command==IDM_TASK_FOLDER_OPEN)OpenTaskFolder(TaskByKey(key));
-        if(command==IDM_TASK_FOLDER_PICK)PickTaskFolder(key,bookmark_identity);
+        if(command==IDM_TASK_FOLDER_PICK)PickTaskFolder(key,bookmark_identity,screen_point);
         if(command==IDM_TASK_FOLDER_CLEAR&&!SaveTaskFolder(key,NULL))TaskFolderSaveError();
         return;
     }
@@ -4852,6 +4937,7 @@ static DWORD WINAPI JiraWorker(void *parameter)
     if(JiraConnect(&client)){
         JiraSeedAccount(&client,&job->status_writes.scope);
         client.excluded_emails=job->excluded_emails;
+        client.track_assignments=job->track_assignments;
         client.before_status_write=NativeStatusRemember;client.status_write_context=&job->status_writes;
         client.after_status_write=NativeStatusWriteOutcome;
         JiraConfigureAvatarCache(&client,job->cache_settings_path,job->cache_account_identity);
@@ -4932,8 +5018,10 @@ static BOOL StartJiraJobWithInput(int action,const wchar_t *key,const wchar_t *t
     }
     JiraJob *job=calloc(1,sizeof(*job));if(!job)return FALSE;
     job->action=action;job->anchor=anchor;
+    job->track_assignments=g_notifications.tasks;
     job->automatic=action==0&&g_dispatching_auto_refresh;
     job->status_writes.scope=g_snapshot;job->status_writes.scope.items=NULL;job->status_writes.scope.count=0;
+    job->status_writes.scope.departures=NULL;job->status_writes.scope.departure_count=0;
     if(action==4||action==5){
         TaskPopover *panel=g_active_popover->window&&!_wcsicmp(g_active_popover->key,key)?g_active_popover:
             g_attached_popover.window&&!_wcsicmp(g_attached_popover.key,key)?&g_attached_popover:FindDetachedPopover(1,key);
@@ -4953,9 +5041,16 @@ static BOOL StartJiraJobWithInput(int action,const wchar_t *key,const wchar_t *t
     if(!SwitchSyncCapture(job)){free(job->status_keys);free(job);return FALSE;}
     if(action==0||action==2||action==3){
         job->baseline=g_snapshot;job->baseline.items=NULL;
+        job->baseline.departures=NULL;
+        if(g_snapshot.departure_count){
+            size_t bytes=(size_t)g_snapshot.departure_count*sizeof(JiraDeparture);
+            job->baseline.departures=malloc(bytes);
+            if(!job->baseline.departures){free(job->status_keys);free(job);return FALSE;}
+            memcpy(job->baseline.departures,g_snapshot.departures,bytes);
+        }
         if(g_snapshot.count){
             job->baseline.items=malloc((size_t)g_snapshot.count*sizeof(*job->baseline.items));
-            if(!job->baseline.items){free(job->status_keys);free(job);return FALSE;}
+            if(!job->baseline.items){JiraFreeSnapshot(&job->baseline);free(job->status_keys);free(job);return FALSE;}
             memcpy(job->baseline.items,g_snapshot.items,(size_t)g_snapshot.count*sizeof(*job->baseline.items));
             if(action!=0)for(int i=0;i<job->baseline.count;i++)if(key&&!_wcsicmp(key,job->baseline.items[i].key))job->baseline.items[i].updated[0]=0;
         }
@@ -5060,6 +5155,21 @@ static BOOL InstallSnapshot(JiraSnapshot *snapshot)
     BOOL new_state_loaded=NativeNewTasksSeedReporter(g_settings_path,snapshot->account,keys,reporter_only,snapshot->count)&&
         NativeNewTasksObserveWithArrivals(g_settings_path,snapshot->account,keys,snapshot->count,new_flags,&newly_arrived,&first_arrival,new_arrivals);
     if(!new_state_loaded)newly_arrived=0;
+    /* A Jira project move may change the key while the stable issue ID
+       stays the same. A confirmed return supersedes a new-key alert. */
+    if(newly_arrived)for(int j=0;j<snapshot->assignment_count;j++){
+        const JiraAssignmentEvent *change=&snapshot->assignments[j];
+        if(change->kind!=JIRA_RETURNED)continue;
+        for(int i=0;i<snapshot->count;i++)if(new_arrivals[i]&&!wcscmp(change->key,keys[i])){
+            new_arrivals[i]=new_flags[i]=FALSE;newly_arrived--;
+            NativeNewTaskMarkSeen(g_settings_path,snapshot->account,keys[i]);
+            break;
+        }
+    }
+    if(first_arrival>=0&&!new_arrivals[first_arrival]){
+        first_arrival=-1;
+        for(int i=0;i<snapshot->count;i++)if(new_arrivals[i]){first_arrival=i;break;}
+    }
     free(keys);free(reporter_only);
     int status_count=g_status_count;
     BOOL same_scope=NativeStatusSameScope(&g_snapshot,snapshot);
@@ -5118,6 +5228,22 @@ static BOOL InstallSnapshot(JiraSnapshot *snapshot)
                 items[i].local_note=DuplicateWide(g_tasks[old_index].local_note);
         }
     }
+    int assignment_count=0;ActivityEntry first_assignment={0};
+    if(g_notifications.tasks)for(int i=0;i<snapshot->assignment_count;i++){
+        const JiraAssignmentEvent *change=&snapshot->assignments[i];
+        ActivityEntry entry={.detected=activity.detected,.unread=TRUE};
+        entry.kind=change->kind==JIRA_RETURNED?ACTIVITY_RETURNED:
+            change->kind==JIRA_TRANSFERRED?ACTIVITY_TRANSFERRED:ACTIVITY_UNASSIGNED;
+        wcscpy_s(entry.key,_countof(entry.key),change->key);
+        wcscpy_s(entry.reference,_countof(entry.reference),change->revision);
+        if(change->owner[0])_snwprintf_s(entry.detail,_countof(entry.detail),_TRUNCATE,L"→ %ls · %ls",change->owner,change->summary);
+        else wcscpy_s(entry.detail,_countof(entry.detail),change->summary);
+        if(ActivityInsert(&activity.feed,&entry)){
+            if(!assignment_count)first_assignment=entry;
+            assignment_count++;
+        }
+    }
+    free(snapshot->assignments);snapshot->assignments=NULL;snapshot->assignment_count=0;
     free(new_flags);
     free(new_arrivals);
     g_status_count=status_count;
@@ -5157,7 +5283,7 @@ static BOOL InstallSnapshot(JiraSnapshot *snapshot)
     InvalidateRect(g_tab_reported,NULL,FALSE);InvalidateRect(g_tab_assigned,NULL,FALSE);
     ShowJiraActivityNotification(g_notifications.tasks?newly_arrived:0,first_arrival>=0?&g_snapshot.items[first_arrival]:NULL,
         g_notifications.comments?comment_arrivals:0,first_comment>=0?&g_snapshot.items[first_comment]:NULL,
-        g_notifications.statuses?&statuses:NULL,statuses.first>=0?&g_snapshot.items[statuses.first]:NULL);
+        g_notifications.statuses?&statuses:NULL,statuses.first>=0?&g_snapshot.items[statuses.first]:NULL,assignment_count,&first_assignment);
     return TRUE;
 }
 
@@ -5363,16 +5489,26 @@ static void AddTrayIcon(void)
 }
 
 static void ShowJiraActivityNotification(int task_count,const JiraItem *first_task,int comment_count,const JiraItem *first_comment,
-    const NativeStatusActivity *statuses,const JiraItem *first_status)
+    const NativeStatusActivity *statuses,const JiraItem *first_status,int assignment_count,const ActivityEntry *first_assignment)
 {
     int status_count=statuses?statuses->count:0;
     HWND foreground=GetForegroundWindow();
     if(foreground&&GetAncestor(foreground,GA_ROOTOWNER)==g_window)task_count=comment_count=0;
-    if(task_count<1&&comment_count<1&&status_count<1)return;
+    if(task_count<1&&comment_count<1&&status_count<1&&assignment_count<1)return;
     NOTIFYICONDATAW notice=g_tray;
     notice.uFlags=NIF_INFO;
     notice.dwInfoFlags=NIIF_INFO|NIIF_NOSOUND;
     BOOL combined=task_count>0&&comment_count>0;
+    if(assignment_count>0){
+        int more=assignment_count-1+task_count+comment_count+status_count;
+        wcscpy_s(notice.szInfoTitle,_countof(notice.szInfoTitle),WidgetEventTitle(first_assignment->kind));
+        swprintf(notice.szInfo,_countof(notice.szInfo),L"%.60ls · %.155ls",first_assignment->key,first_assignment->detail);
+        if(more){
+            size_t used=wcslen(notice.szInfo);
+            swprintf(notice.szInfo+used,_countof(notice.szInfo)-used,g_russian?L" · ещё %d":L" · %d more",more);
+        }
+        if(Shell_NotifyIconW(NIM_MODIFY,&notice))g_update_notice=FALSE;return;
+    }
     if(status_count>0){
         BOOL mixed=task_count>0||comment_count>0;
         wcscpy_s(notice.szInfoTitle,_countof(notice.szInfoTitle),mixed?(g_russian?L"Обновления Jira":L"Jira updates"):

@@ -215,11 +215,17 @@ static void TickTaskFolderShake(void)
     if(!active)StopTaskFolderShake();
 }
 
+static BOOL TaskFolderCanLink(const wchar_t *issue)
+{
+    return issue&&*issue&&g_snapshot.server[0]&&
+        (g_snapshot.identity.account_id[0]||g_snapshot.identity.key[0]||g_snapshot.identity.name[0]);
+}
+
 static BOOL TaskFolderSettingKey(const wchar_t *issue,wchar_t key[17])
 {
     const wchar_t *identity=g_snapshot.identity.account_id[0]?g_snapshot.identity.account_id:
         g_snapshot.identity.key[0]?g_snapshot.identity.key:g_snapshot.identity.name;
-    if(!g_snapshot.server[0]||!identity[0]||!issue||!*issue)return FALSE;
+    if(!TaskFolderCanLink(issue))return FALSE;
     const wchar_t *parts[]={g_snapshot.server,L"\n",identity,L"\n",issue};
     ULONGLONG hash=1469598103934665603ULL;
     for(int i=0;i<_countof(parts);i++)for(const wchar_t *ch=parts[i];*ch;ch++){
@@ -495,7 +501,12 @@ static BOOL TaskFolderInfoTip(int row,wchar_t *text,size_t capacity)
     int index=TaskIndexAtRow(row);
     if(index<0||index>=g_task_count)return FALSE;
     TaskItem *task=&g_tasks[index];const wchar_t *path=TaskFolderPath(task);
-    if(!path)return FALSE;
+    if(!path){
+        wcsncpy_s(text,capacity,task->folder_ambiguous?
+            (g_russian?L"Найдено несколько папок. Выберите нужную из списка.":L"Several matches. Choose a folder from the list."):
+            (g_russian?L"Привязать папку…":L"Link folder…"),_TRUNCATE);
+        return TRUE;
+    }
     const wchar_t *name=PathFindFileNameW(path),*action=task->folder_unavailable?
         (g_russian?L"Папка недоступна":L"Folder unavailable"):(g_russian?L"Открыть папку":L"Open folder");
     wcsncpy_s(text,capacity,action,_TRUNCATE);
@@ -604,12 +615,7 @@ static PWSTR ChooseTaskFolderFrom(HWND owner,const wchar_t *initial_path)
 
 static PWSTR ChooseTaskFolder(HWND owner){return ChooseTaskFolderFrom(owner,NULL);}
 
-static void PickTaskFolder(const wchar_t *key,ULONGLONG scope)
-{
-    PWSTR path=ChooseTaskFolder(g_window);
-    if(path&&scope==g_bookmark_identity_generation&&(!TaskFolderExists(path)||!SaveTaskFolder(key,path)))TaskFolderSaveError();
-    CoTaskMemFree(path);
-}
+static void PickTaskFolder(const wchar_t *key,ULONGLONG scope,POINT anchor);
 
 typedef struct {
     IDropTarget target;
