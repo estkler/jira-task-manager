@@ -10,13 +10,14 @@
 typedef struct NativeNotificationPreferences {
     BOOL tasks,comments;
     wchar_t excluded[NATIVE_EXCLUDED_EMAILS_CAPACITY];
-    BOOL statuses;
+    BOOL statuses,sound;
 } NativeNotificationPreferences;
 static void NativeNotificationsLoad(const wchar_t *path,NativeNotificationPreferences *preferences)
 {
     preferences->tasks=GetPrivateProfileIntW(L"Notifications",L"Tasks",1,path)!=0;
     preferences->comments=GetPrivateProfileIntW(L"Notifications",L"Comments",1,path)!=0;
     preferences->statuses=GetPrivateProfileIntW(L"Notifications",L"StatusChanges",1,path)!=0;
+    preferences->sound=GetPrivateProfileIntW(L"Notifications",L"Sound",1,path)!=0;
     GetPrivateProfileStringW(L"Notifications",L"ExcludedEmails",NATIVE_EXCLUDED_EMAILS_DEFAULT,
         preferences->excluded,NATIVE_EXCLUDED_EMAILS_CAPACITY,path);
 }
@@ -62,6 +63,7 @@ static BOOL NativeNotificationsSave(const wchar_t *path,const NativeNotification
     return WritePrivateProfileStringW(L"Notifications",L"Tasks",preferences->tasks?L"1":L"0",path)&&
         WritePrivateProfileStringW(L"Notifications",L"Comments",preferences->comments?L"1":L"0",path)&&
         WritePrivateProfileStringW(L"Notifications",L"StatusChanges",preferences->statuses?L"1":L"0",path)&&
+        WritePrivateProfileStringW(L"Notifications",L"Sound",preferences->sound?L"1":L"0",path)&&
         WritePrivateProfileStringW(L"Notifications",L"ExcludedEmails",preferences->excluded,path);
 }
 static void NativeEmailBaselineEntry(const wchar_t *email,wchar_t *entry,size_t capacity)

@@ -1,6 +1,7 @@
 #include <windows.h>
 #include <assert.h>
 static HWND tray_test_window;
+static HWND tray_history_shown;
 static HWND tray_shell_window,tray_foreground_window;
 static HWND tray_window_at_point;
 static int tray_test_restores,tray_test_foregrounds,tray_test_menus,tray_test_menu_result;
@@ -8,6 +9,7 @@ static BOOL tray_pointer_active;
 static BOOL tray_ctrl_down;
 static POINT tray_pointer;
 static HWND tray_snap_frame;
+static RECT tray_widget_at_show;
 static int tray_snap_frames,tray_snap_ink[3];
 static BOOL WINAPI TrayUpdateLayer(HWND window,HDC dest,POINT *point,SIZE *size,HDC source,
     POINT *origin,COLORREF key,BLENDFUNCTION *blend,DWORD flags)
@@ -36,9 +38,12 @@ static BOOL WINAPI TrayShow(HWND window,int command){
     if(GetWindowLongPtrW(window,GWL_STYLE)&WS_CHILD)return ShowWindow(window,command);
     wchar_t class_name[64];
     GetClassNameW(window,class_name,_countof(class_name));
+    if(!wcscmp(class_name,L"Tasklet.NotificationHistory")&&command==SW_SHOW)tray_history_shown=window;
     if(!wcscmp(class_name,L"Tasklet.DesktopWidget")){
-        if(command==SW_SHOWNOACTIVATE&&!tray_shell_window)
+        if(command==SW_SHOWNOACTIVATE&&!tray_shell_window){
+            GetWindowRect(window,&tray_widget_at_show);
             SetWindowPos(window,NULL,30000,30000,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);
+        }
         return ShowWindow(window,command);
     }
     return FALSE;
@@ -47,7 +52,7 @@ static BOOL WINAPI TrayForeground(HWND window){if(window==tray_test_window)tray_
 static HWND WINAPI TrayWindowFromPoint(POINT point){return tray_window_at_point?tray_window_at_point:WindowFromPoint(point);}
 static HWND WINAPI TrayGetShellWindow(void){return tray_shell_window?tray_shell_window:GetShellWindow();}
 static HWND WINAPI TrayGetForegroundWindow(void){return tray_shell_window?tray_foreground_window:GetForegroundWindow();}
-static BOOL WINAPI TrayMenu(HMENU menu,UINT flags,int x,int y,int reserved,HWND owner,const RECT *rect){tray_test_menus++;return tray_test_menu_result;}
+static BOOL WINAPI TrayMenu(HMENU menu,UINT flags,int x,int y,int reserved,HWND owner,const RECT *rect);
 static BOOL TrayNoAccount(void){return FALSE;}
 #define ShowWindow TrayShow
 #define SetForegroundWindow TrayForeground
@@ -61,27 +66,34 @@ static BOOL TrayNoAccount(void){return FALSE;}
 #define UpdateLayeredWindow TrayUpdateLayer
 #include "native.c"
 #undef ShowWindow
+static BOOL WINAPI TrayMenu(HMENU menu,UINT flags,int x,int y,int reserved,HWND owner,const RECT *rect){
+    tray_test_menus++;
+    if(tray_test_menu_result==WIDGET_MENU_OPEN){
+        MENUITEMINFOW info={.cbSize=sizeof(info),.fMask=MIIM_DATA|MIIM_ID};
+        assert(GetMenuItemInfoW(menu,0,TRUE,&info)&&info.wID==WIDGET_MENU_OPEN);
+        PopupItem *item=(PopupItem*)info.dwItemData;
+        assert(item&&item->plain&&!wcscmp(item->text,g_russian?L"Открыть Tasklet":L"Open Tasklet"));
+    }
+    return tray_test_menu_result;
+}
 static LRESULT CALLBACK TrayTestMainSubclass(HWND window,UINT message,WPARAM wp,LPARAM lp,
     UINT_PTR id,DWORD_PTR reference){
     if(message==WM_SIZE||message==WM_SHOWWINDOW||message==WM_TASK_FOLDER_PROBED)
         return WindowProcedure(window,message,wp,lp);
     return DefSubclassProc(window,message,wp,lp);
 }
-static void assert_badge_icon_painted(HWND button){
-    RECT bounds;
-    assert(GetClientRect(button,&bounds));
-    HDC screen=GetDC(button),canvas=CreateCompatibleDC(screen);
-    HBITMAP bitmap=CreateCompatibleBitmap(screen,bounds.right,bounds.bottom);
-    assert(canvas&&bitmap);
-    HGDIOBJ previous=SelectObject(canvas,bitmap);
-    DRAWITEMSTRUCT draw={.CtlID=WIDGET_OPEN,.hwndItem=button,.hDC=canvas,.rcItem=bounds};
-    PaintWidgetButton(&draw);
-    int x=(bounds.right-WidgetScale(18))/2,y=(bounds.bottom-WidgetScale(18))/2;
-    COLORREF ink=RGB(82,97,116);
-    assert(GetPixel(canvas,x+WidgetScale(6),y+WidgetScale(1))==ink&&"The lanyard starts above the pass");
-    assert(GetPixel(canvas,x+WidgetScale(9),y+WidgetScale(5))==ink&&"The lanyard must join the badge");
-    assert(GetPixel(canvas,x+WidgetScale(4),y+WidgetScale(10))==ink&&"The pass must have a visible outline");
-    SelectObject(canvas,previous);DeleteObject(bitmap);DeleteDC(canvas);ReleaseDC(button,screen);
+static void assert_bell_position(HWND widget)
+{
+    RECT bell,menu;
+    assert(!GetDlgItem(widget,8)&&IsWindowVisible(GetDlgItem(widget,WIDGET_BELL)));
+    assert(GetWindowRect(GetDlgItem(widget,WIDGET_BELL),&bell)&&GetWindowRect(GetDlgItem(widget,WIDGET_MENU),&menu));
+    assert(bell.right==menu.left&&menu.top==bell.top&&menu.bottom==bell.bottom);
+}
+static void open_history_from_menu(HWND widget)
+{
+    tray_test_menu_result=WIDGET_MENU_HISTORY;
+    SendMessageW(GetDlgItem(widget,WIDGET_MENU),BM_CLICK,0,0);
+    tray_test_menu_result=0;
 }
 static void assert_bell_centered(HWND button){
     UINT original_dpi=g_desktop_widget_dpi;
@@ -140,10 +152,9 @@ static void assert_plain_workday_clock(HWND button){
     DRAWITEMSTRUCT draw={.CtlID=WIDGET_TIMER,.hwndItem=button,.hDC=canvas,.rcItem=bounds};
     PaintWidgetButton(&draw);
     GdiFlush();
-    for(int y=0;y<bounds.bottom;y++)for(int x=0;x<bounds.right;x++){
-        COLORREF pixel=GetPixel(canvas,x,y);
-        assert(pixel!=RGB(38,128,214)&&pixel!=RGB(220,228,239)&&"The widget clock must not draw a separate progress track");
-    }
+    int y=bounds.bottom-WidgetScale(4);
+    assert(GetPixel(canvas,bounds.right/4,y)==AccentColor());
+    assert(GetPixel(canvas,3*bounds.right/4,y)==(g_dark?RGB(64,79,98):RGB(218,228,241)));
     g_timer_bar_amount=amount;
     SelectObject(canvas,previous);DeleteObject(bitmap);DeleteDC(canvas);ReleaseDC(button,screen);
 }
@@ -205,7 +216,7 @@ static void assert_dark_widget_winter_banner(HWND clock){
         COLORREF pixel=GetPixel(canvas,x,y);
         int r=GetRValue(pixel),g=GetGValue(pixel),b=GetBValue(pixel);
         if(x<bounds.right/4&&b>r+45&&g>r+24)ice++;
-        if(x<bounds.right/4&&y>bounds.bottom*3/4&&r>147&&g>160&&b>180)snow++;
+        if(x<bounds.right/4&&y>(bounds.bottom-WidgetScale(5))*3/4&&r>147&&g>160&&b>180)snow++;
         if(x>bounds.right*3/4&&b>g+40&&r>g+25)party++;
         if(x>bounds.right/2+WidgetScale(38)&&r>g+55&&r>b+15){drink_left=min(drink_left,x);drink_right=max(drink_right,x);}
         if(x>bounds.right/3&&x<bounds.right*2/3&&r>160&&g>160&&b>160)clock_ink++;
@@ -441,6 +452,71 @@ static void drain_widget_folder_probe(void)
     assert(!g_task_folder_probe_pending);
 }
 
+static void check_widget_reviews(HWND widget){
+    TaskItem *saved=g_tasks;int count=g_task_count,old_status_count=g_status_count;
+    int review=old_status_count;assert(review+2<_countof(g_status_names));
+    wcscpy_s(g_status_names[review],128,L"In Review");wcscpy_s(g_status_names[review+1],128,L"Review");
+    int upload=review+2;
+    wcscpy_s(g_status_names[upload],128,L"Upload project");
+    g_status_count=upload+1;
+    TaskItem items[]={
+        {.key=L"A-1",.summary=L"First review",.assigned_to_me=TRUE,.status=review},
+        {.key=L"A-2",.summary=L"Outgoing review",.reported_by_me=TRUE,.status=review},
+        {.key=L"A-3",.summary=L"Current",.assigned_to_me=TRUE,.active=TRUE},
+        {.key=L"A-4",.summary=L"Second review",.assigned_to_me=TRUE,.status=review+1},
+        {.key=L"A-5",.summary=L"Third",.assigned_to_me=TRUE,.status=review},
+        {.key=L"A-6",.summary=L"Fourth",.assigned_to_me=TRUE,.status=review},
+        {.key=L"A-7",.summary=L"Fifth",.assigned_to_me=TRUE,.status=review},
+        {.key=L"A-8",.summary=L"Sixth",.assigned_to_me=TRUE,.status=review}
+    };
+    g_tasks=items;g_task_count=4;RefreshDesktopWidgetTask();
+    assert(WidgetTaskRows()==3&&DesktopWidgetActiveTask()==items+2);
+    HWND first=GetDlgItem(widget,WIDGET_TASK),second=GetDlgItem(widget,WIDGET_TASK+1);
+    HWND third=GetDlgItem(widget,WIDGET_TASK+2),bar=GetDlgItem(widget,WIDGET_TASK_SCROLL);
+    wchar_t text[150];
+    GetWindowTextW(first,text,150);assert(wcsstr(text,L"A-3")&&wcsstr(text,L"In Progress"));
+    GetWindowTextW(second,text,150);assert(wcsstr(text,L"A-1")&&wcsstr(text,L"In Review"));
+    GetWindowTextW(third,text,150);assert(wcsstr(text,L"A-4")&&wcsstr(text,L"In Review"));
+    RECT a,b,c,area;
+    GetClientRect(widget,&area);assert(area.bottom==DesktopWidgetHeight(3,g_widget_feed_open));
+    GetWindowRect(first,&a);GetWindowRect(second,&b);GetWindowRect(third,&c);
+    assert(a.bottom==b.top&&b.bottom==c.top&&!IsWindowVisible(bar));
+    if(g_widget_feed_open){
+        RECT feed;GetWindowRect(GetDlgItem(widget,WIDGET_FEED),&feed);
+        if(g_widget_edge&WIDGET_BOTTOM)assert(feed.bottom<=a.top);else assert(c.bottom<=feed.top);
+        WidgetEdge original=g_widget_edge;g_widget_edge=WIDGET_BOTTOM;LayoutDesktopWidget(widget);
+        GetWindowRect(first,&a);GetWindowRect(second,&b);GetWindowRect(third,&c);
+        GetWindowRect(GetDlgItem(widget,WIDGET_FEED),&feed);
+        RECT timer;GetWindowRect(GetDlgItem(widget,WIDGET_TIMER),&timer);
+        assert(feed.bottom<=a.top&&a.bottom==b.top&&b.bottom==c.top&&c.bottom<=timer.top);
+        g_widget_edge=original;LayoutDesktopWidget(widget);
+    }
+    NMTTDISPINFOW tip={.hdr={.hwndFrom=g_widget_tooltip,.idFrom=(UINT_PTR)third,.code=TTN_GETDISPINFOW}};
+    SendMessageW(widget,WM_NOTIFY,0,(LPARAM)&tip);assert(wcsstr(tip.lpszText,L"Second review"));
+    g_task_count=_countof(items);RefreshDesktopWidgetTask();
+    assert(WidgetTaskRows()==5&&IsWindowVisible(bar));
+    SendMessageW(second,WM_MOUSEWHEEL,MAKEWPARAM(0,-WHEEL_DELTA),0);
+    assert(g_widget_tasks.offset==1&&wcsstr(DesktopWidgetTaskLabel(0),L"A-3")&&wcsstr(DesktopWidgetTaskLabel(1),L"A-4"));
+    SendMessageW(widget,WM_VSCROLL,SB_BOTTOM,(LPARAM)bar);
+    assert(wcsstr(DesktopWidgetTaskLabel(4),L"A-8")&&wcsstr(DesktopWidgetTaskLabel(0),L"A-3"));
+    items[7].status=items[1].status=upload;
+    RefreshDesktopWidgetTask();
+    assert(!g_widget_tasks.offset&&g_widget_tasks.uploads==1&&g_widget_tasks.total==7);
+    assert(wcsstr(DesktopWidgetTaskLabel(0),L"In Progress"));
+    GetWindowTextW(second,text,150);assert(wcsstr(text,L"A-8")&&wcsstr(text,L"Upload project"));
+    assert(wcsstr(DesktopWidgetTaskLabel(2),L"In Review"));
+    items[3].status=upload;RefreshDesktopWidgetTask();
+    assert(g_widget_tasks.uploads==2&&wcsstr(DesktopWidgetTaskLabel(1),L"A-4")&&wcsstr(DesktopWidgetTaskLabel(2),L"A-8"));
+    items[2].assigned_to_me=FALSE;g_task_count=4;RefreshDesktopWidgetTask();
+    assert(!DesktopWidgetActiveTask()&&wcsstr(DesktopWidgetTaskLabel(0),L"Upload project"));
+    assert(wcsstr(DesktopWidgetTaskLabel(1),L"In Review"));
+    items[3].status=review+1;RefreshDesktopWidgetTask();
+    assert(WidgetTaskRows()==2&&!DesktopWidgetActiveTask()&&!IsWindowVisible(third)&&!IsWindowVisible(bar));
+    assert(wcsstr(DesktopWidgetTaskLabel(0),L"A-1")&&wcsstr(DesktopWidgetTaskLabel(1),L"A-4"));
+    g_widget_hide_task=TRUE;RefreshDesktopWidgetTask();assert(!IsWindowVisible(first)&&!IsWindowVisible(second));
+    g_widget_hide_task=FALSE;g_tasks=saved;g_task_count=count;g_status_count=old_status_count;
+    RefreshDesktopWidgetTask();
+}
 static void desktop_widget_contract(void){
     WindowProcedure(g_window,WM_CLOSE,0,0);
     assert(!g_desktop_widget&&!IsWindowVisible(g_window));
@@ -460,9 +536,30 @@ static void desktop_widget_contract(void){
     assert(IsIconic(g_window)&&GetForegroundWindow()!=widget);
     HWND bell=GetDlgItem(widget,WIDGET_BELL);
     assert_bell_centered(bell);
-    assert(!g_widget_feed_open&&!IsWindowVisible(GetDlgItem(widget,WIDGET_TASK)));
+    assert_bell_position(widget);
+    RefreshDesktopWidgetTask();
+    assert(!g_widget_feed_open&&IsWindowVisible(GetDlgItem(widget,WIDGET_TASK)));
+    check_widget_reviews(widget);
+    int elapsed_before_hide=g_workday_elapsed_seconds;
+    tray_test_menu_result=WIDGET_MENU_TASK;
+    SendMessageW(GetDlgItem(widget,WIDGET_MENU),BM_CLICK,0,0);
+    assert(!IsWindowVisible(GetDlgItem(widget,WIDGET_TASK))&&DesktopWidgetActiveTask()==&tasks[1]);
+    tray_test_menu_result=WIDGET_MENU_OPEN;
+    SendMessageW(GetDlgItem(widget,WIDGET_MENU),BM_CLICK,0,0);
+    assert(!IsIconic(g_window)&&IsWindowVisible(g_window)&&IsWindowVisible(widget));
+    ShowWindow(g_window,SW_SHOWMINNOACTIVE);
+    tray_test_menu_result=WIDGET_MENU_TASK;
+    SendMessageW(GetDlgItem(widget,WIDGET_MENU),BM_CLICK,0,0);
+    assert(IsWindowVisible(GetDlgItem(widget,WIDGET_TASK))&&elapsed_before_hide==g_workday_elapsed_seconds);
+    tray_test_menu_result=0;
+    SendMessageW(GetDlgItem(widget,WIDGET_TASK),BM_CLICK,0,0);
+    assert(!IsIconic(g_window)&&IsWindowVisible(g_window)&&IsWindowVisible(widget));
+    ShowWindow(g_window,SW_SHOWMINNOACTIVE);
+    ActivityEntry seed={.kind=ACTIVITY_TASK,.detected=CurrentFileTime(),.unread=TRUE,.key=L"DEMO-104"};
+    assert(ActivityInsert(&g_activity_feed,&seed));
     RECT collapsed;assert(GetWindowRect(widget,&collapsed));
-    SendMessageW(bell,BM_CLICK,0,0);
+    RefreshDesktopWidgetFeed();
+    assert(g_widget_feed_open&&"The first unread event opens the feed without a bell click");
     if(CommentAnimationEnabled()){
         RECT first;assert(GetWindowRect(widget,&first)&&EqualRect(&collapsed,&first)&&"Opening the feed must animate from the compact frame");
         ULONGLONG winter_phase=g_widget_winter_started;
@@ -494,8 +591,13 @@ static void desktop_widget_contract(void){
     assert(active_client.right>=WidgetScale(WIDGET_FEED_WIDTH)&&active_client.bottom==DesktopWidgetHeight(TRUE,TRUE));
     assert(active_client.bottom>DesktopWidgetTimerRect(widget).bottom+WidgetScale(20)&&
         "Active tasks must have their own row below the workday timer");
-    HWND open=GetDlgItem(widget,WIDGET_OPEN),task=GetDlgItem(widget,WIDGET_TASK),hide=GetDlgItem(widget,WIDGET_HIDE);
-    assert(open&&task&&IsWindowVisible(task));
+    HWND task=GetDlgItem(widget,WIDGET_TASK),more=GetDlgItem(widget,WIDGET_MENU);
+    RECT buttons[3];
+    assert(!GetDlgItem(widget,1)&&"The former badge control must be removed");
+    assert(GetWindowRect(GetDlgItem(widget,WIDGET_TIMER),buttons)&&
+        GetWindowRect(bell,buttons+1)&&GetWindowRect(more,buttons+2));
+    for(int i=1;i<_countof(buttons);i++)assert(buttons[i-1].right==buttons[i].left);
+    assert(task&&IsWindowVisible(task));
     wchar_t label[64];GetWindowTextW(task,label,_countof(label));assert(wcsstr(label,L"DEMO-104"));
     assert(wcsstr(label,L"In Progress")&&"The widget must identify the active task's status");
     wchar_t long_summary[_countof(((JiraItem*)0)->summary)];
@@ -510,13 +612,14 @@ static void desktop_widget_contract(void){
     GetWindowRect(task,&task_bounds);MapWindowPoints(NULL,widget,(POINT*)&task_bounds,2);
     assert(task_bounds.top>timer.bottom&&"Long titles must remain below the timer");
     ActivityEntry fixture={.kind=ACTIVITY_TASK,.detected=CurrentFileTime(),.unread=TRUE,.key=L"DEMO-205"};
-    assert(ActivityInsert(&g_activity_feed,&fixture));
+    g_activity_feed.entries[0]=fixture;
     RefreshDesktopWidgetFeed();
     HWND feed=GetDlgItem(widget,WIDGET_FEED);
     RECT feed_bounds;
     assert(IsWindowVisible(feed)&&GetWindowRect(feed,&feed_bounds));
     MapWindowPoints(NULL,widget,(POINT*)&feed_bounds,2);
     assert(task_bounds.bottom<=feed_bounds.top&&"In Progress must be above the notifications");
+    check_widget_reviews(widget);
     HWND folder_warning=GetDlgItem(widget,WIDGET_FOLDER_WARNING);
     assert(folder_warning&&"The widget needs a distinct summary for unavailable folders");
     assert(!IsWindowVisible(folder_warning));
@@ -594,7 +697,7 @@ static void desktop_widget_contract(void){
     DestroyWindow(details);
     CloseTaskFolderWatch(&tasks[1]);free(tasks[1].folder_path);tasks[1].folder_path=NULL;
     assert(RemoveDirectoryW(folder));
-    g_activity_feed.count=0;
+    g_activity_feed.entries[0]=seed;
     RefreshDesktopWidgetFeed();
     HWND clock=GetDlgItem(widget,WIDGET_TIMER);
     assert(clock&&"The widget clock must be an interactive control");
@@ -677,13 +780,12 @@ static void desktop_widget_contract(void){
     GetClientRect(widget,&expanded);
     tasks[1].active=FALSE;
     if(g_widget_motion.settling)AdvanceWidgetMotion(widget,g_widget_motion.release_started+WIDGET_SETTLE_MS);
-    RefreshDesktopWidgetTask();GetWindowTextW(open,label,_countof(label));assert(!wcscmp(label,L"Открыть Jira Tasklet"));
+    RefreshDesktopWidgetTask();
     assert(!IsWindowVisible(task));
     click_widget_bell(widget);
     GetClientRect(widget,&compact);
     assert(!g_widget_winter_started);
-    assert(compact.bottom==WidgetScale(WIDGET_TOP_HEIGHT)&&compact.right<expanded.right);
-    assert_badge_icon_painted(open);
+    assert(compact.bottom==WidgetScale(WIDGET_TOP_HEIGHT)&&compact.right==expanded.right);
     g_bar_time=TRUE;
     UpdateDesktopWidgetTime();
     RECT mode_bounds;GetClientRect(widget,&mode_bounds);
@@ -755,8 +857,9 @@ static void desktop_widget_contract(void){
     GetWindowRect(widget,&before);
     SendMessageW(bell,BM_CLICK,0,0);
     if(CommentAnimationEnabled()){
-        const UINT controls[]={WIDGET_TASK,WIDGET_FEED,WIDGET_HISTORY};
+        const UINT controls[]={WIDGET_TASK,WIDGET_FEED,WIDGET_READ_ALL};
         AdvanceWidgetFeedMotion(widget,g_widget_feed_motion.started+9);
+        assert_bell_position(widget);
         RECT clock_frame;
         assert(GetWindowRect(clock,&clock_frame));
         for(int i=0;i<_countof(controls);i++){
@@ -770,8 +873,13 @@ static void desktop_widget_contract(void){
     assert(g_widget_feed_open&&GetWindowRect(widget,&after)&&after.bottom==before.bottom&&after.top<before.top);
     RECT header=DesktopWidgetTimerRect(widget);
     assert(header.top>WidgetScale(WIDGET_FEED_HEADER));
+    click_widget_bell(widget);
+    RefreshDesktopWidgetFeed();
+    assert(!g_widget_feed_open&&g_widget_activity_count==1);
     assert(ActivityInsert(&g_activity_feed,&fixture));
     RefreshDesktopWidgetFeed();
+    CompleteWidgetFeedMotion(widget);
+    assert(g_widget_feed_open&&g_widget_activity_count==2&&IsWindowVisible(feed));
     HMONITOR bottom_monitor=MonitorFromWindow(widget,MONITOR_DEFAULTTONEAREST);
     MONITORINFO bottom_info={sizeof(bottom_info)};
     assert(GetMonitorInfoW(bottom_monitor,&bottom_info));
@@ -803,13 +911,21 @@ static void desktop_widget_contract(void){
     assert(!g_widget_motion.settling&&!IsWindow(tray_snap_frame)&&GetCapture()==clock);
     send_widget_pointer(clock,WM_LBUTTONUP,workday);
 
-    SendMessageW(open,BM_CLICK,0,0);
+    tray_test_menu_result=WIDGET_MENU_OPEN;
+    SendMessageW(more,BM_CLICK,0,0);
     assert(!IsIconic(g_window)&&IsWindowVisible(widget));
     WindowProcedure(g_window,WM_CLOSE,0,0);
     assert(!IsWindowVisible(g_window)&&IsWindowVisible(widget));
     WindowProcedure(g_window,WM_TRAYICON,1,WM_LBUTTONUP);
     assert(IsWindowVisible(g_window)&&IsWindowVisible(widget));
-    SendMessageW(hide,BM_CLICK,0,0);
+    tray_test_menu_result=IDM_TRAY_MUTE;SendMessageW(more,BM_CLICK,0,0);
+    CompleteWidgetFeedMotion(widget);
+    assert(g_notifications_muted&&!g_widget_feed_open&&GetPrivateProfileIntW(L"Notifications",L"Muted",0,g_settings_path));
+    RefreshDesktopWidgetFeed();
+    assert(!g_widget_feed_open&&!IsWindowVisible(feed));
+    click_widget_bell(widget);
+    assert(!g_notifications_muted&&g_widget_feed_open&&ActivityUnread(&g_activity_feed)==2);
+    tray_test_menu_result=WIDGET_MENU_HIDE;SendMessageW(more,BM_CLICK,0,0);
     assert(!IsWindowVisible(widget)&&IsWindowVisible(g_window));
     ShowWindow(g_window,SW_SHOWMINNOACTIVE);
     assert(!IsWindowVisible(widget)&&IsIconic(g_window));
@@ -912,6 +1028,24 @@ static void desktop_widget_visibility_contract(void){
     DeleteFileW(g_lifecycle.log_path);
     g_lifecycle=(NativeLifecycle){0};
 }
+static void assert_history_background(HWND list)
+{
+    RECT bounds,row;
+    GetClientRect(list,&bounds);
+    HDC screen=GetDC(list),dc=CreateCompatibleDC(screen);
+    HBITMAP image=CreateCompatibleBitmap(screen,bounds.right,bounds.bottom);
+    assert(dc&&image);
+    HGDIOBJ previous=SelectObject(dc,image);
+    WidgetFill(dc,bounds,BorderColor());
+    SendMessageW(list,WM_PRINTCLIENT,(WPARAM)dc,PRF_CLIENT|PRF_ERASEBKGND);
+    int y=bounds.bottom-3;
+    if(ListView_GetItemCount(list)==1){
+        assert(ListView_GetItemRect(list,0,&row,LVIR_BOUNDS)&&row.bottom<y);
+        assert(GetPixel(dc,5,row.bottom-1)==PanelColor());
+    }
+    for(int x=0;x<bounds.right;x++)assert(GetPixel(dc,x,y)==PanelColor());
+    SelectObject(dc,previous);DeleteObject(image);DeleteDC(dc);ReleaseDC(list,screen);
+}
 static void desktop_widget_history_contract(void){
     wchar_t legacy_path[MAX_PATH];
     swprintf(legacy_path,_countof(legacy_path),L"%ls.activity-%016llx.bin",g_settings_path,0ULL);
@@ -938,12 +1072,22 @@ static void desktop_widget_history_contract(void){
     g_widget_dismissed=FALSE;g_widget_feed_open=FALSE;
     ShowDesktopWidget();
     HWND widget=g_desktop_widget;assert(widget);
-    HWND button=FindWindowExW(widget,NULL,L"BUTTON",L"История");
-    assert(button&&!IsWindowVisible(button));
+    assert_bell_position(widget);
+    open_history_from_menu(widget);
+    assert(IsWindow(g_widget_history));
+    assert(tray_history_shown==g_widget_history);tray_history_shown=NULL;
+    assert(g_widget_feed_open&&IsWindowVisible(GetDlgItem(widget,WIDGET_FEED)));
+    assert(ActivityUnread(&g_activity_feed)==60);
+    DestroyWindow(g_widget_history);
     click_widget_bell(widget);
-    assert(IsWindowVisible(button));
+    RefreshDesktopWidgetFeed();
+    assert(!g_widget_feed_open&&"An ordinary refresh must preserve a manual collapse");
+    click_widget_bell(widget);
+    assert_bell_position(widget);
     HWND viewport=GetDlgItem(widget,WIDGET_FEED),feed=WidgetFeedList(viewport);
-    assert(SendMessageW(feed,LB_GETCOUNT,0,0)==60&&ActivityUnread(&g_activity_feed)==60);
+    assert(SendMessageW(feed,LB_GETCOUNT,0,0)==1&&ActivityUnread(&g_activity_feed)==60);
+    OpenWidgetActivity(0);
+    assert(SendMessageW(feed,LB_GETCOUNT,0,0)==62&&ActivityUnread(&g_activity_feed)==60);
     SendMessageW(feed,WM_MOUSEWHEEL,MAKEWPARAM(0,-WHEEL_DELTA),0);
     if(CommentAnimationEnabled()){
         assert(SendMessageW(feed,LB_GETTOPINDEX,0,0)==0&&"Wheel input must not jump instantly by several rows");
@@ -977,26 +1121,47 @@ static void desktop_widget_history_contract(void){
     SendMessageW(scrollbar,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(track.right/2,track.bottom+20));
     SendMessageW(scrollbar,WM_LBUTTONUP,0,MAKELPARAM(track.right/2,track.bottom+20));
     RECT last,viewport_bounds;
-    assert(SendMessageW(feed,LB_GETITEMRECT,59,(LPARAM)&last)!=LB_ERR);
+    assert(SendMessageW(feed,LB_GETITEMRECT,61,(LPARAM)&last)!=LB_ERR);
     MapWindowPoints(feed,viewport,(POINT*)&last,2);GetClientRect(viewport,&viewport_bounds);
     assert(last.top>=0&&last.bottom==viewport_bounds.bottom&&"The last notification is fully visible at the scroll limit");
-    SendMessageW(button,BM_CLICK,0,0);
+    open_history_from_menu(widget);
     HWND history=FindWindowExW(NULL,NULL,L"Tasklet.NotificationHistory",NULL);assert(history);
+    LayoutNotificationHistory(history); /* TrayShow keeps test dialogs off screen. */
     HWND list=FindWindowExW(history,NULL,WC_LISTVIEWW,NULL);assert(list&&ListView_GetItemCount(list)==71);
     HWND search=FindWindowExW(history,NULL,L"EDIT",NULL);
     assert(search&&Header_GetItemCount(ListView_GetHeader(list))==HISTORY_COLUMN_COUNT&&
         "Notification history uses the same compact table structure as the task list");
     wchar_t detail[256];
-    ListView_GetItemText(list,70,HISTORY_DETAIL,detail,_countof(detail));
+    BOOL original_language=g_russian;
+    for(int ru=0;ru<=1;ru++){
+        g_russian=ru;ApplyNotificationHistoryAppearance(history);
+        LVCOLUMNW heading={.mask=LVCF_TEXT,.pszText=detail,.cchTextMax=_countof(detail)};
+        assert(ListView_GetColumn(list,0,&heading)&&!wcscmp(detail,ru?L"Дата и время":L"Date and time"));
+        assert(ListView_GetColumn(list,1,&heading)&&!wcscmp(detail,ru?L"Событие":L"Event"));
+        assert(ListView_GetColumn(list,2,&heading)&&!wcscmp(detail,ru?L"Задача или описание":L"Issue or details"));
+        const ActivityEntry *entry=&g_activity_feed.entries[NotificationHistoryIndex(70)];
+        wchar_t expected[32];WidgetFormatTime(ActivityTime(entry),expected,_countof(expected),TRUE);
+        ListView_GetItemText(list,70,0,detail,_countof(detail));assert(*expected&&!wcscmp(detail,expected));
+        ListView_GetItemText(list,70,1,detail,_countof(detail));assert(!wcscmp(detail,WidgetEventTitle(entry->kind)));
+        int width=ListView_GetColumnWidth(list,HISTORY_EVENT);
+        int longest=ListView_GetStringWidth(list,WidgetEventTitle(ACTIVITY_STATUS));
+        assert(width>=longest+2*HistoryScale(list,7)&&width<=longest+HistoryScale(list,20));
+    }
+    g_russian=original_language;ApplyNotificationHistoryAppearance(history);
+    ListView_GetItemText(list,70,2,detail,_countof(detail));
     assert(wcsstr(detail,L"HISTORY-1"));
+    int event_width=ListView_GetColumnWidth(list,HISTORY_EVENT);
     SetWindowTextW(search,L"history-1");
+    assert(ListView_GetColumnWidth(list,HISTORY_EVENT)<event_width);
     assert(ListView_GetItemCount(list)==1&&"Search includes older events and ignores capitalization");
+    assert_history_background(list);
     ListView_GetItemText(list,0,HISTORY_DETAIL,detail,_countof(detail));
     assert(wcsstr(detail,L"HISTORY-1"));
     SetWindowTextW(search,L"To Do");
     assert(ListView_GetItemCount(list)==70&&"Search matches event details");
     SetWindowTextW(search,L"No matching event");
     assert(ListView_GetItemCount(list)==0);
+    assert_history_background(list);
     SendMessageW(search,WM_KEYDOWN,VK_ESCAPE,0);
     assert(ListView_GetItemCount(list)==71&&IsWindow(history));
     SetActivityScope(&(JiraSnapshot){.server=L"https://jira.example.test",.account=L"Other"});
@@ -1065,7 +1230,7 @@ static void widget_activity_navigation_contract(void){
     assert(ActivityInsert(&g_activity_feed,&entry));
     ShowDesktopWidget();
     HWND widget=g_desktop_widget;assert(widget);
-    click_widget_bell(widget);
+    assert(g_widget_feed_open);
     HWND viewport=GetDlgItem(widget,WIDGET_FEED),feed=WidgetFeedList(viewport);
     COLORREF idle_edge=widget_activity_row_edge(feed,0);
     assert(idle_edge==WidgetHoverColor());
@@ -1089,6 +1254,8 @@ static void widget_activity_navigation_contract(void){
     entry=(ActivityEntry){.kind=ACTIVITY_STATUS,.detected=entry.detected+1,.unread=TRUE,.key=L"JUMP-1"};
     assert(ActivityInsert(&g_activity_feed,&entry));
     RefreshDesktopWidgetFeed();
+    CompleteWidgetFeedMotion(widget);
+    assert(g_widget_feed_open&&IsWindowVisible(viewport));
     assert(!g_widget_feed_click.started&&widget_activity_row_edge(feed,0)==WidgetHoverColor()&&
         "A feed refresh must not highlight a new entry at the old index");
     SendMessageW(feed,LB_SETCURSEL,0,0);
@@ -1110,8 +1277,13 @@ static void desktop_widget_resize_contract(void){
     RECT work=info.rcWork;
     g_widget_dismissed=FALSE;g_desktop_widget_enabled=TRUE;g_widget_feed_open=FALSE;
     ActivityEntry entry={.kind=ACTIVITY_TASK,.detected=CurrentFileTime(),.key=L"RESIZE-1",.unread=TRUE};
-    for(int i=0;i<12;i++){entry.detected++;assert(ActivityInsert(&g_activity_feed,&entry));}
+    for(int i=0;i<12;i++){
+        swprintf(entry.key,_countof(entry.key),L"RESIZE-%d",i+1);
+        entry.detected++;assert(ActivityInsert(&g_activity_feed,&entry));
+    }
     ShowDesktopWidget();HWND widget=g_desktop_widget;assert(widget);
+    assert(g_widget_feed_open);
+    click_widget_bell(widget);
     for(int i=0;i<4;i++){
         BOOL bottom=i%2;
         WidgetEdge edges=(bottom?WIDGET_BOTTOM:WIDGET_TOP)|(i>=2?WIDGET_RIGHT:WIDGET_FLOATING);
@@ -1141,8 +1313,9 @@ static void desktop_widget_resize_contract(void){
         DestroyWindow(widget);g_widget_feed_open=FALSE;
         ShowDesktopWidget();widget=g_desktop_widget;assert(widget);
         assert(g_widget_edge==edges);
-        click_widget_bell(widget);assert(GetWindowRect(widget,&after)&&after.bottom-after.top==height&&"The expanded height survives recreating the widget");
-        assert(WidgetEdgesWithin(work,after,edges,0)==edges);
+        assert(g_widget_feed_open&&GetWindowRect(widget,&after)&&after.bottom-after.top==height&&"The expanded height survives recreating the widget");
+        /* TrayShow moves the test surface off screen immediately after placement. */
+        assert(WidgetEdgesWithin(work,tray_widget_at_show,edges,0)==edges);
         click_widget_bell(widget);
     }
     g_widget_edge=WIDGET_RIGHT;g_widget_position=(POINT){work.right-WidgetScale(250),work.bottom-WidgetScale(WIDGET_TOP_HEIGHT)};
@@ -1159,13 +1332,35 @@ static void desktop_widget_resize_contract(void){
     int saved_height=g_widget_feed_height,expanded_height=after.bottom-after.top;
     for(UINT i=0;i<g_activity_feed.count;i++)g_activity_feed.entries[i].unread=FALSE;
     RefreshDesktopWidgetFeed();
+    CompleteWidgetFeedMotion(widget);
     assert(GetWindowRect(widget,&after)&&!IsWindowVisible(GetDlgItem(widget,WIDGET_FEED))&&
-        IsWindowVisible(GetDlgItem(widget,WIDGET_HISTORY))&&g_widget_feed_height==saved_height);
-    assert(after.bottom-after.top==WidgetScale(DesktopWidgetExpandedChrome(FALSE))&&
-        after.bottom-after.top<expanded_height&&"Empty history leaves a compact row without discarding the user's size");
+        !g_widget_feed_open&&g_widget_feed_height==saved_height);
+    assert_bell_position(widget);
+    assert(after.bottom-after.top==WidgetScale(WIDGET_TOP_HEIGHT)&&after.bottom-after.top<expanded_height);
+    click_widget_bell(widget);
+    HWND history=FindWindowExW(NULL,NULL,L"Tasklet.NotificationHistory",NULL);
+    assert(history&&history==tray_history_shown&&!g_widget_feed_open);DestroyWindow(history);
     g_activity_feed.entries[0].unread=TRUE;RefreshDesktopWidgetFeed();
+    CompleteWidgetFeedMotion(widget);
     assert(GetWindowRect(widget,&after)&&after.bottom-after.top==expanded_height&&g_widget_feed_height==saved_height);
-    DestroyWindow(widget);ActivityFree(&g_activity_feed);
+    SendMessageW(GetDlgItem(widget,WIDGET_READ_ALL),BM_CLICK,0,0);
+    CompleteWidgetFeedMotion(widget);
+    assert(!g_widget_feed_open&&!ActivityUnread(&g_activity_feed)&&g_activity_feed.count==12);
+    entry=(ActivityEntry){.kind=ACTIVITY_TASK,.detected=CurrentFileTime()+100,.key=L"OTHER-2",.unread=TRUE};
+    assert(ActivityInsert(&g_activity_feed,&entry));
+    entry=(ActivityEntry){.kind=ACTIVITY_COMMENT,.detected=entry.detected+1,.key=L"GROUP-1",.unread=TRUE};
+    assert(ActivityInsert(&g_activity_feed,&entry));
+    entry=(ActivityEntry){.kind=ACTIVITY_STATUS,.detected=entry.detected+1,.key=L"group-1",.unread=TRUE};
+    assert(ActivityInsert(&g_activity_feed,&entry));
+    RefreshDesktopWidgetFeed();CompleteWidgetFeedMotion(widget);
+    assert(g_widget_feed_open&&IsWindowVisible(GetDlgItem(widget,WIDGET_FEED)));
+    assert(g_widget_row_count==2&&g_widget_rows[0].count==2);
+    OpenWidgetActivity(0);
+    assert(g_widget_row_count==5&&g_widget_rows[3].mark);
+    OpenWidgetActivity(3);
+    assert(g_widget_row_count==1&&ActivityUnread(&g_activity_feed)==1&&g_widget_feed_open);
+    assert(!wcscmp(g_activity_feed.entries[g_widget_rows[0].index].key,L"OTHER-2"));
+    DestroyWindow(widget);ActivityFree(&g_activity_feed);DeleteFileW(g_activity_path);
 }
 
 static void complete_folder_discovery(void){
@@ -1177,15 +1372,59 @@ static void complete_folder_discovery(void){
     FinishFolderDiscovery((FolderDiscovery*)result.lParam);
 }
 
+static void nested_folder_contract(const wchar_t *temp){
+    wchar_t root[MAX_PATH],paths[20][MAX_PATH],found[TASK_FOLDER_PATH_CAP];
+    assert(GetTempFileNameW(temp,L"sub",0,root)&&DeleteFileW(root)&&CreateDirectoryW(root,NULL));
+    const wchar_t *folders[]={L"2025",L"2026",L"2026\\December",L"2026\\December\\Client",
+        L"2026\\December\\Client\\DEMO-42 Video",L"2026\\December\\Client\\Other",
+        L"2026\\December\\Client\\Other\\DEMO-99",L"2026\\BlueCloud",L"2025\\DEMO-7",L"2026\\DEMO-7",
+        L"2026\\Assets",L"2026\\Assets\\DEMO-42",L"2026\\DEMO-7\\DEMO-42",L"2026\\202612_SkyMx0001_iterations",
+        L"DEMO-51",L"2026\\DEMO-51",L"2026\\December\\BlueCloud",L"2026\\December\\DEMO-7"};
+    for(int i=0;i<_countof(folders);i++){
+        assert(JoinDiscoveredFolder(root,folders[i],paths[i],MAX_PATH)&&CreateDirectoryW(paths[i],NULL));
+    }
+    FolderDiscovery *scan=calloc(1,sizeof(*scan));assert(scan);
+    wcscpy_s(scan->root,_countof(scan->root),root);ScanDiscoveredFolders(scan);
+    assert(scan->complete&&!scan->partial);
+    TaskItem exact={.key=L"DEMO-42",.summary=L"Creative"},title={.key=L"DEMO-43",.summary=L"BlueCloud"};
+    TaskItem direct={.key=L"DEMO-51",.summary=L"BlueCloud"},nearer={.key=L"DEMO-42",.summary=L"BlueCloud"};
+    TaskItem duplicate={.key=L"DEMO-7"},deep={.key=L"DEMO-99"};
+    TaskItem suggestion={.key=L"DEMO-13",.summary=L"Sky - Video - SkyMx0001 итерации"};
+    BOOL prompt=FALSE;
+    assert(DiscoveredTaskFolder(scan,&exact,found,_countof(found),&prompt)&&!prompt&&!wcscmp(found,paths[4]));
+    assert(DiscoveredTaskFolder(scan,&direct,found,_countof(found),&prompt)&&!prompt&&!wcscmp(found,paths[14]));
+    assert(DiscoveredTaskFolder(scan,&nearer,found,_countof(found),&prompt)&&!prompt&&!wcscmp(found,paths[7]));
+    assert(DiscoveredTaskFolder(scan,&title,found,_countof(found),&prompt)&&!prompt&&!wcscmp(found,paths[7]));
+    assert(!DiscoveredTaskFolder(scan,&deep,found,_countof(found),&prompt)&&!prompt);
+    assert(!DiscoveredTaskFolder(scan,&duplicate,found,_countof(found),&prompt)&&prompt);
+    FolderDiscoveryMatches choices=FindTaskFolderMatches(scan,&duplicate);
+    assert(choices.count==2&&!wcscmp(FolderRelativeName(choices.items[0]),folders[8])&&!wcscmp(FolderRelativeName(choices.items[1]),folders[9]));
+    tray_test_menu_result=2;
+    assert(PickDiscoveredFolder(g_window,scan,&duplicate,found,(POINT){0})==1&&!wcscmp(found,paths[9]));
+    assert(!DiscoveredTaskFolder(scan,&suggestion,found,_countof(found),&prompt)&&prompt);
+    tray_test_menu_result=1;
+    assert(PickDiscoveredFolder(g_window,scan,&suggestion,found,(POINT){0})==1&&!wcscmp(found,paths[13]));
+    tray_test_menu_result=0;
+    scan->partial=3;
+    assert(DiscoveredTaskFolder(scan,&direct,found,_countof(found),&prompt)&&!prompt&&!wcscmp(found,paths[14]));
+    assert(!DiscoveredTaskFolder(scan,&exact,found,_countof(found),&prompt)&&prompt);
+    assert(RemoveDirectoryW(paths[8]));
+    if(scan->watch)assert(WaitForSingleObject(scan->watch,2000)==WAIT_OBJECT_0);
+    FreeFolderDiscovery(scan);
+    for(int i=_countof(folders)-1;i>=0;i--)if(i!=8)assert(RemoveDirectoryW(paths[i]));
+    assert(RemoveDirectoryW(root));
+}
+
 static void folder_discovery_contract(const wchar_t *temp){
+    nested_folder_contract(temp);
     wchar_t root[MAX_PATH],paths[20][MAX_PATH];
     assert(GetTempFileNameW(temp,L"fod",0,root)&&DeleteFileW(root)&&CreateDirectoryW(root,NULL));
-    const wchar_t *names[]={L"pdes-1234_Ролик",L"PDES-12345 Campaign",L"CD-7409 - Animation",
-        L"cd-7409 Duplicate",L"PDES-1234A",L"202612_smm_BoostWeek",L"202612_DV_Power06",L"New_Power06",L"CashWheel02",
-        L"2026_Rlt_AIRlt0093",L"202606_Rlt - Video - AIRlt0164",L"2026_Rlt_AIRlt00930",L"202606_Rlt_AIRlt0093 Backup",
-        L"202610_Poker_Serial",L"202610_Poker_SerialSE",L"202611_Poker_SerialRakingFull RU",L"202610_Poker_Serial EN",
-        L"202606_PDES-6128 BJ - Video - Hit04, Hit05, Hit06",L"202610_Rlt_StaticNumberOne=Loc",
-        L"PDES-8888 File"};
+    const wchar_t *names[]={L"demo-1234_Ролик",L"DEMO-12345 Campaign",L"AB-4001 - Animation",
+        L"ab-4001 Duplicate",L"DEMO-1234A",L"202612_smm_StoryWeek",L"202612_FX_Scene01",L"New_Scene01",L"BlueCloud02",
+        L"2026_Sky_SkyMx0001",L"202606_Sky - Video - SkyMx0002",L"2026_Sky_SkyMx00010",L"202606_Sky_SkyMx0001 Backup",
+        L"202610_Ocean_Reef",L"202610_Ocean_ReefSE",L"202611_Ocean_ReefPanorama RU",L"202610_Ocean_Reef EN",
+        L"202606_DEMO-2006 FX - Video - Sea01, Sea02, Sea03",L"202610_Sky_SampleSceneOne=Loc",
+        L"DEMO-8888 File"};
     for(int i=0;i<_countof(names)-1;i++){
         assert(JoinDiscoveredFolder(root,names[i],paths[i],_countof(paths[i])));
         assert(CreateDirectoryW(paths[i],NULL));
@@ -1194,24 +1433,24 @@ static void folder_discovery_contract(const wchar_t *temp){
     assert(JoinDiscoveredFolder(root,names[file_index],paths[file_index],_countof(paths[file_index])));
     HANDLE file=CreateFileW(paths[file_index],GENERIC_WRITE,0,NULL,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,NULL);
     assert(file!=INVALID_HANDLE_VALUE);CloseHandle(file);
-    TaskItem tasks[]={{.key=L"PDES-1234",.assigned_to_me=TRUE},{.key=L"PDES-12345",.reported_by_me=TRUE},
-        {.key=L"CD-7409",.assigned_to_me=TRUE,.reported_by_me=TRUE},{.key=L"PDES-8888"},
-        {.key=L"PDES-1",.summary=L"Boost week (Winter skin)"},
-        {.key=L"PDES-2",.summary=L"DV - Video - Power06"},
-        {.key=L"PDES-3",.summary=L"Rlt - Video - CashWheel"},
-        {.key=L"PDES-6699",.summary=L"Rlt - Video - AIRlt0093 итерации"},
-        {.key=L"PDES-6700",.summary=L"Rlt - Video - AIRlt0164 итерации"},
-        {.key=L"PDES-6532",.summary=L"Poker - Video - Serial RU"},
-        {.key=L"PDES-6533",.summary=L"Poker - Video - SerialSE RU"},
-        {.key=L"PDES-6534",.summary=L"Poker - Video - SerialRakingFull RU"},
-        {.key=L"PDES-6128",.summary=L"Renamed issue"},
-        {.key=L"PDES-6581",.summary=L"Rlt - ASO Video - StaticNumberOne - английский для FR, IT, DE"},
-        {.key=L"PDES-42",.summary=L"Poker - Video - Serial EN"}};
+    TaskItem tasks[]={{.key=L"DEMO-1234",.assigned_to_me=TRUE},{.key=L"DEMO-12345",.reported_by_me=TRUE},
+        {.key=L"AB-4001",.assigned_to_me=TRUE,.reported_by_me=TRUE},{.key=L"DEMO-8888"},
+        {.key=L"DEMO-1",.summary=L"Story week (Sample theme)"},
+        {.key=L"DEMO-2",.summary=L"FX - Video - Scene01"},
+        {.key=L"DEMO-3",.summary=L"Sky - Video - BlueCloud"},
+        {.key=L"DEMO-2001",.summary=L"Sky - Video - SkyMx0001 итерации"},
+        {.key=L"DEMO-2002",.summary=L"Sky - Video - SkyMx0002 итерации"},
+        {.key=L"DEMO-2003",.summary=L"Ocean - Video - Reef RU"},
+        {.key=L"DEMO-2004",.summary=L"Ocean - Video - ReefSE RU"},
+        {.key=L"DEMO-2005",.summary=L"Ocean - Video - ReefPanorama RU"},
+        {.key=L"DEMO-2006",.summary=L"Renamed issue"},
+        {.key=L"DEMO-2007",.summary=L"Sky - ASO Video - SampleSceneOne - английский для FR, IT, DE"},
+        {.key=L"DEMO-42",.summary=L"Ocean - Video - Reef EN"}};
     assert(RemoveDirectoryW(paths[12]));
     g_tasks=tasks;g_task_count=_countof(tasks);
     wcscpy_s(g_snapshot.server,_countof(g_snapshot.server),L"https://folder.example.test");
     wcscpy_s(g_snapshot.identity.account_id,_countof(g_snapshot.identity.account_id),L"folder-fixture");
-    assert(!TaskFolderPath(&tasks[0])&&SaveTaskFolder(L"PDES-12345",paths[4]));
+    assert(!TaskFolderPath(&tasks[0])&&SaveTaskFolder(L"DEMO-12345",paths[4]));
     OpenFolderBindings(g_window,root);
     assert(g_folder_preview.active&&g_folder_preview.pending&&FolderBindingList());
     assert(g_folder_binding_loading&&!IsWindowEnabled(FolderBindingList())&&"Initial matching covers the incomplete folder list");
@@ -1229,7 +1468,7 @@ static void folder_discovery_contract(const wchar_t *temp){
     OpenFolderBindings(g_window,root);
     complete_folder_discovery();
     FolderDiscovery *preview=g_folder_preview.result;
-    assert(preview&&SaveFolderDiscoveryRoot(root)&&g_folder_discovery==preview&&!g_folder_preview.active);
+    assert(preview&&SaveFolderDiscoveryRoot(root,TRUE)&&g_folder_discovery==preview&&!g_folder_preview.active);
     assert(g_folder_discovery&&g_folder_discovery->complete&&g_folder_discovery->count==file_index-1);
     assert(tasks[0].folder_automatic&&!wcscmp(TaskFolderPath(&tasks[0]),paths[0]));
     assert(!tasks[1].folder_automatic&&!wcscmp(TaskFolderPath(&tasks[1]),paths[4]));
@@ -1275,9 +1514,15 @@ static void folder_discovery_contract(const wchar_t *temp){
     UpdateOpenFolderBindings(g_window,root);
     ListView_GetItemText(FolderBindingList(),0,FOLDER_PATH,displayed,_countof(displayed));
     assert(!wcscmp(displayed,paths[0]));
-    assert(SaveTaskFolder(L"PDES-12345",NULL)&&tasks[1].folder_automatic&&!wcscmp(TaskFolderPath(&tasks[1]),paths[1]));
+    assert(SaveTaskFolder(L"DEMO-12345",NULL)&&tasks[1].folder_automatic&&!wcscmp(TaskFolderPath(&tasks[1]),paths[1]));
     g_folder_discovery_root[0]=0;LoadFolderDiscoveryRoot();assert(!wcscmp(g_folder_discovery_root,root));
-    assert(SaveFolderDiscoveryRoot(L"")&&!TaskFolderPath(&tasks[0])&&!TaskFolderPath(&tasks[1]));
+    assert(SaveFolderDiscoveryRoot(root,FALSE)&&!TaskFolderPath(&tasks[0])&&!TaskFolderPath(&tasks[1]));
+    assert(!g_folder_discovery&&!g_folder_discovery_root[0]&&!g_folder_saved_enabled);
+    LoadFolderDiscoveryRoot();QueueFolderDiscovery();
+    assert(!wcscmp(g_folder_saved_root,root)&&!g_folder_discovery_pending&&!g_folder_discovery_root[0]);
+    assert(WritePrivateProfileStringW(L"FolderDiscovery",L"Enabled",NULL,g_settings_path));
+    LoadFolderDiscoveryRoot();assert(!g_folder_saved_enabled&&!g_folder_discovery_root[0]&&!wcscmp(root,g_folder_saved_root));
+    assert(SaveFolderDiscoveryRoot(L"",FALSE));
     OpenFolderBindings(g_window,L"");
     assert(g_widget_folder_details&&FolderBindingList()&&ListView_GetItemCount(FolderBindingList())==_countof(tasks));
     HWND list=FolderBindingList();
@@ -1314,15 +1559,15 @@ static void folder_discovery_contract(const wchar_t *temp){
     assert(ListView_GetItemCount(list)==2&&FolderBindingTask(list,0)==1&&FolderBindingTask(list,1)==2);
     SendMessageW(incoming,BM_CLICK,0,0);
     assert(ListView_GetItemCount(list)==_countof(tasks)&&FolderBindingTask(list,0)==1);
-    SetWindowTextW(GetDlgItem(g_widget_folder_details,WIDGET_DETAILS_SEARCH),L"boost week");
+    SetWindowTextW(GetDlgItem(g_widget_folder_details,WIDGET_DETAILS_SEARCH),L"story week");
     assert(ListView_GetItemCount(FolderBindingList())==1&&FolderBindingTask(FolderBindingList(),0)==4);
-    assert(SaveTaskFolder(L"PDES-1",paths[5]));
-    int boost=4;
-    tasks[4].folder_recheck=FALSE;tasks[4].folder_checked_at=GetTickCount64();UpdateFolderBindingStatuses(&boost,1,FALSE);
+    assert(SaveTaskFolder(L"DEMO-1",paths[5]));
+    int story=4;
+    tasks[4].folder_recheck=FALSE;tasks[4].folder_checked_at=GetTickCount64();UpdateFolderBindingStatuses(&story,1,FALSE);
     wchar_t status[64];ListView_GetItemText(FolderBindingList(),0,FOLDER_STATUS,status,_countof(status));assert(status[0]==L'✓');
-    tasks[4].folder_unavailable=TRUE;UpdateFolderBindingStatuses(&boost,1,TRUE);
+    tasks[4].folder_unavailable=TRUE;UpdateFolderBindingStatuses(&story,1,TRUE);
     ListView_GetItemText(FolderBindingList(),0,FOLDER_STATUS,status,_countof(status));assert(status[0]==L'×');
-    assert(SaveTaskFolder(L"PDES-1",NULL));DestroyWindow(g_widget_folder_details);
+    assert(SaveTaskFolder(L"DEMO-1",NULL));DestroyWindow(g_widget_folder_details);
     g_tasks=NULL;g_task_count=0;g_snapshot=(JiraSnapshot){0};
     assert(DeleteFileW(paths[file_index]));
     for(int i=0;i<file_index;i++)assert(RemoveDirectoryW(paths[i]));

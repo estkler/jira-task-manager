@@ -58,10 +58,12 @@ static BOOL InstallIssueStatuses(const JiraSnapshot *patch,const wchar_t *prefer
     for(int i=0;i<patch->count;i++){
         const JiraItem *source=&patch->items[i];int index=TaskByKey(source->key);if(index<0)continue;
         TaskItem *task=&g_tasks[index];task->status=(TaskStatus)mapped[i];
+        task->resolved_utc=patch->resolved?patch->resolved[i]:0;
         task->assigned_to_me=source->assigned_to_me;task->reported_by_me=source->reported_by_me;
         task->active=source->assigned_to_me&&!_wcsicmp(source->status_name,L"In Progress");
         for(int j=0;j<g_snapshot.count;j++)if(!_wcsicmp(g_snapshot.items[j].key,source->key)){
-            JiraItem *item=&g_snapshot.items[j];item->updated[0]=0;wcscpy_s(item->status_id,80,source->status_id);wcscpy_s(item->status_name,128,source->status_name);
+            if(g_snapshot.reporters&&patch->reporters)g_snapshot.reporters[j]=patch->reporters[i];
+            JiraItem *item=&g_snapshot.items[j];JiraInvalidateDetail(&g_snapshot,j);wcscpy_s(item->status_id,80,source->status_id);wcscpy_s(item->status_name,128,source->status_name);
             /* The live row reflects current ownership. Keep the last full
                membership baseline until the assignment check has run. */
             wcscpy_s(item->category,32,source->category);break;
@@ -83,6 +85,7 @@ static BOOL InstallIssueStatuses(const JiraSnapshot *patch,const wchar_t *prefer
     }
     g_flash_task=-1;g_status_pulse_task=-1;KillTimer(g_list,2);KillTimer(g_list,4);
     BOOL preserve=g_preserve_popover_refresh;g_preserve_popover_refresh=TRUE;RefreshTaskList();g_preserve_popover_refresh=preserve;
+    RefreshPlan();
     UpdateTooltips();return TRUE;
 }
 static void SwitchSyncResolve(void)

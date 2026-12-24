@@ -233,6 +233,7 @@ static void UpdateUiAutoTick(void){
     UpdateUiBeginCheckMode(u_settings,TRUE);
 }
 static void UpdateUiNotifyAvailable(void){
+    if(g_notifications_muted)return;
     wchar_t version[64],previous[64];swprintf(version,64,L"%lu.%lu.%lu",u_release.version.major,u_release.version.minor,u_release.version.patch);
     GetPrivateProfileStringW(L"Updates",L"NotifiedVersion",L"",previous,64,g_settings_path);
     if(!wcscmp(version,previous)){

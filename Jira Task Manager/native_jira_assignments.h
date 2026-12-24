@@ -22,6 +22,81 @@ static JiraAssignmentEvent *AssignmentAppend(JiraSnapshot *out,JiraAssignmentKin
     return event;
 }
 
+/* Only recover complete trips away and back between two verified revisions
+   with the same owner. Display names alone are not proof of identity. */
+typedef struct AssignmentStep {
+    ULONGLONG time;
+    int item;
+    wchar_t id[21];
+} AssignmentStep;
+static int AssignmentTimeOrder(const void *left,const void *right)
+{
+    const AssignmentStep *a=left,*b=right;
+    if(a->time!=b->time)return a->time<b->time?-1:1;
+    int digits=(int)wcslen(a->id)-(int)wcslen(b->id);
+    return digits?digits:wcscmp(a->id,b->id);
+}
+static BOOL AssignmentIsMe(const JiraUserIdentity *me,const wchar_t *id)
+{
+    return *id&&(!wcscmp(me->key,id)||!wcscmp(me->account_id,id)||!wcscmp(me->name,id));
+}
+static void AssignmentReadHistory(AssignmentBatch *batch,const NJDoc *doc,int issue,const JiraItem *item)
+{
+    ULONGLONG since=0;
+    for(int i=0;i<batch->count;i++)if(!wcscmp(batch->prior[i]->id,item->id)){
+        since=NativeCommentUtcTime(batch->prior[i]->updated);break;
+    }
+    ULONGLONG until=NativeCommentUtcTime(item->updated);
+    if(!since||until<=since)return;
+    int log=nj_get(doc,issue,"changelog"),array=nj_get(doc,log,"histories");
+    if(array<0||doc->tokens[array].kind!=NJ_ARRAY||doc->tokens[array].count<2)return;
+    AssignmentStep *steps=calloc(doc->tokens[array].count,sizeof(*steps));
+    if(!steps)return;
+    JiraSnapshot *out=batch->result;
+    int count=0,base=out->assignment_count;
+    for(int h=array+1;h<doc->tokens[array].next;h=doc->tokens[h].next){
+        wchar_t stamp[80];int items=nj_get(doc,h,"items");
+        if(items<0||doc->tokens[items].kind!=NJ_ARRAY||!field(doc,h,"created",stamp,80))continue;
+        ULONGLONG time=NativeCommentUtcTime(stamp);
+        if(time<=since||time>until)continue;
+        for(int k=items+1;k<doc->tokens[items].next;k=doc->tokens[k].next){
+            wchar_t key[64];
+            if(!field(doc,k,"fieldId",key,64)&&!field(doc,k,"field",key,64))continue;
+            if(_wcsicmp(key,L"assignee"))continue;
+            if(!field(doc,h,"id",steps[count].id,21)||!RefreshIssueId(steps[count].id))goto discard;
+            steps[count].time=time;steps[count++].item=k;break;
+        }
+    }
+    qsort(steps,count,sizeof(*steps),AssignmentTimeOrder);
+    BOOL mine=TRUE;
+    for(int i=0;i<count;i++){
+        int k=steps[i].item,from=nj_get(doc,k,"from"),to=nj_get(doc,k,"to");
+        wchar_t a[256]=L"",b[256]=L"",ref[80];
+        if(from<0||to<0||
+           (doc->tokens[from].kind!=NJ_NULL&&(!nj_string(doc,from,a,256)||!*a))||
+           (doc->tokens[to].kind!=NJ_NULL&&(!nj_string(doc,to,b,256)||!*b)))goto discard;
+        BOOL was=AssignmentIsMe(&out->identity,a),now=AssignmentIsMe(&out->identity,b);
+        if(was!=mine)goto discard;
+        if(was==now)continue;
+        mine=now;
+        swprintf(ref,80,L"history-%ls",steps[i].id);
+        JiraAssignmentKind kind=now?JIRA_RETURNED:(*b?JIRA_TRANSFERRED:JIRA_UNASSIGNED);
+        JiraAssignmentEvent *event=AssignmentAppend(out,kind,item->key,item->summary,ref);
+        if(!event)goto discard;
+        event->occurred=steps[i].time;
+        if(kind==JIRA_TRANSFERRED&&!field(doc,k,"toString",event->owner,_countof(event->owner)))event->owner[0]=0;
+    }
+    if(mine){
+        /* Lead with the latest return in the single Windows notification. */
+        for(int i=base,j=out->assignment_count-1;i<j;i++,j--){
+            JiraAssignmentEvent tmp=out->assignments[i];out->assignments[i]=out->assignments[j];out->assignments[j]=tmp;
+        }
+        free(steps);return;
+    }
+discard:
+    out->assignment_count=base;free(steps);
+}
+
 static BOOL AssignmentCheckBatch(JiraConnection *c,JiraSnapshot *out,JiraDeparture **batch,int count)
 {
     wchar_t ids[640]=L"",path[1024];

@@ -406,7 +406,7 @@ static void TestInlineFolderChoice(const wchar_t *root)
     FolderDiscoveryItem candidates[2]={{0}};
     for(int i=0;i<2;i++)wcscpy_s(candidates[i].key,80,task->key);
     wcscpy_s(candidates[0].name,MAX_PATH,L"First");wcscpy_s(candidates[1].name,MAX_PATH,L"Second");
-    FolderDiscovery scan={.count=2,.items=candidates,.complete=TRUE};wcscpy_s(scan.root,_countof(scan.root),root);
+    FolderDiscovery scan={.count=2,.level_end={2},.items=candidates,.complete=TRUE};wcscpy_s(scan.root,_countof(scan.root),root);
     wchar_t path[MAX_PATH];assert(JoinDiscoveredFolder(root,L"Second",path,MAX_PATH)&&CreateDirectoryW(path,NULL));
     g_folder_discovery=&scan;task->folder_loaded=FALSE;
     task->latest_comment_id=L"123";task->local_note=DuplicateWide(L"note");
@@ -415,6 +415,13 @@ static void TestInlineFolderChoice(const wchar_t *root)
     assert(layout.folder.right-layout.folder.left>D(20)&&layout.folder.right<layout.comment.left&&layout.comment.right<layout.note.left);
     assert(layout.quick_marks==3&&layout.note.right<layout.favorite.left&&layout.favorite.right==layout.pin.left);
     int original_width=ListView_GetColumnWidth(g_list,2);
+    const wchar_t *title_before=task->summary;
+    task->summary=L"Video - Catch05Many01, Catch05Many02 - Hit01, Hit04, Hit05, Hit06 - 60 seconds";
+    ListView_SetColumnWidth(g_list,2,D(410));
+    assert(NameIndicatorsForRow(0,&layout)&&layout.folder.right-layout.folder.left==D(FOLDER_CHOICE_WIDTH));
+    task->summary=L"Catch05";
+    assert(NameIndicatorsForRow(0,&layout)&&layout.folder.right-layout.folder.left>D(FOLDER_CHOICE_WIDTH));
+    task->summary=title_before;
     ListView_SetColumnWidth(g_list,2,D(180));
     assert(NameIndicatorsForRow(0,&layout)&&layout.has_folder&&layout.folder.right-layout.folder.left==D(FOLDER_CHOICE_WIDTH));
     assert(layout.folder.right<layout.comment.left&&layout.comment.right<layout.note.left);

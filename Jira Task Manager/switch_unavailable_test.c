@@ -18,7 +18,9 @@ static BOOL SwitchTransport(JiraConnection *client,const wchar_t *method,const w
 {
     (void)body;assert(wcscmp(method,L"POST"));if(!wcscmp(method,L"POST"))posts++;
     char json[1600];const char *response="{}";
-    if(wcsstr(path,L"/myself")){
+    if(!wcscmp(path,L"/rest/api/2/field")){
+        assert(!wcscmp(method,L"GET"));response="[]";
+    }else if(wcsstr(path,L"/myself")){
         loads++;
         response="{\"displayName\":\"Tester\",\"key\":\"self\"}";
     }else if(wcsstr(path,L"?fields=status,assignee,reporter")){

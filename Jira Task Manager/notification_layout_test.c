@@ -33,10 +33,12 @@ int main(void)
         SettingsTab(2);
         assert(checkbox_caption_readable(SettingsItem(250)));assert(checkbox_caption_readable(SettingsItem(251)));assert(checkbox_caption_readable(SettingsItem(261)));
         WindowProcedure(g_window,WM_COMMAND,IDC_THEME,0);
-        const int checkbox_ids[]={214,224,225,246,250,251,261};
+        const int checkbox_ids[]={214,224,225,246,250,251,261,IDC_SETTINGS_SOUND};
         for(int i=0;i<_countof(checkbox_ids);i++)assert(checkbox_caption_readable(SettingsItem(checkbox_ids[i])));
         assert(!SettingsItem(254)); /* Removed explanatory caption must not reserve a row. */
-        RECT check=relative_rect(SettingsItem(261),s_notifications),label=relative_rect(SettingsItem(256),s_notifications);
+        RECT check=relative_rect(SettingsItem(IDC_SETTINGS_SOUND),s_notifications),label=relative_rect(SettingsItem(256),s_notifications);
+        RECT preview=relative_rect(SettingsItem(IDC_SETTINGS_LISTEN),s_notifications);
+        assert(check.right<preview.left&&check.top==preview.top&&check.top>=relative_rect(SettingsItem(261),s_notifications).bottom);
         assert(label.top>=check.bottom&&label.top-check.bottom<=S(16));
         HWND emails=SettingsItem(252);assert(!(GetWindowLongPtrW(emails,GWL_STYLE)&WS_VSCROLL));
         SetWindowTextW(emails,L"one@example.test\r\ntwo@example.test\r\nthree@example.test\r\nfour@example.test");

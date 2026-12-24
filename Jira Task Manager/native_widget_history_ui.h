@@ -44,7 +44,12 @@ static void UpdateFolderBindingPreviewCaption(HWND window)
     HWND label=GetDlgItem(window,WIDGET_DETAILS_PREVIEW);
     BOOL visible=(GetWindowLongPtrW(label,GWL_STYLE)&WS_VISIBLE)!=0;
     BOOL failed=!g_folder_preview.active&&g_folder_discovery_root[0]&&g_folder_discovery_attempted&&!g_folder_discovery;
-    if(g_folder_preview.active){
+    const FolderDiscovery *scan=g_folder_preview.active?g_folder_preview.result:g_folder_discovery;
+    BOOL partial=scan&&scan->partial;
+    if(partial){
+        SetWindowTextW(label,g_russian?L"Проверены не все папки. Уточните путь или выберите папку вручную.":
+            L"Some folders could not be checked. Narrow the search or choose a folder manually.");
+    }else if(g_folder_preview.active){
         const wchar_t *caption=!g_folder_preview.root[0]?
             (g_russian?L"Предпросмотр · автопоиск отключён":L"Preview · automatic matching off"):
             !g_folder_preview.finished?(g_russian?L"Предпросмотр":L"Preview"):
@@ -52,8 +57,8 @@ static void UpdateFolderBindingPreviewCaption(HWND window)
             (g_russian?L"Не удалось проверить эту папку":L"Could not scan this folder");
         SetWindowTextW(label,caption);
     }else if(failed)SetWindowTextW(label,g_russian?L"Корневая папка недоступна":L"The root folder is unavailable");
-    if(visible!=(g_folder_preview.active||failed)){
-        ShowWindow(label,(g_folder_preview.active||failed)?SW_SHOWNA:SW_HIDE);
+    if(visible!=(g_folder_preview.active||failed||partial)){
+        ShowWindow(label,(g_folder_preview.active||failed||partial)?SW_SHOWNA:SW_HIDE);
         LayoutWidgetFolderDetails(window);
     }
 }
@@ -236,14 +241,14 @@ static void ShowSelectedWidgetFolderPath(HWND window)
         message=g_russian?L"Папки появятся после проверки.":L"Folders will appear after the check.";
     }else if(ambiguous){
         label=g_russian?L"Нужно выбрать папку":L"Choose a folder";
-        message=g_russian?L"Найдено несколько подходящих папок. Выберите нужную из списка.":L"Several folders match this issue. Select the one you want from the list.";
+        message=g_russian?L"Проверьте предложенные пути и выберите папку задачи.":L"Review the suggested paths and choose the issue folder.";
     }else if(unavailable&&index>=0){
         label=g_russian?L"Папка недоступна":L"Folder unavailable";
         message=TaskFolderAccessHelp(g_tasks[index].folder_error);
     }
     else if(!*current)message=index>=0?
         (status[0]==L'…'?(g_russian?L"Ищем подходящую папку…":L"Looking for a matching folder…"):
-            (g_russian?L"Папка пока не привязана. Её можно выбрать вручную.":L"No folder is linked yet. You can choose one manually.")):
+            (g_russian?L"Выберите папку здесь или перетащите её на задачу в главном окне.":L"Choose a folder here or drop it onto the issue in the main window.")):
         (g_russian?L"Выберите задачу в списке.":L"Select an issue from the list.");
     if(index>=0)swprintf(title,_countof(title),L"%ls · %ls",g_tasks[index].key,label);
     else wcscpy_s(title,_countof(title),label);
@@ -266,15 +271,15 @@ static void ShowSelectedWidgetFolderPath(HWND window)
 static int PickDiscoveredFolder(HWND window,const FolderDiscovery *scan,const TaskItem *task,wchar_t *chosen,POINT anchor)
 {
     FolderDiscoveryMatches matches=FindTaskFolderMatches(scan,task);
-    if(matches.count<2)return -1;
+    if(!matches.confirm)return -1;
     HMENU menu=CreatePopupMenu();
     if(!menu)return -1;
     wchar_t paths[_countof(matches.items)][TASK_FOLDER_PATH_CAP];
     UINT count=0;
     for(size_t i=0;i<min(matches.count,_countof(matches.items));i++){
-        const wchar_t *name=matches.items[i]->name;
+        const wchar_t *name=FolderRelativeName(matches.items[i]);
         if(!JoinDiscoveredFolder(scan->root,name,paths[count],_countof(paths[count])))continue;
-        wchar_t label[2*MAX_PATH];size_t length=0;
+        wchar_t label[2*TASK_FOLDER_PATH_CAP];size_t length=0;
         for(;*name;name++){
             if(*name==L'&')label[length++]=L'&';
             label[length++]=*name;
@@ -524,11 +529,6 @@ static void ApplyWidgetFolderDetailsAppearance(HWND window)
 
 static void ApplyWidgetHistoryAppearance(void)
 {
-    if(g_desktop_widget){
-        HWND button=GetDlgItem(g_desktop_widget,WIDGET_HISTORY);
-        SetWindowTextW(button,g_russian?L"История":L"History");
-        InvalidateRect(button,NULL,FALSE);
-    }
     ApplyNotificationHistoryAppearance(g_widget_history);
     ApplyWidgetFolderDetailsAppearance(g_widget_folder_details);
     RefreshWidgetFolderDetailsRows();

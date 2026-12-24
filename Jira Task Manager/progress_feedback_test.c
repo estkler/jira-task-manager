@@ -41,7 +41,9 @@ static BOOL FixtureSend(JiraConnection *client,const wchar_t *method,const wchar
 {
     char json[4096];const char *response="{}";(void)body;
     if(fail_reload&&fixture_posts>0&&!wcscmp(method,L"GET")){wcscpy_s(client->error,256,L"Reload failed");return FALSE;}
-    if(wcsstr(path,L"/myself")){
+    if(!wcscmp(path,L"/rest/api/2/field")){
+        assert(!wcscmp(method,L"GET"));response="[]";
+    }else if(wcsstr(path,L"/myself")){
         fixture_loads++;
         response=scope_changed&&fixture_posts>0?"{\"displayName\":\"Other\",\"accountId\":\"other-id\",\"key\":\"other\"}":
             "{\"displayName\":\"Fixture\",\"accountId\":\"fixture-id\",\"key\":\"fixture\"}";

@@ -60,13 +60,19 @@ static void layout_contract(HWND settings){
     }
     SettingsTab(3);assert(!visible(s_interval)&&visible(s_general)&&visible(SettingsItem(214))&&visible(SettingsItem(213))&&!visible(s_notifications));
     assert(visible(SettingsItem(277))&&"The General page must expose the regular workday length");
-    const int tab_sequence[]={201,IDC_SETTINGS_LANGUAGE,IDC_SETTINGS_FONT_SIZE,277,280,224,225,246,214,275,213,IDC_SETTINGS_FOLDER_ROOT,IDC_SETTINGS_FOLDER_BROWSE,IDC_SETTINGS_FOLDER_BINDINGS,267,IDCANCEL,IDOK};
+    HWND auto_folder=SettingsItem(IDC_SETTINGS_FOLDER_AUTO);
+    assert(!FolderAutoChecked()&&!IsWindowEnabled(SettingsItem(IDC_SETTINGS_FOLDER_ROOT))&&!IsWindowEnabled(SettingsItem(IDC_SETTINGS_FOLDER_BROWSE)));
+    assert(GetNextDlgTabItem(settings,auto_folder,FALSE)==SettingsItem(IDC_SETTINGS_FOLDER_BINDINGS));
+    SendMessageW(auto_folder,BM_CLICK,0,0);
+    assert(FolderAutoChecked()&&UpdateSettingsDirty()&&IsWindowEnabled(SettingsItem(IDC_SETTINGS_FOLDER_ROOT)));
+    SendMessageW(s_general,WM_VSCROLL,SB_TOP,0); /* Clicking the checkbox scrolls it into view. */
+    const int tab_sequence[]={201,IDC_SETTINGS_LANGUAGE,IDC_SETTINGS_FONT_SIZE,277,280,224,225,246,214,275,213,IDC_SETTINGS_FOLDER_AUTO,IDC_SETTINGS_FOLDER_ROOT,IDC_SETTINGS_FOLDER_BROWSE,IDC_SETTINGS_FOLDER_BINDINGS,267,IDCANCEL,IDOK};
     for(int i=1;i<_countof(tab_sequence);i++){
         HWND next=GetNextDlgTabItem(settings,SettingsItem(tab_sequence[i-1]),FALSE);
         if(next!=SettingsItem(tab_sequence[i]))fprintf(stderr,"Keyboard order from %d: got %d, expected %d\n",tab_sequence[i-1],GetDlgCtrlID(next),tab_sequence[i]);
         assert(next==SettingsItem(tab_sequence[i])&&"General keyboard navigation must follow its visible top-to-bottom order");
     }
-    int ids[]={IDC_SETTINGS_APPEARANCE,IDC_SETTINGS_LANGUAGE_LABEL,IDC_SETTINGS_LANGUAGE,278,277,279,248,224,225,247,214,275,222,213,264,IDC_SETTINGS_FOLDER_TITLE,IDC_SETTINGS_FOLDER_ROOT,IDC_SETTINGS_FOLDER_HINT,IDC_SETTINGS_FOLDER_BINDINGS};RECT prior={0};
+    int ids[]={IDC_SETTINGS_APPEARANCE,IDC_SETTINGS_LANGUAGE_LABEL,IDC_SETTINGS_LANGUAGE,278,277,279,248,224,225,247,214,275,222,213,264,IDC_SETTINGS_FOLDER_TITLE,IDC_SETTINGS_FOLDER_AUTO,IDC_SETTINGS_FOLDER_ROOT,IDC_SETTINGS_FOLDER_HINT,IDC_SETTINGS_FOLDER_BINDINGS};RECT prior={0};
     for(int i=0;i<_countof(ids);i++){
         HWND item=SettingsItem(ids[i]);assert(item&&visible(item));RECT bounds=relative(item,settings);
         int left_limit=S(ids[i]==264?14:26),right_limit=S(SETTINGS_WIDTH_DIP-26);
@@ -77,7 +83,12 @@ static void layout_contract(HWND settings){
     RECT save=relative(SettingsItem(IDOK),settings),unobstructed=relative(s_general,settings);
     assert(!visible(s_note)&&save.top-unobstructed.bottom<=S(13));
     RECT workday_label=relative(SettingsItem(276),settings),workday=relative(SettingsItem(277),settings);
-    assert(workday_label.right<=workday.left&&workday_label.top==workday.top&&workday_label.bottom==workday.bottom);
+    RECT box=WorkdaySettingFrame();MapWindowPoints(s_general,settings,(POINT*)&box,2);
+    assert(workday_label.right<=box.left&&workday_label.top==box.top&&workday_label.bottom==box.bottom);
+    assert(abs(workday.top+workday.bottom-box.top-box.bottom)<=1&&workday.left+workday.right==box.left+box.right);
+    HWND duration=SettingsItem(IDC_SETTINGS_WORKDAY);
+    assert((GetWindowLongPtrW(duration,GWL_STYLE)&ES_CENTER)&&SendMessageW(duration,WM_GETFONT,0,0)==(LRESULT)s_font);
+    assert(!SendMessageW(duration,EM_GETMARGINS,0,0));
     RECT all=relative(SettingsItem(225),settings),done=relative(SettingsItem(246),settings);
     assert(all.right<=done.left&&all.top==done.top&&all.bottom==done.bottom);
     RECT language=relative(SettingsItem(IDC_SETTINGS_LANGUAGE),settings),font_size=relative(SettingsItem(IDC_SETTINGS_FONT_SIZE),settings);
@@ -110,6 +121,18 @@ static void layout_contract(HWND settings){
     RECT root=relative(SettingsItem(IDC_SETTINGS_FOLDER_ROOT),s_general);
     RECT browse=relative(SettingsItem(IDC_SETTINGS_FOLDER_BROWSE),s_general);
     RECT hint=relative(SettingsItem(IDC_SETTINGS_FOLDER_HINT),s_general);
+    HWND hint_control=SettingsItem(IDC_SETTINGS_FOLDER_HINT);
+    HDC hint_dc=GetDC(hint_control);
+    HGDIOBJ hint_font=SelectObject(hint_dc,(HFONT)SendMessageW(hint_control,WM_GETFONT,0,0));
+    RECT measured={0,0,hint.right-hint.left,0};
+    DrawTextW(hint_dc,FolderDiscoveryHint(),-1,&measured,DT_CALCRECT|DT_WORDBREAK|DT_NOPREFIX);
+    assert(measured.bottom<=hint.bottom-hint.top);
+    SendMessageW(auto_folder,BM_CLICK,0,0);
+    assert(!FolderAutoChecked()&&!IsWindowEnabled(SettingsItem(IDC_SETTINGS_FOLDER_ROOT)));
+    measured=(RECT){0,0,hint.right-hint.left,0};
+    DrawTextW(hint_dc,FolderDiscoveryHint(),-1,&measured,DT_CALCRECT|DT_WORDBREAK|DT_NOPREFIX);
+    assert(measured.bottom<=hint.bottom-hint.top);
+    SelectObject(hint_dc,hint_font);ReleaseDC(hint_control,hint_dc);
     assert(s_general_scroll>0&&bindings.top>=0&&bindings.bottom<=viewport.bottom);
     assert(root.right<browse.left&&root.top==browse.top&&root.bottom==browse.bottom);
     assert(bindings.left==root.left&&bindings.left==hint.left&&bindings.top>=hint.bottom);
@@ -131,16 +154,42 @@ static void layout_contract(HWND settings){
     g_russian=!g_russian;UpdateSettingsLanguage();
     GetWindowRect(settings,&after);assert(EqualRect(&before,&after));
 }
+static void check_timer_format(BOOL percent){
+    wchar_t footer[96],widget[32];
+    GetWindowTextW(g_timer,footer,_countof(footer));
+    DesktopWidgetClockText(widget,_countof(widget));
+    assert(g_bar_time==percent&&wcschr(footer,percent?L'%':L':')&&!wcscmp(footer,widget));
+}
+static void check_preview_toggle(int id,const BOOL *value){
+    BOOL before=*value;
+    SendMessageW(SettingsItem(id),BM_CLICK,0,0);
+    assert(*value==!before&&UpdateSettingsDirty());
+    SendMessageW(SettingsItem(id),BM_CLICK,0,0);
+    assert(*value==before);
+}
 static void tray_contract(HWND settings){
+    SettingsTab(3);
     HWND widget=SettingsItem(275);
     HWND percent=SettingsItem(280);
     assert(percent&&SendMessageW(percent,BM_GETCHECK,0,0)==BST_UNCHECKED&&!g_bar_time);
-    SendMessageW(percent,BM_SETCHECK,BST_CHECKED,0);
-    assert(UpdateSettingsDirty()&&!g_bar_time);
+    SendMessageW(percent,BM_CLICK,0,0);
+    check_timer_format(TRUE);
+    assert(UpdateSettingsDirty()&&SaveSettings()&&GetPrivateProfileIntW(L"Timer",L"Format",9,g_settings_path)==0);
+    SendMessageW(percent,BM_CLICK,0,0);check_timer_format(FALSE);
+    check_preview_toggle(224,&g_show_tab_task_counts);
+    check_preview_toggle(225,&g_show_all_tab);
+    check_preview_toggle(246,&g_show_done_tab);
+    SettingsTab(2);
+    check_preview_toggle(250,&g_notifications.tasks);
+    check_preview_toggle(251,&g_notifications.comments);
+    check_preview_toggle(261,&g_notifications.statuses);
+    SettingsTab(3);
     assert(widget&&SendMessageW(widget,BM_GETCHECK,0,0)==BST_UNCHECKED);
-    SendMessageW(widget,BM_SETCHECK,BST_CHECKED,0);
-    assert(UpdateSettingsDirty()&&GetPrivateProfileIntW(L"Interface",L"DesktopWidget",0,g_settings_path)==0);
+    SendMessageW(widget,BM_CLICK,0,0);
+    assert(g_desktop_widget_enabled&&DesktopWidgetShouldShow()&&UpdateSettingsDirty()&&GetPrivateProfileIntW(L"Interface",L"DesktopWidget",0,g_settings_path)==0);
+    SendMessageW(percent,BM_CLICK,0,0);
     ResetSettingsDraft();
+    assert(!g_desktop_widget_enabled);check_timer_format(FALSE);
     assert(SendMessageW(percent,BM_GETCHECK,0,0)==BST_UNCHECKED);
     assert(SendMessageW(widget,BM_GETCHECK,0,0)==BST_UNCHECKED);
     HWND slider=SettingsItem(213);wchar_t class_name[80];GetClassNameW(slider,class_name,80);
@@ -162,13 +211,18 @@ static void tray_contract(HWND settings){
     FreezeSettings(FALSE);assert(IsWindowEnabled(slider)&&IsWindowEnabled(SettingsItem(IDC_SETTINGS_FOLDER_BINDINGS))&&IsWindowEnabled(SettingsItem(224)));
     SendMessageW(slider,TBM_SETPOS,TRUE,17);SendMessageW(settings,WM_HSCROLL,TB_THUMBTRACK,(LPARAM)slider);
     SettingsTab(2);SettingsTab(0);SettingsTab(3);assert(SendMessageW(slider,TBM_GETPOS,0,0)==17&&UpdateSettingsDirty());
-    SendMessageW(widget,BM_SETCHECK,BST_CHECKED,0);
-    SendMessageW(percent,BM_SETCHECK,BST_CHECKED,0);
+    SendMessageW(widget,BM_CLICK,0,0);
+    SendMessageW(percent,BM_CLICK,0,0);
+    check_timer_format(TRUE);
     SetWindowTextW(SettingsItem(277),L"6:30");assert(ReadWorkdayDuration(SettingsItem(277))==390&&UpdateSettingsDirty());
     assert(SaveNativePreferences()&&g_tray_task_count==17&&GetPrivateProfileIntW(L"Jira",L"TrayTaskCount",0,g_settings_path)==17);
     assert(GetPrivateProfileIntW(L"Interface",L"DesktopWidget",0,g_settings_path)==1);
     assert(GetPrivateProfileIntW(L"Timer",L"WorkdayMinutes",0,g_settings_path)==390);
+    SendMessageW(percent,BM_CLICK,0,0);check_timer_format(FALSE);
+    SendMessageW(widget,BM_CLICK,0,0);assert(!g_desktop_widget_enabled&&UpdateSettingsDirty());
+    assert(SaveSettings()&&GetPrivateProfileIntW(L"Timer",L"Format",9,g_settings_path)==2);
     SendMessageW(slider,TBM_SETPOS,TRUE,23);HWND general=s_general;DestroyWindow(settings);assert(!IsWindow(general));
+    check_timer_format(TRUE);assert(g_desktop_widget_enabled);
     LoadSettings();assert(g_tray_task_count==17&&WorkdayDurationMinutes()==390&&g_bar_time);
 }
 int main(int argc,char **argv){
@@ -194,7 +248,8 @@ int main(int argc,char **argv){
         assert(SendMessageW(SettingsItem(213),TBM_GETPOS,0,0)==17);
         assert(SendMessageW(SettingsItem(275),BM_GETCHECK,0,0)==BST_CHECKED);
         assert(SendMessageW(SettingsItem(280),BM_GETCHECK,0,0)==BST_CHECKED);
-        SendMessageW(SettingsItem(275),BM_SETCHECK,BST_UNCHECKED,0);
+        SendMessageW(SettingsItem(275),BM_CLICK,0,0);
+        assert(!g_desktop_widget_enabled);
         assert(SettingsComboSelection(IDC_SETTINGS_LANGUAGE,-1)==language&&SettingsComboSelection(IDC_SETTINGS_FONT_SIZE,-1)==density);
         SettingsTab(3);UpdateFonts();
         LOGFONTW before,after;
@@ -217,8 +272,11 @@ int main(int argc,char **argv){
         select_appearance(IDC_SETTINGS_LANGUAGE,language);
         select_appearance(IDC_SETTINGS_FONT_SIZE,density);
         assert(g_russian==language&&g_density==density&&UpdateSettingsDirty());
+        SendMessageW(SettingsItem(280),BM_CLICK,0,0);check_timer_format(FALSE);
+        SendMessageW(SettingsItem(275),BM_CLICK,0,0);assert(g_desktop_widget_enabled);
         SendMessageW(settings,WM_COMMAND,IDCANCEL,0);
         assert(!IsWindow(settings));
+        check_timer_format(TRUE);assert(!g_desktop_widget_enabled);
         assert(g_russian==!language&&g_density==!density);
         named(g_window,g_russian?L"Jira Tasklet — Входящие":L"Jira Tasklet — Incoming");
         assert(GetObjectW(g_font,sizeof(before),&before)&&before.lfHeight==after.lfHeight);

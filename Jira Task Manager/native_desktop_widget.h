@@ -34,23 +34,35 @@ static struct {
     WidgetEdge edge;
 } g_widget_resize;
 
-enum { WIDGET_OPEN = 1, WIDGET_HIDE, WIDGET_TIMER, WIDGET_EDIT, WIDGET_TASK,WIDGET_BELL,WIDGET_FEED,WIDGET_HISTORY,WIDGET_FOLDER_WARNING,
-    WIDGET_TOP_HEIGHT = 38, WIDGET_TASK_HEIGHT = 30,
+enum { WIDGET_MENU = 2, WIDGET_TIMER, WIDGET_EDIT, WIDGET_BELL=6,WIDGET_FEED,WIDGET_FOLDER_WARNING=9,WIDGET_READ_ALL,
+    WIDGET_TASK=30,WIDGET_TASK_SLOTS=5,WIDGET_TASK_SCROLL=WIDGET_TASK+WIDGET_TASK_SLOTS,
+    WIDGET_TOP_HEIGHT = 42, WIDGET_TASK_HEIGHT = 30,
     WIDGET_FEED_WIDTH = 342, WIDGET_FEED_HEADER = 35, WIDGET_FEED_ROW = 44, WIDGET_BELL_SPACE=36,
-    WIDGET_HISTORY_WIDTH = 68, WIDGET_FOLDER_WARNING_HEIGHT = WIDGET_FEED_ROW,
+    WIDGET_FOLDER_WARNING_HEIGHT = WIDGET_FEED_ROW,
     WIDGET_FEED_GRIP = 9, WIDGET_MAX_FEED_HEIGHT = 16384,
     WIDGET_CORNER_DIAMETER = 24, WIDGET_SYSTEM_CORNER_RADIUS = 4,
     WIDGET_FADE_TIMER = 1, WIDGET_FADE_MS = 150, WIDGET_MAGNET_TIMER = 2,
     WIDGET_DESKTOP_TIMER = 3, WIDGET_RECOVERY_TIMER = 4, WIDGET_RECOVERY_DELAY_MS = 120,
     WIDGET_FEED_TIMER = 5, WIDGET_FEED_ANIMATION_MS = 280,
     WIDGET_WINTER_TIMER = 6, WIDGET_WINTER_FRAME_MS = 32,
-    WIDGET_CLOSE_SPACE = 30, WIDGET_OPEN_SPACE = 32, WIDGET_TIMER_PADDING = 7 };
-static const wchar_t widget_active_status[]=L"In Progress";
+    WIDGET_MENU_SPACE = 30, WIDGET_TIMER_PADDING = 7 };
+enum { WIDGET_IN_PROGRESS, WIDGET_UPLOAD, WIDGET_REVIEW, WIDGET_GROUP_COUNT };
+static const wchar_t widget_task_status[WIDGET_GROUP_COUNT][16]={L"In Progress",L"Upload project",L"In Review"};
+/* Retain copies for painting while the Jira snapshot is being replaced. */
+static struct {
+    int total,visible,offset,pinned,wheel,uploads;
+    struct {
+        wchar_t key[80],summary[1024];
+        int group;
+    } row[WIDGET_TASK_SLOTS];
+} g_widget_tasks;
 static void CompleteWidgetMotion(HWND widget);
 static void CompleteWidgetFeedMotion(HWND widget);
 static void SyncWidgetWinterAnimation(HWND widget);
 static void LayoutWidgetFeed(HWND feed);
 static void StopWidgetFeedScroll(HWND feed);
+static void ToggleDesktopWidgetFeed(HWND widget);
+static void PopulateWidgetFeed(void);
 
 static BOOL RaiseDesktopWidget(HWND widget)
 {
@@ -83,6 +95,7 @@ static void RestoreDesktopWidgetWindow(HWND widget,BOOL show_desktop)
     if(minimized||hidden)ShowWindow(widget,SW_SHOWNOACTIVATE);
     RaiseDesktopWidget(widget);
     if(minimized||hidden){
+        RefreshDesktopWidgetFeed();
         SyncWidgetWinterAnimation(widget);
         wchar_t detail[120];
         swprintf(detail,_countof(detail),L"source=%ls; previous=%ls; visible=%d",
@@ -138,14 +151,70 @@ static TaskItem *DesktopWidgetActiveTask(void)
     return NULL;
 }
 
-static const wchar_t *DesktopWidgetTaskLabel(void)
+static BOOL WidgetTaskControl(int id){return id>=WIDGET_TASK&&id<WIDGET_TASK_SCROLL;}
+static int WidgetTaskRows(void){return g_widget_hide_task?0:g_widget_tasks.visible;}
+static const wchar_t *WidgetTaskStatus(int slot)
+{
+    return widget_task_status[g_widget_tasks.row[slot].group];
+}
+static const wchar_t *DesktopWidgetTaskLabel(int slot)
 {
     static wchar_t label[_countof(((JiraItem*)0)->key)+_countof(((JiraItem*)0)->summary)+
-        _countof(widget_active_status)+4];
-    const TaskItem *task=DesktopWidgetActiveTask();
-    if(task)swprintf(label,_countof(label),L"%ls · %ls · %ls",task->key,task->summary,widget_active_status);
+        _countof(widget_task_status[0])+4];
+    if(slot>=0&&slot<WidgetTaskRows())swprintf(label,_countof(label),L"%ls · %ls · %ls",
+        g_widget_tasks.row[slot].key,g_widget_tasks.row[slot].summary,WidgetTaskStatus(slot));
     else label[0]=0;
     return label;
+}
+
+static int WidgetTaskGroup(const TaskItem *task)
+{
+    if(!task->assigned_to_me)return -1;
+    if(TaskHasActiveAccent(task))return WIDGET_IN_PROGRESS;
+    const wchar_t *name=StatusName(task->status);
+    if(!_wcsicmp(name,widget_task_status[WIDGET_UPLOAD]))return WIDGET_UPLOAD;
+    return !_wcsicmp(name,widget_task_status[WIDGET_REVIEW])||!_wcsicmp(name,L"Review")?WIDGET_REVIEW:-1;
+}
+static void SyncWidgetTasks(HWND widget,int offset)
+{
+    int total=0,pinned=0,uploads=0;
+    for(int i=0;!g_widget_hide_task&&i<g_task_count;i++){
+        int group=WidgetTaskGroup(g_tasks+i);
+        if(group>=0)total++;
+        if(group==WIDGET_IN_PROGRESS)pinned=1;
+        if(group==WIDGET_UPLOAD)uploads++;
+    }
+    if(total!=g_widget_tasks.total||pinned!=g_widget_tasks.pinned||uploads!=g_widget_tasks.uploads){
+        offset=0;g_widget_tasks.wheel=0;
+    }
+    g_widget_tasks.total=total;
+    g_widget_tasks.uploads=uploads;
+    g_widget_tasks.pinned=pinned;
+    g_widget_tasks.visible=min(total,WIDGET_TASK_SLOTS);
+    g_widget_tasks.offset=max(0,min(offset,total-WIDGET_TASK_SLOTS));
+    int slot=0,skip=g_widget_tasks.offset;
+    for(int group=0;group<WIDGET_GROUP_COUNT;group++){
+        for(int i=0;i<g_task_count&&slot<g_widget_tasks.visible;i++){
+            const TaskItem *t=g_tasks+i;
+            if(WidgetTaskGroup(t)!=group)continue;
+            if(slot>=pinned&&skip){skip--;continue;}
+            wcscpy_s(g_widget_tasks.row[slot].key,80,t->key);
+            wcsncpy_s(g_widget_tasks.row[slot].summary,1024,t->summary?t->summary:L"",_TRUNCATE);
+            g_widget_tasks.row[slot].group=group;
+            slot++;
+        }
+    }
+    for(int i=0;i<WIDGET_TASK_SLOTS;i++){
+        HWND button=GetDlgItem(widget,WIDGET_TASK+i);
+        SetWindowTextW(button,DesktopWidgetTaskLabel(i));
+        InvalidateRect(button,NULL,FALSE);
+    }
+    HWND bar=GetDlgItem(widget,WIDGET_TASK_SCROLL);
+    if(total>WIDGET_TASK_SLOTS){
+        SCROLLINFO info={.cbSize=sizeof(info),.fMask=SIF_PAGE|SIF_RANGE|SIF_POS,
+            .nMax=total-pinned-1,.nPage=WIDGET_TASK_SLOTS-pinned,.nPos=g_widget_tasks.offset};
+        SetScrollInfo(bar,SB_CTL,&info,TRUE);
+    }
 }
 
 static int DesktopWidgetTimerTextWidth(HDC dc,const wchar_t *label)
@@ -169,8 +238,8 @@ static RECT DesktopWidgetTimerRect(HWND window)
     RECT bounds;
     GetClientRect(window,&bounds);
     int header=(g_widget_edge&WIDGET_BOTTOM)?bounds.bottom-WidgetScale(WIDGET_TOP_HEIGHT):0;
-    bounds.right-=WidgetScale(WIDGET_CLOSE_SPACE+WIDGET_BELL_SPACE);
-    bounds.left=WidgetScale(WIDGET_OPEN_SPACE);
+    bounds.right-=WidgetScale(WIDGET_MENU_SPACE)+WidgetScale(WIDGET_BELL_SPACE);
+    bounds.left=WidgetScale(3);
     bounds.top=header+WidgetScale(3);
     bounds.bottom=header+WidgetScale(WIDGET_TOP_HEIGHT-3);
     return bounds;
@@ -178,7 +247,7 @@ static RECT DesktopWidgetTimerRect(HWND window)
 
 static RECT DesktopWidgetFeedBody(RECT client)
 {
-    int grip=g_widget_activity_count?WidgetScale(WIDGET_FEED_GRIP):0;
+    int grip=g_widget_feed_open&&g_widget_activity_count?WidgetScale(WIDGET_FEED_GRIP):0;
     if(g_widget_edge&WIDGET_BOTTOM){
         client.top=grip;
         client.bottom-=WidgetScale(WIDGET_TOP_HEIGHT);
@@ -195,31 +264,43 @@ static void LayoutDesktopWidget(HWND window)
     GetClientRect(window,&client);
     RECT body=DesktopWidgetFeedBody(client);
     int inset=WidgetScale(3),height=timer.bottom-timer.top;
-    BOOL has_task=DesktopWidgetActiveTask()!=NULL;
-    int task_height=WidgetScale(WIDGET_TASK_HEIGHT);
-    int caption=body.top+(has_task?task_height:0);
-    int history_y=caption+WidgetScale(4),history_height=WidgetScale(WIDGET_FEED_HEADER-8);
+    int rows=WidgetTaskRows(),task_height=WidgetScale(WIDGET_TASK_HEIGHT*rows);
+    BOOL overflow=rows&&g_widget_tasks.total>rows;
+    int bar_width=overflow?WidgetScale(13):0;
+    BOOL bottom=(g_widget_edge&WIDGET_BOTTOM)!=0;
+    int task_y=bottom?body.bottom-task_height:WidgetScale(WIDGET_TOP_HEIGHT);
+    int caption=body.top+(bottom?0:task_height);
+    if(bottom)body.bottom-=task_height;
+    int read_y=caption+WidgetScale(4),read_height=WidgetScale(WIDGET_FEED_HEADER-8);
     int feed_top=caption+WidgetScale(WIDGET_FEED_HEADER);
     int warning_top=feed_top;
     if(g_widget_folder_warning[0])feed_top=caption+WidgetScale(WIDGET_FEED_HEADER+WIDGET_FOLDER_WARNING_HEIGHT);
     UINT hidden=SWP_HIDEWINDOW|SWP_NOMOVE|SWP_NOSIZE;
     BOOL show_feed=g_widget_feed_open&&g_widget_activity_count&&feed_top<body.bottom;
     HWND feed=GetDlgItem(window,WIDGET_FEED);
-    const struct {HWND window;int x,y,width,height;UINT flags;} children[]={
-        {GetDlgItem(window,WIDGET_OPEN),inset,timer.top,max(1,timer.left-inset),height,0},
+    typedef struct {HWND window;int x,y,width,height;UINT flags;} WidgetChild;
+    enum { fixed=8 };
+    int pinned_height=WidgetScale(g_widget_tasks.pinned*WIDGET_TASK_HEIGHT);
+    WidgetChild children[fixed+WIDGET_TASK_SLOTS]={
         {GetDlgItem(window,WIDGET_TIMER),timer.left,timer.top,timer.right-timer.left,height,0},
         {GetDlgItem(window,WIDGET_EDIT),timer.left+inset,timer.top+WidgetScale(4),timer.right-timer.left-2*inset,WidgetScale(24),0},
         {GetDlgItem(window,WIDGET_BELL),timer.right,timer.top,WidgetScale(WIDGET_BELL_SPACE),height,0},
-        {GetDlgItem(window,WIDGET_HIDE),client.right-WidgetScale(WIDGET_CLOSE_SPACE),timer.top,WidgetScale(23),height,0},
-        {GetDlgItem(window,WIDGET_TASK),1,body.top,client.right-2,task_height,
-            g_widget_feed_open&&has_task&&body.top+task_height<=body.bottom?SWP_SHOWWINDOW:hidden},
-        {GetDlgItem(window,WIDGET_HISTORY),client.right-WidgetScale(WIDGET_HISTORY_WIDTH+6),history_y,
-            WidgetScale(WIDGET_HISTORY_WIDTH),history_height,
-            g_widget_feed_open&&history_y+history_height<=body.bottom?SWP_SHOWWINDOW:hidden},
+        {GetDlgItem(window,WIDGET_MENU),client.right-WidgetScale(WIDGET_MENU_SPACE),timer.top,WidgetScale(WIDGET_MENU_SPACE-3),height,0},
+        {GetDlgItem(window,WIDGET_TASK_SCROLL),client.right-bar_width-1,task_y+pinned_height,bar_width,task_height-pinned_height,
+            overflow&&task_y>=0&&task_y+task_height<=client.bottom?SWP_SHOWWINDOW:hidden},
+        {GetDlgItem(window,WIDGET_READ_ALL),client.right-WidgetScale(118),read_y,
+            WidgetScale(112),read_height,
+            g_widget_feed_open&&g_widget_activity_count&&read_y+read_height<=body.bottom?SWP_SHOWWINDOW:hidden},
         {GetDlgItem(window,WIDGET_FOLDER_WARNING),1,warning_top,client.right-2,feed_top-warning_top,
             g_widget_feed_open&&g_widget_folder_warning[0]&&feed_top<=body.bottom?SWP_SHOWWINDOW:hidden},
         {feed,1,feed_top,client.right-2,body.bottom-feed_top,show_feed?SWP_SHOWWINDOW:hidden},
     };
+    for(int i=0;i<WIDGET_TASK_SLOTS;i++){
+        int y=task_y+WidgetScale(i*WIDGET_TASK_HEIGHT),end=task_y+WidgetScale((i+1)*WIDGET_TASK_HEIGHT);
+        children[fixed+i]=(WidgetChild){GetDlgItem(window,WIDGET_TASK+i),1,y,
+            client.right-2-(i<g_widget_tasks.pinned?0:bar_width),end-y,
+            i<rows&&y>=0&&end<=client.bottom?SWP_SHOWWINDOW:hidden};
+    }
     UINT flags=SWP_NOACTIVATE|SWP_NOZORDER|((g_widget_feed_motion.active||g_widget_resize.edge)?SWP_NOREDRAW:0);
     HDWP batch=BeginDeferWindowPos(_countof(children));
     for(int i=0;batch&&i<_countof(children);i++)
@@ -336,37 +417,32 @@ static void OpenMainFromDesktopWidget(void)
     SetForegroundWindow(g_window);
 }
 
-static int DesktopWidgetExpandedChrome(BOOL has_task)
+static int DesktopWidgetExpandedChrome(int rows)
 {
-    return WIDGET_TOP_HEIGHT+WIDGET_FEED_HEADER+(g_widget_activity_count?WIDGET_FEED_GRIP:0)+(has_task?WIDGET_TASK_HEIGHT:0)+
+    return WIDGET_TOP_HEIGHT+WIDGET_FEED_HEADER+(g_widget_activity_count?WIDGET_FEED_GRIP:0)+rows*WIDGET_TASK_HEIGHT+
         (g_widget_folder_warning[0]?WIDGET_FOLDER_WARNING_HEIGHT:0);
 }
 
-static int DesktopWidgetHeight(BOOL has_task,BOOL expanded)
+static int DesktopWidgetHeight(int rows,BOOL expanded)
 {
-    if(!expanded)return WidgetScale(WIDGET_TOP_HEIGHT);
-    if(!g_widget_activity_count)return WidgetScale(DesktopWidgetExpandedChrome(has_task));
+    if(!expanded)return WidgetScale(WIDGET_TOP_HEIGHT)+WidgetScale(rows*WIDGET_TASK_HEIGHT);
+    if(!g_widget_activity_count)return WidgetScale(DesktopWidgetExpandedChrome(rows));
     int height=g_widget_feed_height?g_widget_feed_height:
-        WIDGET_FEED_ROW*max(1,min(4,(int)g_widget_activity_count));
-    return WidgetScale(DesktopWidgetExpandedChrome(has_task)+height);
+        WIDGET_FEED_ROW*max(1,min(4,(int)g_widget_row_count));
+    return WidgetScale(DesktopWidgetExpandedChrome(rows)+height);
 }
 
 static int DesktopWidgetCompactWidth(HWND window)
 {
-    return WidgetScale(WIDGET_OPEN_SPACE+WIDGET_CLOSE_SPACE+WIDGET_BELL_SPACE)+DesktopWidgetTimerWidth(window);
-}
-
-static int DesktopWidgetWidth(HWND window,int work_width,BOOL expanded)
-{
-    int compact=DesktopWidgetCompactWidth(window);
-    return min(work_width,expanded?max(compact,WidgetScale(WIDGET_FEED_WIDTH)):compact);
+    int buttons=WidgetScale(WIDGET_MENU_SPACE)+WidgetScale(WIDGET_BELL_SPACE);
+    return max(WidgetScale(WIDGET_FEED_WIDTH),buttons+DesktopWidgetTimerWidth(window));
 }
 
 static RECT DesktopWidgetPlacement(HWND window,RECT work,const POINT *origin,BOOL expanded)
 {
     int compact=DesktopWidgetCompactWidth(window),inset=WidgetScale(10);
-    int width=DesktopWidgetWidth(window,work.right-work.left,expanded);
-    int height=min(work.bottom-work.top,DesktopWidgetHeight(DesktopWidgetActiveTask()!=NULL,expanded));
+    int width=min(work.right-work.left,compact);
+    int height=min(work.bottom-work.top,DesktopWidgetHeight(WidgetTaskRows(),expanded));
     POINT anchor=origin?*origin:(POINT){work.right-inset-compact,work.top+inset};
     if(g_widget_edge==WIDGET_TOP||g_widget_edge==WIDGET_BOTTOM)anchor.x-=(width-compact)/2;
     return WidgetPlacement(work,anchor,width,height,g_widget_edge);
@@ -437,10 +513,10 @@ static void RefreshDesktopWidgetLayout(HWND window)
     HMONITOR monitor=MonitorFromWindow(window,MONITOR_DEFAULTTONEAREST);
     MONITORINFO info={sizeof(info)};
     RECT bounds;
-    BOOL has_task=DesktopWidgetActiveTask()!=NULL;
+    int width=DesktopWidgetCompactWidth(window);
     if(GetMonitorInfoW(monitor,&info)&&GetClientRect(window,&bounds)&&
-       (bounds.right!=DesktopWidgetWidth(window,info.rcWork.right-info.rcWork.left,g_widget_feed_open)||
-        bounds.bottom!=min(info.rcWork.bottom-info.rcWork.top,DesktopWidgetHeight(has_task,g_widget_feed_open)))){
+       (bounds.right!=min(width,info.rcWork.right-info.rcWork.left)||
+        bounds.bottom!=min(info.rcWork.bottom-info.rcWork.top,DesktopWidgetHeight(WidgetTaskRows(),g_widget_feed_open)))){
         PositionDesktopWidget(window,monitor,GetDpiForWindow(window),g_widget_position_saved?&g_widget_position:NULL);
         InvalidateRect(window,NULL,TRUE);
     }else LayoutDesktopWidget(window);
@@ -491,6 +567,7 @@ static void ToggleDesktopWidgetFeed(HWND widget)
 {
     CompleteWidgetMotion(widget);
     BOOL open=g_widget_feed_motion.active?!g_widget_feed_motion.open:!g_widget_feed_open;
+    if(open&&(g_notifications_muted||(!g_widget_activity_count&&!g_widget_folder_warning[0])))return;
     g_widget_feed_motion.winter_from=g_widget_feed_motion.active?g_widget_feed_motion.winter_opacity:
         g_widget_feed_open?255:0;
     g_widget_feed_motion.winter_opacity=g_widget_feed_motion.winter_from;
@@ -502,7 +579,9 @@ static void ToggleDesktopWidgetFeed(HWND widget)
     g_widget_feed_motion.started=GetTickCount64();
     if(open&&!g_widget_feed_open){
         g_widget_feed_open=TRUE;
-        RefreshDesktopWidgetFeed();
+        g_widget_group[0]=0;
+        GroupWidgetActivity();
+        PopulateWidgetFeed();
     }
     if(!animate||!SetTimer(widget,WIDGET_FEED_TIMER,15,NULL))CompleteWidgetFeedMotion(widget);
     else SyncWidgetWinterAnimation(widget);
@@ -513,41 +592,17 @@ static void ToggleDesktopWidgetFeed(HWND widget)
 static void RefreshDesktopWidgetTask(void)
 {
     if(!g_desktop_widget||!IsWindowVisible(g_desktop_widget))return;
-    HWND button=GetDlgItem(g_desktop_widget,WIDGET_TASK);
-    SetWindowTextW(button,DesktopWidgetTaskLabel());
-    SetWindowTextW(GetDlgItem(g_desktop_widget,WIDGET_OPEN),g_russian?L"Открыть Jira Tasklet":L"Open Jira Tasklet");
+    SyncWidgetTasks(g_desktop_widget,g_widget_tasks.offset);
+    SetWindowTextW(GetDlgItem(g_desktop_widget,WIDGET_MENU),g_russian?L"Меню виджета":L"Widget menu");
+    SetWindowTextW(GetDlgItem(g_desktop_widget,WIDGET_READ_ALL),g_russian?L"Прочитать все":L"Mark all read");
     RefreshDesktopWidgetFolderWarning();
-    InvalidateRect(button,NULL,FALSE);
     InvalidateRect(GetDlgItem(g_desktop_widget,WIDGET_TIMER),NULL,FALSE);
 }
 
-static void PaintWidgetOpen(HDC dc,RECT bounds)
+static void PaintWidgetTask(HDC dc,RECT bounds,int slot)
 {
-    int size=WidgetScale(18);
-    int x=(bounds.left+bounds.right-size)/2,y=(bounds.top+bounds.bottom-size)/2;
-    COLORREF ink=g_dark?RGB(174,185,202):RGB(82,97,116);
-    HPEN pen=CreatePen(PS_SOLID,max(1,WidgetScale(1)),ink);
-    HGDIOBJ old_pen=SelectObject(dc,pen),old_brush=SelectObject(dc,GetStockObject(NULL_BRUSH));
-    POINT lanyard[]={
-        {x+WidgetScale(6),y+WidgetScale(1)}, {x+WidgetScale(9),y+WidgetScale(5)},
-        {x+WidgetScale(12),y+WidgetScale(1)}
-    };
-    Polyline(dc,lanyard,_countof(lanyard));
-    RoundRect(dc,x+WidgetScale(4),y+WidgetScale(5),x+WidgetScale(15),y+WidgetScale(18),
-        WidgetScale(3),WidgetScale(3));
-    Ellipse(dc,x+WidgetScale(8),y+WidgetScale(8),x+WidgetScale(11),y+WidgetScale(11));
-    POINT shoulders[]={
-        {x+WidgetScale(6),y+WidgetScale(15)}, {x+WidgetScale(7),y+WidgetScale(13)},
-        {x+WidgetScale(11),y+WidgetScale(13)}, {x+WidgetScale(12),y+WidgetScale(15)}
-    };
-    Polyline(dc,shoulders,_countof(shoulders));
-    SelectObject(dc,old_brush);SelectObject(dc,old_pen);DeleteObject(pen);
-}
-
-static void PaintWidgetTask(HDC dc,RECT bounds)
-{
-    const TaskItem *task=DesktopWidgetActiveTask();
-    if(!task)return;
+    if(slot>=WidgetTaskRows())return;
+    const wchar_t *label=WidgetTaskStatus(slot);
     HBRUSH divider=CreateSolidBrush(WidgetBorder());
     RECT line={bounds.left,bounds.top,bounds.right,bounds.top+1};
     FillRect(dc,&line,divider);DeleteObject(divider);
@@ -556,7 +611,7 @@ static void PaintWidgetTask(HDC dc,RECT bounds)
     const UINT text_flags=DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX;
     HGDIOBJ font=SelectObject(dc,g_desktop_widget_status_font?g_desktop_widget_status_font:g_small_font);
     SIZE status={0};
-    GetTextExtentPoint32W(dc,widget_active_status,_countof(widget_active_status)-1,&status);
+    GetTextExtentPoint32W(dc,label,(int)wcslen(label),&status);
     int height=WidgetScale(17),top=(bounds.top+bounds.bottom-height)/2;
     RECT pill={max(bounds.left,bounds.right-status.cx-WidgetScale(12)),top,bounds.right,top+height};
     if(pill.left<pill.right){
@@ -565,12 +620,12 @@ static void PaintWidgetTask(HDC dc,RECT bounds)
         RoundRect(dc,pill.left,pill.top,pill.right,pill.bottom,height,height);
         SelectObject(dc,pen);SelectObject(dc,brush);DeleteObject(fill);
         SetTextColor(dc,g_dark?RGB(243,203,129):RGB(133,91,16));
-        DrawTextW(dc,widget_active_status,-1,&pill,DT_CENTER|text_flags);
+        DrawTextW(dc,label,-1,&pill,DT_CENTER|text_flags);
     }
     SelectObject(dc,font);
     bounds.right=pill.left-WidgetScale(7);
     SetTextColor(dc,TextColor());
-    if(bounds.left<bounds.right)DrawTextW(dc,task->summary,-1,&bounds,DT_END_ELLIPSIS|text_flags);
+    if(bounds.left<bounds.right)DrawTextW(dc,g_widget_tasks.row[slot].summary,-1,&bounds,DT_END_ELLIPSIS|text_flags);
 }
 
 static COLORREF WidgetHoverColor(void)
@@ -596,41 +651,40 @@ static void PaintWidgetButton(const DRAWITEMSTRUCT *draw)
     BOOL hover=GetCursorPos(&cursor)&&ScreenToClient(draw->hwndItem,&cursor)&&PtInRect(&bounds,cursor);
     BOOL highlighted=hover||(draw->itemState&ODS_SELECTED);
     COLORREF background=WidgetBackground();
-    if(draw->CtlID==WIDGET_TASK)
+    if(WidgetTaskControl(draw->CtlID))
         background=highlighted?WidgetHoverColor():g_dark?RGB(45,51,61):RGB(237,242,248);
     HBRUSH base=CreateSolidBrush(background);
     FillRect(dc,&bounds,base);DeleteObject(base);
-    if(highlighted&&draw->CtlID!=WIDGET_TASK){
+    if(highlighted&&!WidgetTaskControl(draw->CtlID)){
         HBRUSH fill=CreateSolidBrush(WidgetHoverColor());
         HGDIOBJ old_brush=SelectObject(dc,fill),old_pen=SelectObject(dc,GetStockObject(NULL_PEN));
         RoundRect(dc,0,0,bounds.right,bounds.bottom,WidgetScale(12),WidgetScale(12));
         SelectObject(dc,old_pen);SelectObject(dc,old_brush);DeleteObject(fill);
     }
-    if(draw->CtlID==WIDGET_OPEN||draw->CtlID==WIDGET_TASK){
+    if(WidgetTaskControl(draw->CtlID)){
         SetBkMode(dc,TRANSPARENT);
-        if(draw->CtlID==WIDGET_OPEN)PaintWidgetOpen(dc,bounds);
-        else{
-            HGDIOBJ font=SelectObject(dc,g_desktop_widget_task_font?g_desktop_widget_task_font:g_font);
-            PaintWidgetTask(dc,bounds);
-            SelectObject(dc,font);
-        }
+        HGDIOBJ font=SelectObject(dc,g_desktop_widget_task_font?g_desktop_widget_task_font:g_font);
+        PaintWidgetTask(dc,bounds,draw->CtlID-WIDGET_TASK);
+        SelectObject(dc,font);
     }else if(draw->CtlID==WIDGET_TIMER){
         PaintWidgetTime(dc,bounds);
     }else if(draw->CtlID==WIDGET_BELL){
         PaintWidgetBell(dc,bounds);
-    }else if(draw->CtlID==WIDGET_HISTORY){
+    }else if(draw->CtlID==WIDGET_READ_ALL){
         wchar_t label[32];GetWindowTextW(draw->hwndItem,label,_countof(label));
         HGDIOBJ font=SelectObject(dc,g_desktop_widget_status_font);
         SetBkMode(dc,TRANSPARENT);SetTextColor(dc,AccentColor());
         DrawTextW(dc,label,-1,&bounds,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
         SelectObject(dc,font);
     }else{
-        int cx=bounds.right/2,cy=bounds.bottom/2,arm=WidgetScale(4);
-        HPEN pen=CreatePen(PS_SOLID,max(1,WidgetScale(1)),MutedColor());
-        HGDIOBJ old=SelectObject(dc,pen);
-        MoveToEx(dc,cx-arm,cy-arm,NULL);LineTo(dc,cx+arm+1,cy+arm+1);
-        MoveToEx(dc,cx+arm,cy-arm,NULL);LineTo(dc,cx-arm-1,cy+arm+1);
-        SelectObject(dc,old);DeleteObject(pen);
+        int cx=bounds.right/2,cy=bounds.bottom/2,size=max(2,WidgetScale(2));
+        HGDIOBJ brush=SelectObject(dc,GetStockObject(DC_BRUSH)),pen=SelectObject(dc,GetStockObject(NULL_PEN));
+        SetDCBrushColor(dc,MutedColor());
+        for(int i=-1;i<=1;i++){
+            int x=cx+i*WidgetScale(5)-size/2,y=cy-size/2;
+            Ellipse(dc,x,y,x+size+1,y+size+1);
+        }
+        SelectObject(dc,brush);SelectObject(dc,pen);
     }
     if(bitmap){
         BitBlt(draw->hDC,0,0,bounds.right,bounds.bottom,buffer,0,0,SRCCOPY);
@@ -648,12 +702,33 @@ static void PaintWidgetTime(HDC dc,RECT bounds)
     SetBkMode(dc,TRANSPARENT);
     BOOL overrun=TimerShowsOverrun();
     BYTE winter=g_widget_feed_motion.active?g_widget_feed_motion.winter_opacity:g_widget_feed_open?255:0;
-    if(winter&&!PaintWidgetWinterTrack(dc,bounds,DesktopWidgetTimerTextWidth(dc,L"88:88:88"),winter))winter=0;
+    RECT artwork=bounds;artwork.bottom-=WidgetScale(5);
+    if(winter&&!PaintWidgetWinterTrack(dc,artwork,DesktopWidgetTimerTextWidth(dc,L"88:88:88"),winter))winter=0;
     COLORREF normal=overrun?(g_dark?RGB(255,111,116):RGB(190,30,40)):TextColor();
     SetTextColor(dc,g_dark?normal:ProgressBlend(normal,overrun?RGB(190,30,40):RGB(32,44,53),winter/255.0));
     bounds.left+=WidgetScale(WIDGET_TIMER_PADDING);
-    bounds.right-=WidgetScale(WIDGET_TIMER_PADDING);
-    DrawTextW(dc,text,-1,&bounds,DT_CENTER|DT_SINGLELINE|DT_VCENTER|DT_NOPREFIX);
+    bounds.right-=WidgetScale(WIDGET_TIMER_PADDING+3);
+    RECT bar={bounds.left,bounds.bottom-WidgetScale(5),bounds.right,bounds.bottom-WidgetScale(2)};
+    WidgetFill(dc,bar,g_dark?RGB(64,79,98):RGB(218,228,241));
+    bar.right=bar.left+MulDiv(bar.right-bar.left,max(0,min(1000,TimerProgressAmount())),1000);
+    WidgetFill(dc,bar,overrun?normal:AccentColor());
+    bounds.bottom=artwork.bottom;
+    int width=DesktopWidgetTimerTextWidth(dc,text);
+    int start=bounds.left+MulDiv((bounds.right-bounds.left-width)/2,winter,255);
+    RECT label=bounds;label.left=start;
+    DrawTextW(dc,text,-1,&label,DT_SINGLELINE|DT_VCENTER|DT_NOPREFIX);
+    if(winter<255){
+        unsigned minutes=WorkdayDurationMinutes();
+        wchar_t goal[48];
+        if(g_timer_countdown)wcscpy_s(goal,_countof(goal),g_russian?L"осталось":L"remaining");
+        else if(minutes%60)swprintf(goal,_countof(goal),g_russian?L"из %u:%02u":L"of %u:%02u",minutes/60,minutes%60);
+        else swprintf(goal,_countof(goal),g_russian?L"из %u ч":L"of %u h",minutes/60);
+        SelectObject(dc,g_desktop_widget_status_font);
+        SetTextColor(dc,ProgressBlend(MutedColor(),WidgetBackground(),winter/255.0));
+        bounds.left=start+width+WidgetScale(6);
+        DrawTextW(dc,goal,-1,&bounds,DT_RIGHT|DT_SINGLELINE|DT_VCENTER|DT_NOPREFIX|DT_END_ELLIPSIS);
+    }
+    WidgetFill(dc,(RECT){artwork.right-1,WidgetScale(7),artwork.right,artwork.bottom-WidgetScale(3)},WidgetBorder());
     SelectObject(dc,font);
 }
 
@@ -789,7 +864,7 @@ static void ResizeWidgetWithPointer(HWND widget,int y)
     BOOL top=g_widget_resize.edge==WIDGET_TOP;
     RECT from=g_widget_resize.from,frame=from,work=g_widget_resize.work,previous;
     int available=top?from.bottom-work.top:work.bottom-from.top;
-    int minimum=min(available,WidgetScale(DesktopWidgetExpandedChrome(DesktopWidgetActiveTask()!=NULL)+WIDGET_FEED_ROW));
+    int minimum=min(available,WidgetScale(DesktopWidgetExpandedChrome(WidgetTaskRows())+WIDGET_FEED_ROW));
     int delta=y-g_widget_resize.pointer_y;
     int height=max(minimum,min(available,from.bottom-from.top+(top?-delta:delta)));
     if(top)frame.top=from.bottom-height;else frame.bottom=from.top+height;
@@ -807,7 +882,7 @@ static void FinishWidgetResize(HWND widget)
     RECT bounds;
     if(g_widget_activity_count&&GetWindowRect(widget,&bounds)&&!EqualRect(&bounds,&g_widget_resize.from)){
         int content=MulDiv(bounds.bottom-bounds.top,96,g_desktop_widget_dpi)-
-            DesktopWidgetExpandedChrome(DesktopWidgetActiveTask()!=NULL);
+            DesktopWidgetExpandedChrome(WidgetTaskRows());
         g_widget_feed_height=max(WIDGET_FEED_ROW,min(WIDGET_MAX_FEED_HEIGHT,content));
         wchar_t value[24];swprintf(value,_countof(value),L"%d",g_widget_feed_height);
         WritePrivateProfileStringW(L"DesktopWidget",L"FeedHeight",value,g_settings_path);
@@ -953,7 +1028,7 @@ static void ShowWidgetTimerMenu(HWND widget)
     RECT bounds;GetWindowRect(GetDlgItem(widget,WIDGET_TIMER),&bounds);
     MONITORINFO monitor={sizeof(monitor)};
     BOOL below=GetMonitorInfoW(MonitorFromWindow(widget,MONITOR_DEFAULTTONEAREST),&monitor)&&
-        monitor.rcWork.bottom-bounds.bottom>=WidgetScale(90);
+        monitor.rcWork.bottom-bounds.bottom>=WidgetScale(130);
     SetForegroundWindow(widget);
     int command=TrackWorkdayMenu(widget,(POINT){bounds.left,below?bounds.bottom:bounds.top},below?TPM_TOPALIGN:TPM_BOTTOMALIGN);
     PostMessageW(widget,WM_NULL,0,0);
@@ -967,6 +1042,61 @@ static void ShowWidgetTimerMenu(HWND widget)
         if(GetFocus()==edit)SendMessageW(edit,EM_SETSEL,0,-1);
         else EndWidgetStartEdit();
     }else if(command==IDM_TIMER_PORTAL)OpenPortal();
+    else if(command==IDC_WEEK)ShowWeek();
+}
+
+enum { WIDGET_MENU_HIDE=3001,WIDGET_MENU_TASK,WIDGET_MENU_THEME,WIDGET_MENU_HISTORY,WIDGET_MENU_TIMER,WIDGET_MENU_OPEN };
+
+static void ToggleNotificationMute(void)
+{
+    if(!WritePrivateProfileStringW(L"Notifications",L"Muted",g_notifications_muted?L"0":L"1",g_settings_path))return;
+    g_notifications_muted=!g_notifications_muted;
+    g_widget_collapsed_at=0;
+    RefreshDesktopWidgetFeed();
+}
+
+static void ShowWidgetActions(HWND widget)
+{
+    if(g_update_handoff||g_allow_close)return;
+    RECT anchor;GetWindowRect(GetDlgItem(widget,WIDGET_MENU),&anchor);
+    if(g_widget_tooltip)SendMessageW(g_widget_tooltip,TTM_POP,0,0);
+    HMENU menu=CreateNativeMenu();
+    if(!menu)return;
+    AddNativeMenuItem(menu,MF_STRING,WIDGET_MENU_OPEN,g_russian?L"Открыть Tasklet":L"Open Tasklet");
+    AddNativeMenuItem(menu,MF_SEPARATOR,0,NULL);
+    AddNativeMenuItem(menu,MF_STRING,IDM_TRAY_MUTE,NotificationMuteAction());
+    AddNativeMenuItem(menu,MF_STRING,WIDGET_MENU_HISTORY,g_russian?L"История уведомлений":L"Notification history");
+    AddNativeMenuItem(menu,MF_SEPARATOR,0,NULL);
+    AddNativeMenuItem(menu,MF_STRING,WIDGET_MENU_TIMER,g_russian?L"Таймер…":L"Timer…");
+    AddNativeMenuItem(menu,MF_STRING,WIDGET_MENU_TASK,g_widget_hide_task?
+        (g_russian?L"Показать задачи в виджете":L"Show tasks in widget"):
+        (g_russian?L"Скрыть задачи в виджете":L"Hide tasks in widget"));
+    AddNativeMenuItem(menu,MF_STRING,WIDGET_MENU_THEME,g_dark?(g_russian?L"Светлая тема":L"Light theme"):
+        (g_russian?L"Тёмная тема":L"Dark theme"));
+    AddNativeMenuItem(menu,MF_SEPARATOR,0,NULL);
+    AddNativeMenuItem(menu,MF_STRING,WIDGET_MENU_HIDE,g_russian?L"Скрыть виджет":L"Hide widget");
+    MarkNativeMenuPlain(menu);
+    SetForegroundWindow(widget);
+    BOOL bottom=(g_widget_edge&WIDGET_BOTTOM)!=0;
+    int cmd=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON|TPM_RIGHTALIGN|(bottom?TPM_BOTTOMALIGN:TPM_TOPALIGN),
+        anchor.right,bottom?anchor.top:anchor.bottom,0,widget,NULL);
+    DestroyNativeMenu(menu);
+    if(!IsWindow(widget)||g_allow_close||g_update_handoff)return;
+    PostMessageW(widget,WM_NULL,0,0);
+    switch(cmd){
+    case WIDGET_MENU_OPEN:OpenMainFromDesktopWidget();break;
+    case IDM_TRAY_MUTE:ToggleNotificationMute();break;
+    case WIDGET_MENU_HISTORY:OpenWidgetDetails(widget,FALSE);break;
+    case WIDGET_MENU_TIMER:ShowWidgetTimerMenu(widget);break;
+    case WIDGET_MENU_TASK:
+        if(WritePrivateProfileStringW(L"DesktopWidget",L"HideTask",g_widget_hide_task?L"0":L"1",g_settings_path)){
+            g_widget_hide_task=!g_widget_hide_task;
+            RefreshDesktopWidgetTask();
+        }
+        break;
+    case WIDGET_MENU_THEME:PostMessageW(g_window,WM_COMMAND,IDC_THEME,0);break;
+    case WIDGET_MENU_HIDE:DismissDesktopWidget();break;
+    }
 }
 
 static LRESULT CALLBACK WidgetStartEditProcedure(HWND window,UINT message,WPARAM wp,LPARAM lp,
@@ -987,7 +1117,13 @@ static LRESULT CALLBACK DesktopWidgetButtonProcedure(HWND window,UINT message,WP
     UINT_PTR subclass,DWORD_PTR reference)
 {
     int control=GetDlgCtrlID(window);
-    BOOL draggable=control==WIDGET_OPEN||control==WIDGET_TIMER||control==WIDGET_TASK||control==WIDGET_BELL;
+    if(message==WM_MOUSEWHEEL&&WidgetTaskControl(control)&&g_widget_tasks.total>WIDGET_TASK_SLOTS){
+        int delta=g_widget_tasks.wheel-GET_WHEEL_DELTA_WPARAM(wp);
+        g_widget_tasks.wheel=delta%WHEEL_DELTA;
+        if(delta/WHEEL_DELTA)SyncWidgetTasks(GetParent(window),g_widget_tasks.offset+delta/WHEEL_DELTA);
+        return 0;
+    }
+    BOOL draggable=control==WIDGET_TIMER||WidgetTaskControl(control)||control==WIDGET_BELL;
     if(draggable&&HandleWidgetDrag(window,message,wp,lp))return 0;
     if(draggable&&message==BM_CLICK){
         SendMessageW(GetParent(window),WM_COMMAND,MAKEWPARAM(control,BN_CLICKED),(LPARAM)window);
@@ -1018,14 +1154,18 @@ static LRESULT CALLBACK DesktopWidgetProcedure(HWND window,UINT message,WPARAM w
     if(HandleWidgetDrag(window,message,wp,lp))return 0;
     switch(message){
     case WM_CREATE:{
-        HWND open=CreateWindowW(L"BUTTON",L"",WS_CHILD|WS_VISIBLE|BS_OWNERDRAW,
-            0,0,0,0,window,(HMENU)WIDGET_OPEN,g_instance,NULL);
-        HWND hide=CreateWindowW(L"BUTTON",g_russian?L"Скрыть виджет":L"Hide widget",WS_CHILD|WS_VISIBLE|BS_OWNERDRAW,
-            0,0,0,0,window,(HMENU)WIDGET_HIDE,g_instance,NULL);
+        HWND more=CreateWindowW(L"BUTTON",L"",WS_CHILD|WS_VISIBLE|BS_OWNERDRAW,
+            0,0,0,0,window,(HMENU)WIDGET_MENU,g_instance,NULL);
         HWND clock=CreateWindowW(L"BUTTON",L"",WS_CHILD|WS_VISIBLE|BS_OWNERDRAW,
             0,0,0,0,window,(HMENU)WIDGET_TIMER,g_instance,NULL);
-        HWND task=CreateWindowW(L"BUTTON",L"",WS_CHILD|BS_OWNERDRAW,
-            0,0,0,0,window,(HMENU)WIDGET_TASK,g_instance,NULL);
+        for(int i=0;i<WIDGET_TASK_SLOTS;i++){
+            HWND task=CreateWindowW(L"BUTTON",L"",WS_CHILD|BS_OWNERDRAW,
+                0,0,0,0,window,(HMENU)(INT_PTR)(WIDGET_TASK+i),g_instance,NULL);
+            if(!task)return -1;
+            SetWindowSubclass(task,DesktopWidgetButtonProcedure,1,0);
+        }
+        HWND task_scroll=CreateWindowW(L"SCROLLBAR",L"",WS_CHILD|SBS_VERT,
+            0,0,0,0,window,(HMENU)WIDGET_TASK_SCROLL,g_instance,NULL);
         HWND bell=CreateWindowW(L"BUTTON",L"",WS_CHILD|WS_VISIBLE|BS_OWNERDRAW,
             0,0,0,0,window,(HMENU)WIDGET_BELL,g_instance,NULL);
         HWND feed=CreateWindowW(L"STATIC",L"",WS_CHILD|WS_CLIPCHILDREN,
@@ -1034,19 +1174,17 @@ static LRESULT CALLBACK DesktopWidgetProcedure(HWND window,UINT message,WPARAM w
             0,0,0,0,feed,(HMENU)WIDGET_FEED,g_instance,NULL):NULL;
         HWND feed_scrollbar=feed?CreateWindowW(L"SCROLLBAR",L"",WS_CHILD|SBS_VERT,
             0,0,0,0,feed,(HMENU)WIDGET_SCROLLBAR,g_instance,NULL):NULL;
-        HWND history=CreateWindowW(L"BUTTON",g_russian?L"История":L"History",WS_CHILD|BS_OWNERDRAW|WS_TABSTOP,
-            0,0,0,0,window,(HMENU)WIDGET_HISTORY,g_instance,NULL);
+        HWND read_all=CreateWindowW(L"BUTTON",L"",WS_CHILD|BS_OWNERDRAW|WS_TABSTOP,
+            0,0,0,0,window,(HMENU)WIDGET_READ_ALL,g_instance,NULL);
         HWND warning=CreateWindowW(L"BUTTON",L"",WS_CHILD|WS_TABSTOP|BS_OWNERDRAW,
             0,0,0,0,window,(HMENU)WIDGET_FOLDER_WARNING,g_instance,NULL);
         HWND edit=CreateWindowExW(0,L"EDIT",L"",WS_CHILD|WS_BORDER|ES_CENTER|ES_AUTOHSCROLL,
             0,0,0,0,window,(HMENU)WIDGET_EDIT,g_instance,NULL);
-        if(!open||!hide||!clock||!task||!bell||!feed_list||!feed_scrollbar||!history||!warning||!edit)return -1;
-        SetWindowSubclass(open,DesktopWidgetButtonProcedure,1,0);
-        SetWindowSubclass(hide,DesktopWidgetButtonProcedure,1,0);
+        if(!more||!read_all||!clock||!task_scroll||!bell||!feed_list||!feed_scrollbar||!warning||!edit)return -1;
+        SetWindowSubclass(more,DesktopWidgetButtonProcedure,1,0);
+        SetWindowSubclass(read_all,DesktopWidgetButtonProcedure,1,0);
         SetWindowSubclass(clock,DesktopWidgetButtonProcedure,1,0);
-        SetWindowSubclass(task,DesktopWidgetButtonProcedure,1,0);
         SetWindowSubclass(bell,DesktopWidgetButtonProcedure,1,0);
-        SetWindowSubclass(history,DesktopWidgetButtonProcedure,1,0);
         SetWindowSubclass(warning,DesktopWidgetButtonProcedure,1,0);
         SetWindowSubclass(feed,WidgetFeedViewportProcedure,1,0);
         SetWindowSubclass(feed_list,WidgetFeedProcedure,1,0);
@@ -1061,10 +1199,32 @@ static LRESULT CALLBACK DesktopWidgetProcedure(HWND window,UINT message,WPARAM w
                 .hwnd=window,.uId=(UINT_PTR)clock,.lpszText=LPSTR_TEXTCALLBACKW};
             SendMessageW(tip,TTM_SETMAXTIPWIDTH,0,WidgetScale(320));
             SendMessageW(tip,TTM_ADDTOOLW,0,(LPARAM)&tool);
-            tool.uId=(UINT_PTR)task;SendMessageW(tip,TTM_ADDTOOLW,0,(LPARAM)&tool);
-            tool.uId=(UINT_PTR)open;SendMessageW(tip,TTM_ADDTOOLW,0,(LPARAM)&tool);
+            for(int i=0;i<WIDGET_TASK_SLOTS;i++){
+                tool.uId=(UINT_PTR)GetDlgItem(window,WIDGET_TASK+i);SendMessageW(tip,TTM_ADDTOOLW,0,(LPARAM)&tool);
+            }
             tool.uId=(UINT_PTR)bell;SendMessageW(tip,TTM_ADDTOOLW,0,(LPARAM)&tool);
+            tool.uId=(UINT_PTR)more;SendMessageW(tip,TTM_ADDTOOLW,0,(LPARAM)&tool);
         }
+        return 0;
+    }
+    case WM_VSCROLL:{
+        if((HWND)lp!=GetDlgItem(window,WIDGET_TASK_SCROLL))break;
+        SCROLLINFO info={.cbSize=sizeof(info),.fMask=SIF_PAGE|SIF_TRACKPOS};
+        if(!GetScrollInfo((HWND)lp,SB_CTL,&info))return 0;
+        int target=g_widget_tasks.offset;
+        switch(LOWORD(wp)){
+        case SB_LINEUP:target--;break;
+        case SB_LINEDOWN:target++;break;
+        case SB_PAGEUP:target-=(int)info.nPage;break;
+        case SB_PAGEDOWN:target+=(int)info.nPage;break;
+        case SB_TOP:target=0;break;
+        case SB_BOTTOM:target=g_widget_tasks.total;break;
+        case SB_THUMBTRACK:target=info.nTrackPos;break;
+        case SB_THUMBPOSITION:target=HIWORD(wp);break;
+        default:return 0;
+        }
+        g_widget_tasks.wheel=0;
+        SyncWidgetTasks(window,target);
         return 0;
     }
     case WM_MOUSEACTIVATE:return MA_NOACTIVATE;
@@ -1142,9 +1302,21 @@ static LRESULT CALLBACK DesktopWidgetProcedure(HWND window,UINT message,WPARAM w
         NMTTDISPINFOW *tip=(NMTTDISPINFOW*)lp;
         if(tip->hdr.hwndFrom==g_widget_tooltip&&tip->hdr.code==TTN_GETDISPINFOW){
             int control=GetDlgCtrlID((HWND)tip->hdr.idFrom);
-            const wchar_t *text=control==WIDGET_BELL?(g_russian?L"Лента уведомлений":L"Notification feed"):
-                control==WIDGET_TASK?DesktopWidgetTaskLabel():control==WIDGET_OPEN?
-                (g_russian?L"Открыть Jira Tasklet":L"Open Jira Tasklet"):DesktopWidgetTimerTooltip();
+            static wchar_t bell_tip[300];
+            if(control==WIDGET_BELL){
+                GetWindowTextW((HWND)tip->hdr.idFrom,bell_tip,_countof(bell_tip));
+                if(!g_notifications_muted&&(g_widget_activity_count||g_widget_folder_warning[0]))
+                    wcscat_s(bell_tip,_countof(bell_tip),g_widget_feed_open?
+                        (g_russian?L"\nСвернуть уведомления":L"\nCollapse notifications"):
+                        (g_russian?L"\nПоказать уведомления":L"\nShow notifications"));
+                wchar_t time[32];WidgetFormatTime(g_activity_checked,time,_countof(time),FALSE);
+                if(time[0]){
+                    wcscat_s(bell_tip,_countof(bell_tip),g_russian?L"\nJira проверена в ":L"\nJira checked at ");
+                    wcscat_s(bell_tip,_countof(bell_tip),time);
+                }
+            }
+            const wchar_t *text=control==WIDGET_BELL?bell_tip:control==WIDGET_MENU?(g_russian?L"Меню виджета":L"Widget menu"):
+                WidgetTaskControl(control)?DesktopWidgetTaskLabel(control-WIDGET_TASK):DesktopWidgetTimerTooltip();
             tip->lpszText=(wchar_t*)text;
             return 0;
         }
@@ -1156,12 +1328,20 @@ static LRESULT CALLBACK DesktopWidgetProcedure(HWND window,UINT message,WPARAM w
         return (LRESULT)g_panel_brush;
     case WM_COMMAND:
         if(HIWORD(wp)==BN_CLICKED){
-            if(LOWORD(wp)==WIDGET_HIDE)DismissDesktopWidget();
-            if(LOWORD(wp)==WIDGET_BELL&&!g_update_handoff)ToggleDesktopWidgetFeed(window);
+            if(LOWORD(wp)==WIDGET_MENU)ShowWidgetActions(window);
+            if(LOWORD(wp)==WIDGET_READ_ALL)MarkWidgetRead(NULL);
+            if(LOWORD(wp)==WIDGET_BELL&&!g_update_handoff){
+                if(g_notifications_muted)ToggleNotificationMute();
+                else if(!g_widget_activity_count&&!g_widget_folder_warning[0])OpenWidgetDetails(window,FALSE);
+                else {
+                    BOOL closing=g_widget_feed_motion.active?g_widget_feed_motion.open:g_widget_feed_open;
+                    g_widget_collapsed_at=closing?g_activity_feed.count:0;
+                    ToggleDesktopWidgetFeed(window);
+                }
+            }
             if(LOWORD(wp)==WIDGET_TIMER)ToggleWorkdayCountdown();
-            if(LOWORD(wp)==WIDGET_HISTORY)OpenWidgetDetails(window,FALSE);
             if(LOWORD(wp)==WIDGET_FOLDER_WARNING&&g_widget_folder_warning[0])OpenWidgetDetails(window,TRUE);
-            if(LOWORD(wp)==WIDGET_OPEN||LOWORD(wp)==WIDGET_TASK)OpenMainFromDesktopWidget();
+            if(WidgetTaskControl(LOWORD(wp)))OpenMainFromDesktopWidget();
         }
         return 0;
     case WM_CLOSE:DismissDesktopWidget();return 0;
@@ -1185,6 +1365,7 @@ static LRESULT CALLBACK DesktopWidgetProcedure(HWND window,UINT message,WPARAM w
         SyncWidgetWinterAnimation(window);
         return 0;
     case WM_DESTROY:
+        ZeroMemory(&g_widget_tasks,sizeof(g_widget_tasks));
         g_widget_resize.edge=WIDGET_FLOATING;
         KillTimer(window,WIDGET_FEED_TIMER);g_widget_feed_motion.active=FALSE;
         KillTimer(window,WIDGET_WINTER_TIMER);g_widget_winter_started=0;
@@ -1240,8 +1421,10 @@ static void ShowDesktopWidget(void)
         MonitorFromWindow(g_window,MONITOR_DEFAULTTONEAREST);
     UINT dpi=MonitorFromWindow(g_desktop_widget,MONITOR_DEFAULTTONEAREST)==monitor?
         GetDpiForWindow(g_desktop_widget):g_dpi;
+    SyncWidgetTasks(g_desktop_widget,0);
+    ProjectWidgetActivity();
+    if(WidgetShouldExpandFeed())g_widget_feed_open=TRUE;
     PositionDesktopWidget(g_desktop_widget,monitor,dpi,g_widget_position_saved?&g_widget_position:NULL);
-    SetWindowTextW(GetDlgItem(g_desktop_widget,WIDGET_HIDE),g_russian?L"Скрыть виджет":L"Hide widget");
     KillTimer(g_desktop_widget,WIDGET_FADE_TIMER);
     g_widget_fade_started=0;
     BOOL animate=CommentAnimationEnabled();

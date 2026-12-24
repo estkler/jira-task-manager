@@ -503,8 +503,8 @@ static BOOL TaskFolderInfoTip(int row,wchar_t *text,size_t capacity)
     TaskItem *task=&g_tasks[index];const wchar_t *path=TaskFolderPath(task);
     if(!path){
         wcsncpy_s(text,capacity,task->folder_ambiguous?
-            (g_russian?L"Найдено несколько папок. Выберите нужную из списка.":L"Several matches. Choose a folder from the list."):
-            (g_russian?L"Привязать папку…":L"Link folder…"),_TRUNCATE);
+            (g_russian?L"Выбрать папку из предложенных…":L"Choose a suggested folder…"):
+            (g_russian?L"Выберите папку или перетащите её на задачу из Проводника.":L"Choose a folder or drop it onto the issue from File Explorer."),_TRUNCATE);
         return TRUE;
     }
     const wchar_t *name=PathFindFileNameW(path),*action=task->folder_unavailable?

@@ -124,3 +124,28 @@ BOOL JiraSnapshotCacheSave(const JiraConnection *client,const JiraSnapshot *snap
         if(!ok)DeleteFileW(temporary);}
     LocalFree(encrypted.pbData);return ok;
 }
+
+/* A confirmed quick switch may be followed by a restart before the next
+   full refresh. Keep membership and updated at the last full revision. */
+void JiraSnapshotCachePatchStatuses(const JiraConnection *client,const JiraSnapshot *patch)
+{
+    JiraSnapshot cached={0};
+    if(!patch->count||!JiraSnapshotCacheLoad(client,patch,client->excluded_emails,&cached))return;
+    BOOL changed=FALSE;
+    for(int i=0;i<patch->count;i++){
+        const JiraItem *current=&patch->items[i];
+        for(int j=0;j<cached.count;j++){
+            JiraItem *old=&cached.items[j];
+            if(wcscmp(old->key,current->key))continue;
+            if(wcscmp(old->status_id,current->status_id)){
+                wcscpy_s(old->status_id,_countof(old->status_id),current->status_id);
+                wcscpy_s(old->status_name,_countof(old->status_name),current->status_name);
+                wcscpy_s(old->category,_countof(old->category),current->category);
+                changed=TRUE;
+            }
+            break;
+        }
+    }
+    if(changed)JiraSnapshotCacheSave(client,&cached);
+    JiraFreeSnapshot(&cached);
+}

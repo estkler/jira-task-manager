@@ -1,6 +1,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <windowsx.h>
+#include <mmsystem.h>
 #include <commctrl.h>
 #include <dwmapi.h>
 #include <shellapi.h>
@@ -17,6 +18,7 @@
 #include "time_input.h"
 #include "workday_clock.h"
 #include "native_jira.h"
+#include "native_jira_cache.h"
 #include "native_notes.h"
 #include "native_new_tasks.h"
 #include "native_bookmarks.h"
@@ -27,7 +29,7 @@
 #include "native_refresh_interval.h"
 #include "native_auto_refresh.h"
 
-#define APP_VERSION L"0.9.149"
+#define APP_VERSION L"0.10.5"
 #define TASK_FOLDER_PATH_CAP 4096
 #define APP_TITLE TASK_MANAGER_TITLE
 #define WM_TRAYICON (WM_APP + 1)
@@ -44,6 +46,8 @@
 #define IDC_TIMER        1007
 #define IDC_UPDATED      1008
 #define IDC_REFRESH      1009
+#define IDC_PLAN         1012
+#define IDC_WEEK         1064
 #define IDC_COMMENTS     1010
 #define IDC_THEME        1011
 #define IDC_SETTINGS     1013
@@ -77,6 +81,7 @@
 #define IDM_TRAY_OPEN    2301
 #define IDM_TRAY_EXIT    2302
 #define IDM_TRAY_WIDGET  2303
+#define IDM_TRAY_MUTE    2304
 #define IDM_TASK_NOTE    2350
 #define IDM_TASK_COMMENTS 2351
 #define IDM_TASK_BOOKMARK 2352
@@ -130,6 +135,9 @@ typedef struct TaskItem {
     HANDLE folder_watch;
     ULONGLONG folder_checked_at;
     ULONGLONG folder_shake_started;
+    JiraPlanPeriod plan;
+    ULONGLONG resolved_utc;
+    int snapshot_index; /* Follows the task through active-first reordering. */
 } TaskItem;
 
 static TaskItem *g_tasks;
@@ -140,6 +148,8 @@ static wchar_t g_status_ids[64][80];
 static int g_status_categories[64]; /* 0 new, 1 indeterminate, 2 done */
 static int g_status_count;
 static BOOL g_jira_busy, g_jira_stale=TRUE;
+typedef enum { SYNC_FAILED, SYNC_OFFLINE, SYNC_AUTH, SYNC_FORBIDDEN, SYNC_LIMIT } SyncFailure;
+static SyncFailure g_sync_failure;
 static HANDLE g_jira_thread;
 static SYSTEMTIME g_updated_time;
 static wchar_t g_jira_message[256];
@@ -163,6 +173,7 @@ typedef struct JiraJob {
     POINT anchor;
     JiraSnapshot snapshot,baseline;JiraTransitions transitions;JiraComments comments;
     BOOL success, loaded;BOOL automatic,paused,track_assignments;
+    SyncFailure failure;
     wchar_t excluded_emails[NATIVE_EXCLUDED_EMAILS_CAPACITY];
     wchar_t cache_settings_path[MAX_PATH],cache_account_identity[256];
     UINT popover_generation;
@@ -213,6 +224,15 @@ enum { TASK_ACTIVATION_DOUBLE_CLICK_MS = 300 };
 static HWND g_keyboard_button;
 static HWND g_updated;
 static HWND g_refresh;
+static HWND g_plan_button,g_plan_window;
+static HWND g_week_button,g_week_window;
+static void ShowWeek(void);
+static void RefreshWeek(void);
+static void WeekScope(ULONGLONG hash);
+static void WeekTick(BOOL flush);
+static void RefreshPlan(void);
+static void SyncPlanOrder(void);
+static void ClearPlanRows(void);
 static HWND g_comments;
 static HWND g_theme;
 static HWND g_settings;
@@ -224,7 +244,7 @@ static volatile LONG g_auto_load_cancelled;
 static BOOL g_session_notifications_registered;
 static ULONGLONG g_presence_next_check;
 static ULONGLONG g_auto_refresh_due;static BOOL g_auto_was_allowed;
-static NativeNotificationPreferences g_notifications={TRUE,TRUE,NATIVE_EXCLUDED_EMAILS_DEFAULT,TRUE};
+static NativeNotificationPreferences g_notifications={TRUE,TRUE,NATIVE_EXCLUDED_EMAILS_DEFAULT,TRUE,TRUE};
 static int g_tray_task_count=20;
 static HFONT g_font;
 static HFONT g_small_font;
@@ -328,6 +348,13 @@ static BOOL g_show_tab_task_counts = TRUE;
 static BOOL g_show_all_tab = FALSE;
 static BOOL g_show_done_tab = TRUE;
 static BOOL g_desktop_widget_enabled;
+static BOOL g_notifications_muted,g_widget_hide_task;
+static void ToggleNotificationMute(void);
+static const wchar_t *NotificationMuteAction(void)
+{
+    return g_notifications_muted?(g_russian?L"Включить уведомления":L"Enable notifications"):
+        (g_russian?L"Выключить уведомления":L"Mute notifications");
+}
 static BOOL g_reported_scope;
 static ULONGLONG g_filter_masks[6] = { ~0ull, ~0ull, ~0ull, ~0ull, ~0ull, ~0ull };
 static ULONGLONG g_workday_started,g_workday_elapsed_seconds;
@@ -435,7 +462,7 @@ static void UpdateFonts(void);
 static void UpdateTooltips(void);
 static void UpdateCommentAttention(ULONGLONG now);
 static BOOL SaveSettings(void);
-static void ReadSavedAppearance(BOOL *russian,int *density);
+static void ReadSavedAppearance(BOOL *russian,int *density,BOOL *percent);
 static ULONGLONG CurrentFileTime(void);
 static void UpdateTimer(void);
 static void RefreshDesktopWidgetTask(void);
@@ -497,6 +524,26 @@ static int TaskIndexAtRow(int row);
 static void ShowTaskContextMenu(POINT screen_point);
 static NativeStatusWrites g_status_writes;
 static const wchar_t *WidgetEventTitle(ActivityKind kind);
+static ULONGLONG g_sound_pending_until,g_sound_quiet_until;
+static void PlayTaskletNotice(void)
+{
+    PlaySoundW(MAKEINTRESOURCEW(507),g_instance,SND_RESOURCE|SND_ASYNC|SND_NODEFAULT|SND_NOSTOP|SND_SYSTEM);
+}
+static void SendActivityBalloon(NOTIFYICONDATAW *notice)
+{
+    /* Keep NIIF_NOSOUND: never double the soft cue with the Windows chime. */
+    if(Shell_NotifyIconW(NIM_MODIFY,notice)){
+        g_update_notice=FALSE;
+        g_sound_pending_until=g_notifications.sound?GetTickCount64()+15000:0;
+    }
+}
+static BOOL TakeNoticeSound(ULONGLONG now,BOOL allowed)
+{
+    ULONGLONG pending=g_sound_pending_until;g_sound_pending_until=0;
+    if(!pending||now>pending||now<g_sound_quiet_until||!allowed||g_update_notice||
+       !g_notifications.sound||g_notifications_muted)return FALSE;
+    g_sound_quiet_until=now+10000;return TRUE;
+}
 static void ShowJiraActivityNotification(int task_count,const JiraItem *first_task,int comment_count,const JiraItem *first_comment,
     const NativeStatusActivity *statuses,const JiraItem *first_status,int assignment_count,const ActivityEntry *first_assignment);
 static LRESULT CALLBACK StartEditProcedure(HWND,UINT,WPARAM,LPARAM,UINT_PTR,DWORD_PTR);
@@ -625,15 +672,15 @@ static BOOL SaveSettings(void)
 {
     wchar_t value[64];
     BOOL saved=TRUE;
-    BOOL russian;
+    BOOL russian,percent;
     int density;
-    ReadSavedAppearance(&russian,&density);
+    ReadSavedAppearance(&russian,&density,&percent);
     swprintf(value, 64, L"%d", density);
     saved=WritePrivateProfileStringW(L"Interface", L"InterfaceSize", value, g_settings_path)&&saved;
     saved=WritePrivateProfileStringW(L"Interface", L"Dark", g_dark ? L"1" : L"0", g_settings_path)&&saved;
     saved=WritePrivateProfileStringW(L"Interface", L"Russian", russian ? L"1" : L"0", g_settings_path)&&saved;
     saved=WritePrivateProfileStringW(L"Interface",L"DueDateBar",g_due_bar_mode?L"1":L"0",g_settings_path)&&saved;
-    saved=WritePrivateProfileStringW(L"Timer",L"Format",g_bar_time?L"2":L"0",g_settings_path)&&saved;
+    saved=WritePrivateProfileStringW(L"Timer",L"Format",percent?L"2":L"0",g_settings_path)&&saved;
     saved=WritePrivateProfileStringW(L"Timer",L"Countdown",g_timer_countdown?L"1":L"0",g_settings_path)&&saved;
     swprintf(value,64,L"%d",g_comments_mode);
     saved=WritePrivateProfileStringW(L"Interface",L"CommentsMode",value,g_settings_path)&&saved;
@@ -651,6 +698,8 @@ static void LoadSettings(void)
     g_show_all_tab=GetPrivateProfileIntW(L"Interface",L"ShowAllTab",0,g_settings_path)!=0;
     g_show_done_tab=GetPrivateProfileIntW(L"Interface",L"ShowDoneTab",1,g_settings_path)!=0;
     g_desktop_widget_enabled=GetPrivateProfileIntW(L"Interface",L"DesktopWidget",0,g_settings_path)!=0;
+    g_notifications_muted=GetPrivateProfileIntW(L"Notifications",L"Muted",0,g_settings_path)!=0;
+    g_widget_hide_task=GetPrivateProfileIntW(L"DesktopWidget",L"HideTask",0,g_settings_path)!=0;
     if((!g_show_all_tab&&g_tab==0)||(!g_show_done_tab&&g_tab==2))g_tab=1;
     wchar_t value[64] = L"";
     g_refresh_minutes=NativeRefreshIntervalNormalize((int)GetPrivateProfileIntW(L"Jira",L"RefreshMinutes",30,g_settings_path));
@@ -841,6 +890,7 @@ static void SortTaskList(void)
 {
     StopTaskListDrag();
     ListView_SortItems(g_list,CompareTaskItems,(LPARAM)g_sort_column);
+    if(g_plan_window)SyncPlanOrder();
 }
 
 static void ApplyTaskSort(int column)
@@ -868,6 +918,7 @@ static wchar_t *ReadNoteEditText(HWND edit)
 
 static void FreeTaskItems(void)
 {
+    ClearPlanRows();
     for(int i=0;i<g_task_count;i++){
         free(g_tasks[i].local_note);
         free(g_tasks[i].folder_path);
@@ -1056,6 +1107,35 @@ static void UpdatedTimestamp(wchar_t *text,size_t count)
 {
     swprintf(text,count,g_russian?L"Обновлено %02u:%02u:%02u":L"Updated %02u:%02u:%02u",g_updated_time.wHour,g_updated_time.wMinute,g_updated_time.wSecond);
 }
+static SyncFailure RefreshFailure(const JiraConnection *c)
+{
+    if(c->response_status==401)return SYNC_AUTH;
+    if(c->response_status==403)return SYNC_FORBIDDEN;
+    if(c->response_status==429)return SYNC_LIMIT;
+    return c->connection_failed?SYNC_OFFLINE:SYNC_FAILED;
+}
+static void StaleCaption(wchar_t label[128],int available)
+{
+    const wchar_t *ru[]={L"Jira: ошибка обновления",L"Нет связи с Jira",L"Проверьте токен Jira",L"Jira: нет доступа",L"Jira: лимит запросов"};
+    const wchar_t *en[]={L"Jira refresh failed",L"Jira offline",L"Check Jira token",L"Jira access denied",L"Jira rate limit"};
+    const wchar_t *reason=g_russian?ru[g_sync_failure]:en[g_sync_failure];
+    if(!g_updated_time.wYear){wcscpy_s(label,128,reason);return;}
+    SYSTEMTIME now;GetLocalTime(&now);
+    BOOL today=now.wYear==g_updated_time.wYear&&now.wMonth==g_updated_time.wMonth&&now.wDay==g_updated_time.wDay;
+    wchar_t stamp[32];
+    if(today)swprintf(stamp,32,L"%02u:%02u",g_updated_time.wHour,g_updated_time.wMinute);
+    else swprintf(stamp,32,L"%02u.%02u %02u:%02u",g_updated_time.wDay,g_updated_time.wMonth,g_updated_time.wHour,g_updated_time.wMinute);
+    swprintf(label,128,g_russian?L"%ls · данные на %ls":L"%ls · as of %ls",reason,stamp);
+    if(available<=0)return;
+    HDC dc=GetDC(g_updated);HGDIOBJ old=SelectObject(dc,g_small_font);SIZE size;
+    GetTextExtentPoint32W(dc,label,(int)wcslen(label),&size);
+    if(size.cx>available-D(3)){
+        swprintf(label,128,L"%ls · %ls",reason,stamp);
+        GetTextExtentPoint32W(dc,label,(int)wcslen(label),&size);
+        if(size.cx>available-D(3))swprintf(label,128,L"! %ls",stamp);
+    }
+    SelectObject(dc,old);ReleaseDC(g_updated,dc);
+}
 static void SetUpdatedCaption(int available)
 {
     if(!g_updated)return;
@@ -1064,7 +1144,7 @@ static void SetUpdatedCaption(int available)
     if(g_jira_busy)wcscpy_s(label,128,g_russian?L"Jira: загрузка…":L"Jira: loading…");
     else if(g_initial_view==INITIAL_WAIT)wcscpy_s(label,128,g_russian?L"Jira: ожидание загрузки…":L"Jira: waiting to load…");
     else if(g_initial_view==INITIAL_SIGNED_OUT)wcscpy_s(label,128,g_russian?L"Jira: подключитесь в настройках":L"Jira: connect in settings");
-    else if(g_jira_stale)wcscpy_s(label,128,g_russian?L"Jira: ошибка · подробнее в ⋯":L"Jira: error · details in ⋯");
+    else if(g_jira_stale)StaleCaption(label,available);
     else if(g_status_sync_warning)wcscpy_s(label,128,g_russian?L"Jira: статусы не подтверждены · подробнее в ⋯":L"Jira: statuses not confirmed · details in ⋯");
     else if(g_completion_notice_until>GetTickCount64())wcsncpy_s(label,128,g_completion_notice,_TRUNCATE);
     else{
@@ -1089,6 +1169,10 @@ static void UpdateLanguage(void)
 {
     SetWindowTextW(g_filter,g_russian?L"Фильтр статусов":L"Status filter");
     SetWindowTextW(g_refresh,g_russian?L"Обновить Jira":L"Refresh Jira");
+    SetWindowTextW(g_plan_button,g_russian?L"Мой план":L"My plan");
+    SetWindowTextW(g_week_button,g_russian?L"Статистика":L"Statistics");
+    RefreshWeek();
+    RefreshPlan();
     SetWindowTextW(g_comments,g_russian?L"Комментарии":L"Comments");
     SetWindowTextW(g_settings,g_update_available?(g_russian?L"Доступно обновление":L"Update available"):
         (g_russian?L"О приложении и подключении":L"About and connection"));
@@ -1175,6 +1259,8 @@ static void ApplyTheme(void)
 {
     RowLiftClear(FALSE);
     RecreateBrushes();
+    RefreshPlan();
+    RefreshWeek();
     ApplyWindowCaptionTheme(g_window);
     SetWindowTheme(g_list, g_dark ? L"DarkMode_Explorer" : L"Explorer", NULL);
     SetWindowTheme(ListView_GetHeader(g_list), g_dark ? L"DarkMode_ItemsView" : L"Explorer", NULL);
@@ -1201,7 +1287,6 @@ static void ApplyTheme(void)
 static void LayoutFooterControls(int width,int height)
 {
     const int margin=D(10),footer=D(36),footer_y=height-footer+D(4);
-    HDC dc=GetDC(g_window);int timer_width=TimerReservedWidth(dc);ReleaseDC(g_window,dc);
     MoveWindow(g_start_edit,margin,footer_y+D(3),D(65),D(22),TRUE);
     g_footer_target_right=width-margin;
     if(!g_footer_right)g_footer_right=g_footer_target_right;
@@ -1209,26 +1294,48 @@ static void LayoutFooterControls(int width,int height)
     int right=g_footer_right;
     HWND buttons[]={g_settings,g_theme,g_refresh};
     for(int i=0;i<_countof(buttons);i++){
-        right-=D(28);MoveWindow(buttons[i],right,footer_y,D(28),D(28),TRUE);
+        int w=D(28);
+        right-=w;MoveWindow(buttons[i],right,footer_y,w,D(28),TRUE);
         right-=D(3);
     }
-    timer_width=min(timer_width,max(0,right-margin-D(8)));
-    int label_left=margin+timer_width+D(10);
-    int available=max(0,right-label_left-D(8));
-    if(UpdatedUsesTimestamp()){
-        wchar_t label[128];UpdatedTimestamp(label,_countof(label));
-        HDC measure=GetDC(g_window);HGDIOBJ saved=SelectObject(measure,g_small_font);SIZE size;
-        GetTextExtentPoint32W(measure,label,(int)wcslen(label),&size);
-        SIZE minimum_stamp;GetTextExtentPoint32W(measure,L"88:88:88",8,&minimum_stamp);
-        SelectObject(measure,saved);
-        int bar_slot=min(TimerBarWidth(measure),max(0,right-D(8)-margin-D(10)-minimum_stamp.cx-D(4)));
-        int number_slot=max(bar_slot,TimerDigitalSlotWidth(measure))+D(1);
-        available=min(size.cx+D(3),max(0,right-D(8)-margin-D(10)-number_slot));
-        label_left=right-D(8)-available;
-        timer_width=min(timer_width,max(0,label_left-margin-D(10)));
-        ReleaseDC(g_window,measure);
-    }
+    /* Reserve the largest timer mode for a stable timestamp, but position
+       the link next to the content currently displayed. */
+    HDC dc=GetDC(g_window);
+    int timer_width=TimerReservedWidth(dc);
+    int timer_slot=max(D(65),TimerBarWidth(dc)+D(4));
+    timer_slot=max(timer_slot,timer_width);
+    wchar_t plan[32],label[128];GetWindowTextW(g_plan_button,plan,_countof(plan));
+    SIZE title={0},stats={0},stamp={0},minimum={0};
+    HGDIOBJ saved=SelectObject(dc,g_font);
+    GetTextExtentPoint32W(dc,plan,(int)wcslen(plan),&title);
+    GetWindowTextW(g_week_button,plan,_countof(plan));
+    GetTextExtentPoint32W(dc,plan,(int)wcslen(plan),&stats);
+    SelectObject(dc,g_small_font);
+    UpdatedTimestamp(label,_countof(label));
+    GetTextExtentPoint32W(dc,label,(int)wcslen(label),&stamp);
+    GetTextExtentPoint32W(dc,L"88:88:88",8,&minimum);
+    SelectObject(dc,saved);ReleaseDC(g_window,dc);
+    int room=max(0,right-margin-D(8)-D(10));
+    int minimum_label=minimum.cx+D(4);
+    int plan_width=title.cx+D(35);
+    int week_width=stats.cx+D(35);
+    int reserve=g_jira_stale&&!g_jira_busy?D(200):stamp.cx+D(3);
+    if(timer_slot+plan_width+week_width+reserve>room)week_width=D(32);
+    if(timer_slot+plan_width+week_width+minimum_label>room||
+       (g_jira_stale&&!g_jira_busy&&timer_slot+plan_width+week_width+reserve>room))plan_width=D(32);
+    timer_slot=min(timer_slot,max(0,room-plan_width-week_width-minimum_label));
+    timer_width=min(timer_width,timer_slot);
+    int available=max(0,room-timer_slot-plan_width-week_width);
+    if(UpdatedUsesTimestamp())available=min(available,stamp.cx+D(3));
+    int label_left=right-D(8)-available;
     MoveWindow(g_timer,margin,footer_y,timer_width,D(28),TRUE);
+    int link_left=margin+(g_workday_edit?D(65):timer_width);
+    SetWindowPos(g_plan_button,NULL,link_left,footer_y,plan_width,D(28),
+        SWP_NOZORDER|SWP_NOACTIVATE|SWP_NOCOPYBITS);
+    InvalidateRect(g_plan_button,NULL,FALSE);
+    SetWindowPos(g_week_button,NULL,link_left+plan_width,footer_y,week_width,D(28),
+        SWP_NOZORDER|SWP_NOACTIVATE|SWP_NOCOPYBITS);
+    InvalidateRect(g_week_button,NULL,FALSE);
     /* An owner-drawn STATIC must repaint at its final geometry. Copying its old
        pixels on resize shifts right-aligned text and leaves duplicate digits. */
     SetWindowPos(g_updated,NULL,label_left,footer_y,available,D(28),SWP_NOZORDER|SWP_NOACTIVATE|SWP_NOCOPYBITS);
@@ -1486,6 +1593,19 @@ static void DrawControlIcon(HDC dc, int id, int cx, int cy, COLORREF color)
                 LineTo(dc,cx+D(7),cy-D(7));
             }
         }
+    } else if (id == IDC_WEEK) {
+        SetDCBrushColor(dc,color);
+        for(int i=0;i<3;i++){
+            int x=cx+D(5*i-6);
+            RECT bar={x,cy-D(i==0?0:i==1?7:4),x+D(3),cy+D(6)};
+            FillRect(dc,&bar,GetStockObject(DC_BRUSH));
+        }
+    } else if (id == IDC_PLAN) {
+        POINT axes[]={{cx-r,cy-r},{cx-r,cy+r},{cx+r,cy+r}};
+        Polyline(dc,axes,3);
+        MoveToEx(dc,cx-D(3),cy-D(4),NULL);LineTo(dc,cx+D(2),cy-D(4));
+        MoveToEx(dc,cx-D(1),cy-D(1),NULL);LineTo(dc,cx+D(5),cy-D(1));
+        MoveToEx(dc,cx+D(2),cy+D(2),NULL);LineTo(dc,cx+D(6),cy+D(2));
     } else if (id == IDC_REFRESH) {
         Arc(dc,cx-r,cy-r,cx+r,cy+r,cx+D(2),cy-r,cx+r,cy-D(3));
         POINT arrow[]={{cx+r,cy-r},{cx+r,cy-D(2)},{cx+D(2),cy-D(2)}};
@@ -1658,6 +1778,17 @@ static void DrawOwnerButton(const DRAWITEMSTRUCT *draw)
             Ellipse(draw->hDC,rect.right-D(6),rect.top+D(2),rect.right-D(2),rect.top+D(6));
             SelectObject(draw->hDC,old_pen);SelectObject(draw->hDC,previous);DeleteObject(dot);
         }
+    } else if(id==IDC_PLAN||id==IDC_WEEK){
+        int mid=(rect.top+rect.bottom)/2;
+        RECT divider={rect.left+D(3),mid-D(8),rect.left+D(3)+1,mid+D(8)};
+        SetDCBrushColor(draw->hDC,BorderColor());
+        FillRect(draw->hDC,&divider,GetStockObject(DC_BRUSH));
+        DrawControlIcon(draw->hDC,id,rect.left+D(18),mid,AccentColor());
+        if(rect.right-rect.left>D(32)){
+            rect.left+=D(29);
+            SelectObject(draw->hDC,g_font);SetTextColor(draw->hDC,AccentColor());
+            DrawTextW(draw->hDC,text,-1,&rect,DT_SINGLELINE|DT_VCENTER|DT_NOPREFIX);
+        }
     } else if (id == IDC_COMMENTS || id == IDC_THEME || id == IDC_REFRESH || id == IDC_SETTINGS || id == IDC_CLEAR_SEARCH) {
         DrawControlIcon(draw->hDC,id,(rect.left+rect.right)/2,(rect.top+rect.bottom)/2,foreground);
         if(id==IDC_SETTINGS&&g_update_available){
@@ -1696,7 +1827,9 @@ static void DrawUpdatedLabel(const DRAWITEMSTRUCT *draw)
     RECT bounds=draw->rcItem,rect=UpdatedTextRect(bounds);
     FillRect(draw->hDC,&bounds,g_window_brush);
     SetBkMode(draw->hDC,TRANSPARENT);
-    SetTextColor(draw->hDC,MutedColor());
+    BOOL warning=g_jira_stale&&!g_jira_busy&&g_initial_view!=INITIAL_SIGNED_OUT&&g_initial_view!=INITIAL_WAIT&&
+        !g_bookmarks.showing&&!g_bookmarks.editing&&!BookmarkNoticeVisible();
+    SetTextColor(draw->hDC,warning?(g_dark?RGB(255,195,104):RGB(151,76,0)):MutedColor());
     HGDIOBJ old_font=SelectObject(draw->hDC,g_small_font);
     wchar_t text[128];GetWindowTextW(draw->hwndItem,text,128);
     DrawTextW(draw->hDC,text,-1,&rect,DT_RIGHT|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX|DT_END_ELLIPSIS);
@@ -1902,10 +2035,6 @@ static BOOL MeasureNameIndicators(int row,unsigned columns,NameIndicatorLayout *
         count++;
         layout->has_folder=row==g_hover_row;
     }
-    if(task->folder_ambiguous&&usable-cluster_width+folder_width-marks_width>=D(196)){
-        int button=D(g_russian?112:102);
-        cluster_width+=button-folder_width;folder_width=button;
-    }
     if(layout->has_new&&usable-cluster_width-marks_width-D(marks?11:6)<D(20)){
         layout->has_new=FALSE;new_width=0;count--;
         cluster_width=note_width+comment_width+folder_width+max(0,count-1)*D(5);
@@ -1921,6 +2050,13 @@ static BOOL MeasureNameIndicators(int row,unsigned columns,NameIndicatorLayout *
     HGDIOBJ old_font=SelectObject(dc,TaskTitleFont(task));
     SIZE title_size={0};GetTextExtentPoint32W(dc,task->summary,(int)wcslen(task->summary),&title_size);
     SelectObject(dc,old_font);ReleaseDC(g_list,dc);
+    if(task->folder_ambiguous&&layout->has_folder){
+        /* Reserve both hover marks so their appearance cannot replace the button. */
+        int button=D(g_russian?112:102),extra=button-folder_width;
+        if(title_size.cx+D(6)+cluster_width+extra+D(5)+2*mark_width<=usable){
+            folder_width=button;width+=extra;cluster_width+=extra;
+        }
+    }
     int max_title=max(0,usable-(width?width+D(6):0));
     int shown_title=min(title_size.cx,max_title);
     layout->title_end=text_left+shown_title;
@@ -3006,6 +3142,9 @@ static LRESULT CALLBACK ListProcedure(HWND window, UINT message, WPARAM wp, LPAR
         }
         if(draw->dwDrawStage==CDDS_ITEMPREPAINT){
             RECT rect=draw->rc;
+            /* A hidden column has no text rectangle. Drawing into inverted
+               padding can leave the first letter over its neighbour. */
+            if(rect.right<=rect.left||ListView_GetColumnWidth(window,(int)draw->dwItemSpec)==0)return CDRF_SKIPDEFAULT;
             HBRUSH brush=CreateSolidBrush(g_bookmarks.editing?BookmarkHeaderColor():WindowColor());FillRect(draw->hdc,&rect,brush);DeleteObject(brush);
             wchar_t text[80];HDITEMW header={0};header.mask=HDI_TEXT;header.pszText=text;header.cchTextMax=80;
             Header_GetItem(ListView_GetHeader(window),(int)draw->dwItemSpec,&header);
@@ -3187,6 +3326,11 @@ static LRESULT TransitionButtonMessage(HWND button,UINT message,WPARAM wp,LPARAM
     (void)id;(void)data;HWND parent=GetParent(button);
     TransitionInputDialog *dialog=(TransitionInputDialog*)GetWindowLongPtrW(parent,GWLP_USERDATA);
     int control_id=GetDlgCtrlID(button);BOOL rating=control_id>IDC_TRANSITION_RATING&&control_id<IDC_TRANSITION_RATING+6;
+    if(dialog&&!rating){
+        if(message==WM_LBUTTONDOWN)dialog->keyboard=FALSE;
+        if(message==WM_KEYDOWN||(message==WM_SETFOCUS&&(GetKeyState(VK_TAB)&0x8000)))dialog->keyboard=TRUE;
+        if(message==WM_LBUTTONDOWN||message==WM_KEYDOWN)InvalidateRect(button,NULL,FALSE);
+    }
     if(dialog&&rating){
         if(message==WM_KEYDOWN){dialog->keyboard=TRUE;dialog->hover=NULL;KillTimer(parent,901);InvalidateTransitionRatings(dialog);}
         if(message==WM_LBUTTONDOWN)dialog->keyboard=FALSE;
@@ -3274,7 +3418,7 @@ static void DrawTransitionButton(TransitionInputDialog *dialog,const DRAWITEMSTR
     SetBkMode(draw->hDC,TRANSPARENT);SetTextColor(draw->hDC,foreground);HGDIOBJ old_font=SelectObject(draw->hDC,rating?dialog->small_font:dialog->font);
     wchar_t text[64];GetWindowTextW(draw->hwndItem,text,_countof(text));
     DrawTextW(draw->hDC,text,-1,&rect,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
-    if(draw->itemState&ODS_FOCUS){InflateRect(&rect,-TransitionScale(3),-TransitionScale(3));DrawFocusRect(draw->hDC,&rect);}
+    if(dialog->keyboard&&(draw->itemState&ODS_FOCUS)){InflateRect(&rect,-TransitionScale(3),-TransitionScale(3));DrawFocusRect(draw->hDC,&rect);}
     SelectObject(draw->hDC,old_font);
 }
 
@@ -4934,17 +5078,23 @@ static void RepositionAnchoredTaskPopovers(void)
 static DWORD WINAPI JiraWorker(void *parameter)
 {
     JiraJob *job=parameter;JiraConnection client;
+    BOOL restarting=job->action==0&&!job->baseline.refresh_cache&&!job->baseline.count;
     if(JiraConnect(&client)){
         JiraSeedAccount(&client,&job->status_writes.scope);
         client.excluded_emails=job->excluded_emails;
         client.track_assignments=job->track_assignments;
+        client.load_plan=TRUE;
         client.before_status_write=NativeStatusRemember;client.status_write_context=&job->status_writes;
         client.after_status_write=NativeStatusWriteOutcome;
         JiraConfigureAvatarCache(&client,job->cache_settings_path,job->cache_account_identity);
         JiraConfigureSnapshotCache(&client,job->cache_settings_path);
         if(job->action==4)client.cancelled=&g_comment_load_cancelled;
         if(job->automatic)client.cancelled=&g_auto_load_cancelled;
-        if(job->action==0){job->success=job->loaded=JiraRefreshWithReporter(&client,&job->baseline,&job->snapshot);}
+        if(job->action==0){
+            job->success=job->loaded=restarting?
+                JiraRefreshAfterRestart(&client,&job->baseline,&job->snapshot):
+                JiraRefreshWithReporter(&client,&job->baseline,&job->snapshot);
+        }
         else if(job->action==6){
             client.cancelled=&g_jira_closing;
             ULONGLONG now=GetTickCount64();
@@ -4999,10 +5149,15 @@ static DWORD WINAPI JiraWorker(void *parameter)
             }
         }
     }
+    if(!job->loaded)job->failure=RefreshFailure(&client);
+    if(job->loaded&&(job->status_only||job->action==6)&&NativeStatusSameScope(&job->status_writes.scope,&job->snapshot))
+        JiraSnapshotCachePatchStatuses(&client,&job->snapshot);
     if(!job->success&&!job->error[0])wcscpy_s(job->error,256,client.error);
     if(job->automatic&&!job->loaded&&InterlockedCompareExchange(&g_auto_load_cancelled,0,0))job->paused=TRUE;
-    JiraDisconnect(&client);JiraFreeSnapshot(&job->baseline);
+    JiraDisconnect(&client);
+    if(!restarting||!job->loaded)JiraFreeSnapshot(&job->baseline);
     if(InterlockedCompareExchange(&g_jira_closing,0,0)||!PostMessageW(g_window,WM_JIRA_RESULT,0,(LPARAM)job)){
+        JiraFreeSnapshot(&job->baseline);
         JiraFreeSnapshot(&job->snapshot);JiraFreeComments(&job->comments);free(job->status_writes.items);free(job->status_keys);free(job);
     }
     return 0;
@@ -5021,6 +5176,7 @@ static BOOL StartJiraJobWithInput(int action,const wchar_t *key,const wchar_t *t
     job->track_assignments=g_notifications.tasks;
     job->automatic=action==0&&g_dispatching_auto_refresh;
     job->status_writes.scope=g_snapshot;job->status_writes.scope.items=NULL;job->status_writes.scope.count=0;
+    job->status_writes.scope.periods=NULL;job->status_writes.scope.resolved=NULL;job->status_writes.scope.reporters=NULL;
     job->status_writes.scope.departures=NULL;job->status_writes.scope.departure_count=0;
     if(action==4||action==5){
         TaskPopover *panel=g_active_popover->window&&!_wcsicmp(g_active_popover->key,key)?g_active_popover:
@@ -5040,7 +5196,7 @@ static BOOL StartJiraJobWithInput(int action,const wchar_t *key,const wchar_t *t
     if(comment)wcsncpy_s(job->transition_comment,2048,comment,_TRUNCATE);
     if(!SwitchSyncCapture(job)){free(job->status_keys);free(job);return FALSE;}
     if(action==0||action==2||action==3){
-        job->baseline=g_snapshot;job->baseline.items=NULL;
+        job->baseline=g_snapshot;job->baseline.items=NULL;job->baseline.periods=NULL;job->baseline.resolved=NULL;job->baseline.reporters=NULL;
         job->baseline.departures=NULL;
         if(g_snapshot.departure_count){
             size_t bytes=(size_t)g_snapshot.departure_count*sizeof(JiraDeparture);
@@ -5052,7 +5208,7 @@ static BOOL StartJiraJobWithInput(int action,const wchar_t *key,const wchar_t *t
             job->baseline.items=malloc((size_t)g_snapshot.count*sizeof(*job->baseline.items));
             if(!job->baseline.items){JiraFreeSnapshot(&job->baseline);free(job->status_keys);free(job);return FALSE;}
             memcpy(job->baseline.items,g_snapshot.items,(size_t)g_snapshot.count*sizeof(*job->baseline.items));
-            if(action!=0)for(int i=0;i<job->baseline.count;i++)if(key&&!_wcsicmp(key,job->baseline.items[i].key))job->baseline.items[i].updated[0]=0;
+            if(action!=0)for(int i=0;i<job->baseline.count;i++)if(key&&!_wcsicmp(key,job->baseline.items[i].key))JiraInvalidateDetail(&job->baseline,i);
         }
     }
     if(action==2||action==3)g_status_sync_warning=FALSE;
@@ -5111,6 +5267,7 @@ static BOOL CurrentWindowsSessionLocked(BOOL *known)
 }
 static void RefreshPresenceChanged(void)
 {
+    WeekTick(TRUE);RefreshWeek();
     g_auto_was_allowed=FALSE;
     if(!NativeAutoRefreshAllowed(g_pause_when_locked,&g_refresh_presence))InterlockedExchange(&g_auto_load_cancelled,1);
 }
@@ -5131,11 +5288,15 @@ static void RefreshWindowsPresence(void)
 
 #include "native_activity_history.h"
 
-static BOOL InstallSnapshot(JiraSnapshot *snapshot)
+static BOOL InstallSnapshotWithBaseline(JiraSnapshot *snapshot,const JiraSnapshot *restored)
 {
+    const JiraSnapshot *before=&g_snapshot;
+    if(!g_snapshot.count&&!g_snapshot.refresh_cache&&restored&&restored->refresh_cache&&
+       restored->credential_stamp&&restored->credential_stamp==snapshot->credential_stamp&&
+       NativeStatusSameScope(restored,snapshot))before=restored;
     NativeStatusActivity statuses;
     JiraActivityBatch activity={.detected=CurrentFileTime()};
-    if(!NativeStatusCollectWithVisitor(&g_snapshot,snapshot,&g_status_writes,&statuses,
+    if(!NativeStatusCollectWithVisitor(before,snapshot,&g_status_writes,&statuses,
         g_notifications.statuses?StageStatusActivity:NULL,&activity))return FALSE;
     TaskItem *items=calloc((size_t)(snapshot->count+1),sizeof(*items));
     if(!items){ActivityFree(&activity.feed);return FALSE;}
@@ -5188,6 +5349,7 @@ static BOOL InstallSnapshot(JiraSnapshot *snapshot)
         categories[status]=!wcscmp(source->category,L"done")?2:!wcscmp(source->category,L"indeterminate")?1:0;
         items[i]=(TaskItem){source->key,source->summary,(TaskStatus)status,
             source->assigned_to_me&&!_wcsicmp(source->status_name,L"In Progress"),source->latest_comment,NULL};
+        items[i].snapshot_index=i;
         items[i].is_new=new_state_loaded&&new_flags[i];
         if(g_notifications.tasks&&new_state_loaded&&new_arrivals[i])
             StageJiraActivity(&activity.feed,ACTIVITY_TASK,source,NULL,activity.detected);
@@ -5195,7 +5357,9 @@ static BOOL InstallSnapshot(JiraSnapshot *snapshot)
         items[i].reported_by_me=source->reported_by_me;
         items[i].latest_comment_id=source->latest_comment_id;
         items[i].due_date=source->due_date;
+        if(snapshot->periods)items[i].plan=snapshot->periods[i];
         items[i].created_utc=source->created_utc;
+        if(snapshot->resolved)items[i].resolved_utc=snapshot->resolved[i];
         int old_index=TaskByKey(source->key);
         if(old_index>=0&&same_scope){
             items[i].folder_unavailable=g_tasks[old_index].folder_unavailable;
@@ -5231,7 +5395,7 @@ static BOOL InstallSnapshot(JiraSnapshot *snapshot)
     int assignment_count=0;ActivityEntry first_assignment={0};
     if(g_notifications.tasks)for(int i=0;i<snapshot->assignment_count;i++){
         const JiraAssignmentEvent *change=&snapshot->assignments[i];
-        ActivityEntry entry={.detected=activity.detected,.unread=TRUE};
+        ActivityEntry entry={.detected=activity.detected,.occurred=change->occurred,.unread=TRUE};
         entry.kind=change->kind==JIRA_RETURNED?ACTIVITY_RETURNED:
             change->kind==JIRA_TRANSFERRED?ACTIVITY_TRANSFERRED:ACTIVITY_UNASSIGNED;
         wcscpy_s(entry.key,_countof(entry.key),change->key);
@@ -5253,7 +5417,7 @@ static BOOL InstallSnapshot(JiraSnapshot *snapshot)
     for(int i=1;i<snapshot->count;i++)if(items[i].active){
         TaskItem value=items[i];int j=i;while(j>0&&!items[j-1].active){items[j]=items[j-1];j--;}items[j]=value;
     }
-    NativeStatusMarksObserve(&g_status_marks,g_settings_path,&g_snapshot,snapshot,&g_status_writes,g_notifications.statuses,TRUE);
+    NativeStatusMarksObserve(&g_status_marks,g_settings_path,before,snapshot,&g_status_writes,g_notifications.statuses,TRUE);
     FreeTaskItems();JiraFreeSnapshot(&g_snapshot);
     g_snapshot=*snapshot;memset(snapshot,0,sizeof(*snapshot));g_tasks=items;g_task_count=g_snapshot.count;
     if(!same_scope)g_activity_reveal_key[0]=g_activity_pulse_key[0]=0;
@@ -5287,6 +5451,9 @@ static BOOL InstallSnapshot(JiraSnapshot *snapshot)
     return TRUE;
 }
 
+static BOOL InstallSnapshot(JiraSnapshot *snapshot)
+{return InstallSnapshotWithBaseline(snapshot,NULL);}
+
 static void ShowJiraJobError(const JiraJob *job)
 {
     if(job->action==3&&job->switch_unavailable&&job->loaded){
@@ -5317,7 +5484,7 @@ static void UpdateTaskCommentSummary(const JiraJob *job,BOOL seen)
         wcscpy_s(item->latest_comment_author,_countof(item->latest_comment_author),latest->author);
         wcscpy_s(item->latest_comment_email,_countof(item->latest_comment_email),latest->email);
         wcscpy_s(item->latest_comment_created,_countof(item->latest_comment_created),latest->created);
-        item->latest_comment_identity=latest->identity;item->updated[0]=0;
+        item->latest_comment_identity=latest->identity;JiraInvalidateDetail(&g_snapshot,i);
         g_tasks[index].latest_comment=item->latest_comment;g_tasks[index].latest_comment_id=item->latest_comment_id;
         if(seen)MarkCommentSeen(index);
         InvalidateRect(g_list,NULL,FALSE);break;
@@ -5333,7 +5500,10 @@ static void FinishJiraJob(JiraJob *job)
         if(!g_updated_time.wYear)SetInitialView(INITIAL_WAIT);
         JiraFreeSnapshot(&job->snapshot);JiraFreeComments(&job->comments);free(job->status_keys);free(job->status_writes.items);free(job);UpdateLastUpdated();return;
     }
-    if(job->action==6){SwitchSyncFinished(job);JiraFreeSnapshot(&job->snapshot);free(job->status_keys);free(job);UpdateLastUpdated();return;}
+    if(job->action==6){
+        SwitchSyncFinished(job);JiraFreeSnapshot(&job->snapshot);free(job->status_keys);free(job);
+        UpdateLastUpdated();WeekTick(TRUE);RefreshWeek();RefreshPlan();return;
+    }
     if(job->action==4||job->action==5){
         TaskPopover *previous=g_active_popover;
         TaskPopover *recipient=g_attached_popover.window&&g_attached_popover.kind==1&&
@@ -5363,20 +5533,27 @@ static void FinishJiraJob(JiraJob *job)
     }
     CompletionFeedbackPrepare(job);
     g_defer_task_paint=progress_feedback.key[0]!=0;
-    if(job->loaded&&!(job->status_only?InstallIssueStatuses(&job->snapshot,job->key):InstallSnapshot(&job->snapshot))){
+    if(job->loaded&&!(job->status_only?InstallIssueStatuses(&job->snapshot,job->key):
+        job->baseline.refresh_cache?InstallSnapshotWithBaseline(&job->snapshot,&job->baseline):InstallSnapshot(&job->snapshot))){
         job->success=FALSE;wcscpy_s(job->error,256,L"Cannot display Jira list: memory or status limit exceeded.");job->loaded=FALSE;
     }
+    JiraFreeSnapshot(&job->baseline);
     if(job->loaded&&!job->status_only)RefreshSettingsAccountInfo();
     ProgressFeedbackCommit(&progress_feedback,job->success&&job->loaded);
     if(job->status_only){SwitchSyncArm(job);SwitchSyncResolve();}
     else if(job->loaded){g_status_sync_warning=FALSE;SwitchSyncResolve();}
     if(g_defer_task_paint){g_defer_task_paint=FALSE;SendMessageW(g_list,WM_SETREDRAW,TRUE,0);}
-    if(job->action!=1)g_jira_stale=!job->loaded;
+    if(job->action!=1){
+        g_jira_stale=!job->loaded;
+        g_sync_failure=job->loaded?SYNC_FAILED:job->failure;
+    }
     if(job->success&&!g_status_sync_warning)g_jira_message[0]=0;
     else if(!job->success)wcscpy_s(g_jira_message,256,job->error);
     if(job->action==0&&g_initial_view!=INITIAL_NONE&&g_initial_view!=INITIAL_READY)
         SetInitialView(job->loaded?INITIAL_READY:INITIAL_FAILED);
     UpdateLastUpdated();
+    RefreshPlan();
+    WeekTick(TRUE);RefreshWeek();
     CompletionJobFinished(job);
     if(!job->success && job->action)ShowJiraJobError(job);
     if(job->success&&job->action==1){
@@ -5408,6 +5585,8 @@ static void ApplyInterfaceDensity(int density)
     if(g_density==density)return;
     g_density=density;
     UpdateFonts();
+    RefreshPlan();
+    RefreshWeek();
     UpdateTooltips();
     RECT client;
     GetClientRect(g_window, &client);
@@ -5449,6 +5628,7 @@ static int TrackWorkdayMenu(HWND owner,POINT anchor,UINT alignment)
     swprintf(duration,_countof(duration),g_russian?L"Длительность рабочего дня (%02u:%02u)…":
         L"Workday length (%02u:%02u)…",minutes/60,minutes%60);
     AddNativeMenuItem(menu,MF_STRING,IDM_TIMER_DURATION,duration);
+    AddNativeMenuItem(menu,MF_STRING,IDC_WEEK,g_russian?L"Статистика…":L"Statistics…");
     AddNativeMenuItem(menu, MF_STRING, IDM_TIMER_PORTAL,
         g_russian ? L"Анализ рабочего времени ↗" : L"Work time analysis ↗");
     MarkNativeMenuPlain(menu);
@@ -5469,6 +5649,8 @@ static void ShowTimerMenu(void)
     int command=TrackWorkdayMenu(g_window,anchor,TPM_TOPALIGN);
     if (command == IDM_TIMER_RESET || command == IDM_TIMER_DURATION) {
         BeginWorkdayEdit(command==IDM_TIMER_RESET?WORKDAY_EDIT_START:WORKDAY_EDIT_DURATION);
+    } else if (command == IDC_WEEK) {
+        ShowWeek();
     } else if (command == IDM_TIMER_PORTAL) {
         OpenPortal();
     }
@@ -5491,9 +5673,8 @@ static void AddTrayIcon(void)
 static void ShowJiraActivityNotification(int task_count,const JiraItem *first_task,int comment_count,const JiraItem *first_comment,
     const NativeStatusActivity *statuses,const JiraItem *first_status,int assignment_count,const ActivityEntry *first_assignment)
 {
+    if(g_notifications_muted)return;
     int status_count=statuses?statuses->count:0;
-    HWND foreground=GetForegroundWindow();
-    if(foreground&&GetAncestor(foreground,GA_ROOTOWNER)==g_window)task_count=comment_count=0;
     if(task_count<1&&comment_count<1&&status_count<1&&assignment_count<1)return;
     NOTIFYICONDATAW notice=g_tray;
     notice.uFlags=NIF_INFO;
@@ -5507,7 +5688,7 @@ static void ShowJiraActivityNotification(int task_count,const JiraItem *first_ta
             size_t used=wcslen(notice.szInfo);
             swprintf(notice.szInfo+used,_countof(notice.szInfo)-used,g_russian?L" · ещё %d":L" · %d more",more);
         }
-        if(Shell_NotifyIconW(NIM_MODIFY,&notice))g_update_notice=FALSE;return;
+        SendActivityBalloon(&notice);return;
     }
     if(status_count>0){
         BOOL mixed=task_count>0||comment_count>0;
@@ -5517,7 +5698,7 @@ static void ShowJiraActivityNotification(int task_count,const JiraItem *first_ta
         size_t used=wcslen(notice.szInfo);if(!mixed){used=0;notice.szInfo[0]=0;}
         if(first_status)_snwprintf_s(notice.szInfo+used,_countof(notice.szInfo)-used,_TRUNCATE,L"%.40ls: %.54ls → %.54ls",first_status->key,statuses->previous,first_status->status_name);
         if(status_count>1){used=wcslen(notice.szInfo);swprintf(notice.szInfo+used,_countof(notice.szInfo)-used,g_russian?L" · ещё %d":L" · %d more",status_count-1);}
-        if(Shell_NotifyIconW(NIM_MODIFY,&notice))g_update_notice=FALSE;return;
+        SendActivityBalloon(&notice);return;
     }
     const JiraItem *first=comment_count?first_comment:first_task;int count=comment_count?comment_count:task_count;
     wcscpy_s(notice.szInfoTitle,_countof(notice.szInfoTitle),combined?(g_russian?L"Новые задачи и комментарии Jira":L"New Jira tasks and comments"):
@@ -5527,7 +5708,7 @@ static void ShowJiraActivityNotification(int task_count,const JiraItem *first_ta
         swprintf(notice.szInfo,_countof(notice.szInfo),L"%ls — %.180ls",first->key,first->summary);
     else swprintf(notice.szInfo,_countof(notice.szInfo),comment_count?(g_russian?L"Задач с новыми комментариями: %d":L"Tasks with new comments: %d"):
         (g_russian?L"Добавлено задач: %d":L"New tasks: %d"),count);
-    if(Shell_NotifyIconW(NIM_MODIFY,&notice))g_update_notice=FALSE;
+    SendActivityBalloon(&notice);
 }
 
 static void EndWorkdayEdit(void)
@@ -5535,6 +5716,7 @@ static void EndWorkdayEdit(void)
     g_workday_edit=WORKDAY_EDIT_NONE;
     ShowWindow(g_start_edit,SW_HIDE);ShowWindow(g_timer,SW_SHOWNA);
     UpdateTimer();
+    RECT client;GetClientRect(g_window,&client);LayoutFooterControls(client.right,client.bottom);
 }
 
 static void PrefillWorkdayEdit(HWND edit,WorkdayEdit mode)
@@ -5554,6 +5736,7 @@ static void PrefillWorkdayEdit(HWND edit,WorkdayEdit mode)
 static void BeginWorkdayEdit(WorkdayEdit mode)
 {
     PrefillWorkdayEdit(g_start_edit,mode);g_workday_edit=mode;
+    RECT client;GetClientRect(g_window,&client);LayoutFooterControls(client.right,client.bottom);
     ShowWindow(g_timer,SW_HIDE);ShowWindow(g_start_edit,SW_SHOWNA);
     SetFocus(g_start_edit);SendMessageW(g_start_edit,EM_SETSEL,0,-1);
 }
@@ -5639,6 +5822,7 @@ static void ShowTrayMenu(void)
             (g_russian?L"Показать виджет":L"Show widget");
         AddNativeMenuItem(menu,MF_STRING,IDM_TRAY_WIDGET,label);
     }
+    AddNativeMenuItem(menu,MF_STRING,IDM_TRAY_MUTE,NotificationMuteAction());
     AddNativeMenuItem(menu, MF_STRING, IDM_TRAY_EXIT, g_russian ? L"Выйти" : L"Exit");
     POINT cursor;
     GetCursorPos(&cursor);
@@ -5652,6 +5836,8 @@ static void ShowTrayMenu(void)
         SetForegroundWindow(g_window);
     } else if (command == IDM_TRAY_WIDGET) {
         ToggleDesktopWidgetVisibility();
+    } else if (command == IDM_TRAY_MUTE) {
+        ToggleNotificationMute();
     } else if (command == IDM_TRAY_EXIT) {
         g_shutdown_reason = L"user_tray_exit";
         g_allow_close = TRUE;
@@ -5719,6 +5905,8 @@ static void CreateControls(void)
     g_updated = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_OWNERDRAW,
         0, 0, 0, 0, g_window, (HMENU)(INT_PTR)IDC_UPDATED, g_instance, NULL);
     SetControlFont(g_updated);
+    g_plan_button=CreateOwnerButton(g_window,IDC_PLAN,g_russian?L"Мой план":L"My plan");
+    g_week_button=CreateOwnerButton(g_window,IDC_WEEK,g_russian?L"Статистика":L"Statistics");
     g_refresh = CreateOwnerButton(g_window, IDC_REFRESH, L"↻");
     g_comments = CreateOwnerButton(g_window, IDC_COMMENTS, L"");
     ShowWindow(g_comments,SW_HIDE);
@@ -5749,7 +5937,7 @@ static void UpdateFonts(void)
     g_italic_font=CreateFontW(-D(13),0,0,0,FW_NORMAL,TRUE,FALSE,FALSE,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Segoe UI");
     if(g_search_count)SendMessageW(g_search_count,WM_SETFONT,(WPARAM)g_small_font,TRUE);
     if(g_start_edit)SendMessageW(g_start_edit,WM_SETFONT,(WPARAM)g_font,TRUE);
-    HWND controls[]={g_search,g_filter,g_tab_all,g_tab_current,g_tab_done,g_tab_reported,g_tab_assigned,g_list,g_note_edit,g_timer,g_updated,g_refresh,g_comments,g_theme,g_settings};
+    HWND controls[]={g_search,g_filter,g_tab_all,g_tab_current,g_tab_done,g_tab_reported,g_tab_assigned,g_list,g_note_edit,g_timer,g_updated,g_refresh,g_plan_button,g_week_button,g_comments,g_theme,g_settings};
     for(int i=0;i<_countof(controls);i++)if(controls[i])SendMessageW(controls[i],WM_SETFONT,(WPARAM)(controls[i]==g_timer?g_timer_font:controls[i]==g_updated?g_small_font:g_font),TRUE);
     if(g_popover.input)SendMessageW(g_popover.input,WM_SETFONT,(WPARAM)g_font,TRUE);
     if(g_popover.send)SendMessageW(g_popover.send,WM_SETFONT,(WPARAM)g_font,TRUE);
@@ -5793,7 +5981,7 @@ static void UpdateTooltips(void)
     SendMessageW(g_tooltips,TTM_DELTOOLW,0,(LPARAM)&list_tip);
     SendMessageW(g_tooltips,TTM_ADDTOOLW,0,(LPARAM)&list_tip);
     SendMessageW(g_tooltips,TTM_SETMAXTIPWIDTH,0,D(520));
-    HWND buttons[]={g_filter,g_refresh,g_comments,g_theme,g_settings,g_timer,g_tab_assigned,g_tab_reported};
+    HWND buttons[]={g_filter,g_refresh,g_comments,g_theme,g_settings,g_timer,g_tab_assigned,g_tab_reported,g_plan_button,g_week_button};
     for(int reported=0;reported<2;reported++){
         const wchar_t *name=g_russian?(reported?L"Исходящие задачи":L"Входящие задачи"):(reported?L"Outgoing tasks":L"Incoming tasks");
         ScopeCounts counts=ScopeActivityCounts(reported);
@@ -5802,8 +5990,8 @@ static void UpdateTooltips(void)
             L"%ls\nTasks with updates: %d\nNew tasks: %d\nTasks with unread comments: %d",
             name,counts.updates,counts.new_tasks,counts.unread_tasks);
     }
-    const wchar_t *ru[]={L"Фильтр статусов этой вкладки",L"Обновить задачи Jira",g_comments_mode==0?L"Без комментариев → комментарии Jira":g_comments_mode==1?L"Комментарии Jira → локальные заметки":L"Локальные заметки → без комментариев",L"Переключить светлую / тёмную тему",L"О приложении и подключении",NULL,g_scope_tip[0],g_scope_tip[1]};
-    const wchar_t *en[]={L"Status filter for this tab",L"Refresh Jira tasks",g_comments_mode==0?L"No comments → Jira comments":g_comments_mode==1?L"Jira comments → local notes":L"Local notes → no comments",L"Switch light / dark theme",L"About and connection",NULL,g_scope_tip[0],g_scope_tip[1]};
+    const wchar_t *ru[]={L"Фильтр статусов этой вкладки",L"Обновить задачи Jira",g_comments_mode==0?L"Без комментариев → комментарии Jira":g_comments_mode==1?L"Комментарии Jira → локальные заметки":L"Локальные заметки → без комментариев",L"Переключить светлую / тёмную тему",L"Настройки и обновления",NULL,g_scope_tip[0],g_scope_tip[1],L"Мой план · сроки задач",L"Статистика · сводка за период и время по задачам"};
+    const wchar_t *en[]={L"Status filter for this tab",L"Refresh Jira tasks",g_comments_mode==0?L"No comments → Jira comments":g_comments_mode==1?L"Jira comments → local notes":L"Local notes → no comments",L"Switch light / dark theme",L"Settings and updates",NULL,g_scope_tip[0],g_scope_tip[1],L"My plan · task dates",L"Statistics · summary and time by task"};
     for(int i=0;i<_countof(buttons);i++){
         TOOLINFOW tip={0};tip.cbSize=sizeof(tip)-sizeof(void*);tip.uFlags=TTF_IDISHWND|TTF_SUBCLASS;tip.hwnd=g_window;tip.uId=(UINT_PTR)buttons[i];tip.lpszText=buttons[i]==g_timer?LPSTR_TEXTCALLBACKW:(wchar_t*)(g_russian?ru[i]:en[i]);
         SendMessageW(g_tooltips,TTM_DELTOOLW,0,(LPARAM)&tip);
@@ -5812,6 +6000,8 @@ static void UpdateTooltips(void)
 }
 
 #include "native_update_ui.h"
+#include "native_plan.h"
+#include "native_week.h"
 #include "native_desktop_widget.h"
 #include "native_settings.h"
 
@@ -5995,7 +6185,7 @@ static LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM w_para
         else if(w_param==785){g_bookmark_notice_until=0;KillTimer(window,785);BookmarkPresent();UpdateLastUpdated();}
         else if(w_param==6)AnimateFooterTick();
         else if(w_param==3){AutomaticRefreshTick();UpdateUiAutoTick();}
-        else {UpdateTimer();if(w_param==1){UpdateCommentAttention(GetTickCount64());UpdateDueDateDay();CheckVisibleTaskFolders();QueueFolderDiscovery();}}
+        else {UpdateTimer();if(w_param==1){WeekTick(FALSE);UpdateCommentAttention(GetTickCount64());UpdateDueDateDay();CheckVisibleTaskFolders();QueueFolderDiscovery();}}
         return 0;
 
     case WM_IMAGE_READY:ImageViewerFinish((ImageViewerState*)l_param);return 0;
@@ -6003,6 +6193,7 @@ static LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM w_para
         FinishTaskFolderProbe((TaskFolderProbe*)l_param);CheckVisibleTaskFolders();return 0;
     case WM_FOLDER_DISCOVERY:
         FinishFolderDiscovery((FolderDiscovery*)l_param);return 0;
+    case WM_WEEK_HISTORY:WeekReceive((WeekRequest*)l_param);return 0;
     case WM_JIRA_RESULT:
         FinishJiraJob((JiraJob*)l_param);return 0;
     case WM_COMPLETION_CLOSED:CompletionCollectClosed();return 0;
@@ -6039,6 +6230,8 @@ static LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM w_para
         else if (id == IDC_REFRESH){if(StartJiraJob(0,NULL,NULL,(POINT){0})){
             g_auto_was_allowed=NativeAutoRefreshAllowed(g_pause_when_locked,&g_refresh_presence);ResetAutomaticRefresh(FALSE);
         }}
+        else if (id == IDC_PLAN) ShowPlan();
+        else if (id == IDC_WEEK) ShowWeek();
         else if (id == IDC_COMMENTS) CycleCommentsMode();
         else if (id == IDC_THEME) {
             g_dark = !g_dark;
@@ -6185,6 +6378,12 @@ static LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM w_para
     }
 
     case WM_TRAYICON:
+        if(l_param==NIN_BALLOONSHOW&&g_sound_pending_until){
+            QUERY_USER_NOTIFICATION_STATE state;
+            BOOL allowed=SUCCEEDED(SHQueryUserNotificationState(&state))&&state==QUNS_ACCEPTS_NOTIFICATIONS;
+            if(TakeNoticeSound(GetTickCount64(),allowed))PlayTaskletNotice();
+            return 0;
+        }
         if (l_param == WM_LBUTTONUP || l_param == WM_LBUTTONDBLCLK || l_param == NIN_BALLOONUSERCLICK) {
             ShowWindow(window, SW_RESTORE);
             SetForegroundWindow(window);
@@ -6199,6 +6398,7 @@ static LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM w_para
         return TRUE;
 
     case WM_ENDSESSION:
+        if(w_param)WeekTick(TRUE);
         if (w_param) NativeLifecycleStop(&g_lifecycle, g_shutdown_reason);
         return 0;
 
@@ -6226,6 +6426,8 @@ static LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM w_para
         break;
 
     case WM_DESTROY:
+        if(g_week_window)DestroyWindow(g_week_window);
+        WeekClearHistory();WeekScope(0);
         CloseTaskFolderNotice();
         StopTaskFolderReveal();
         StopTaskFolderShake();
@@ -6249,6 +6451,7 @@ static LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM w_para
         UpdateUiShutdown();
         if(s_window)DestroyWindow(s_window);
         free(g_note_original);g_note_original=NULL;
+        if(g_plan_window)DestroyWindow(g_plan_window);
         FreeTaskItems();JiraFreeSnapshot(&g_snapshot);free(g_status_writes.items);g_status_writes=(NativeStatusWrites){0};
         NativeBookmarksFree(&g_bookmarks);
         NativeBookmarksFree(&g_dimmed);
@@ -6365,6 +6568,19 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR command_line, 
     while (GetMessageW(&message, NULL, 0, 0) > 0) {
         if(HandleTaskFolderNoticeMessage(&message))continue;
         if(HandleCompletionDialogMessage(&message))continue;
+        if(g_week_window&&(message.hwnd==g_week_window||IsChild(g_week_window,message.hwnd))){
+            if(message.message==WM_KEYDOWN&&message.wParam==VK_ESCAPE){WeekCancel();continue;}
+            if(message.message==WM_KEYDOWN&&message.wParam=='F'&&(GetKeyState(VK_CONTROL)&0x8000)){
+                SetFocus(g_week.search);SendMessageW(g_week.search,EM_SETSEL,0,-1);continue;
+            }
+            if(message.message==WM_KEYDOWN&&message.wParam==VK_RETURN&&message.hwnd==g_week.list){WeekOpenIssue();continue;}
+            if(IsDialogMessageW(g_week_window,&message))continue;
+        }
+        if(g_plan_window&&(message.hwnd==g_plan_window||IsChild(g_plan_window,message.hwnd))){
+            if(message.message==WM_KEYDOWN&&message.wParam==VK_ESCAPE){DestroyWindow(g_plan_window);continue;}
+            if(message.message==WM_KEYDOWN&&message.wParam==VK_RETURN&&message.hwnd==g_plan.list){OpenPlanIssue();continue;}
+            if(IsDialogMessageW(g_plan_window,&message))continue;
+        }
         if(u_details&&(message.hwnd==u_details||IsChild(u_details,message.hwnd))&&IsDialogMessageW(u_details,&message))continue;
         if(g_widget_folder_details&&(message.hwnd==g_widget_folder_details||IsChild(g_widget_folder_details,message.hwnd))&&
             IsDialogMessageW(g_widget_folder_details,&message))continue;

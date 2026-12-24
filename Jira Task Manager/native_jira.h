@@ -10,6 +10,7 @@
 #define JIRA_MAX_RATINGS 16
 #define JIRA_MAX_COMMENTS 1000
 typedef struct JiraUserIdentity { wchar_t account_id[256],key[256],name[256]; } JiraUserIdentity;
+typedef struct JiraReporter { wchar_t display[256],id[258]; } JiraReporter;
 typedef struct JiraItem {
     wchar_t key[80], summary[1024], status_id[80], status_name[128], category[32];
     wchar_t id[80],updated[80]; /* Stable ID and server revision for detail reuse. */
@@ -28,12 +29,24 @@ typedef enum JiraAssignmentKind { JIRA_UNASSIGNED=1,JIRA_TRANSFERRED,JIRA_RETURN
 typedef struct JiraAssignmentEvent {
     JiraAssignmentKind kind;
     wchar_t key[80],summary[192],owner[128],revision[80];
+    ULONGLONG occurred;
 } JiraAssignmentEvent;
+typedef struct JiraPlanFields { char start[36],end[36];BOOL checked; } JiraPlanFields;
+typedef struct JiraPlanPeriod { wchar_t start[11],end[11]; BOOL unavailable; } JiraPlanPeriod;
 typedef struct JiraSnapshot { JiraItem *items; int count; wchar_t account[256]; JiraUserIdentity identity; wchar_t server[800];
     wchar_t comment_filter[2048];BOOL refresh_cache;ULONGLONG credential_stamp;
     JiraDeparture *departures;int departure_count;
     JiraAssignmentEvent *assignments;int assignment_count; /* Transient, never cached. */
+    JiraPlanFields plan_fields;
+    JiraPlanPeriod *periods; /* Same order as the live membership index, never read from the detail cache. */
+    ULONGLONG *resolved; /* Live resolutiondate values, independent of the detail cache layout. */
+    JiraReporter *reporters; /* Live grouping keys and display names, never persisted. */
+    /* A partial read invalidates detail reuse, not the last full revision.
+       Keep the latter for assignment history. Never serialized. */
+    BYTE dirty[(JIRA_MAX_TASKS+7)/8];
 } JiraSnapshot;
+static inline void JiraInvalidateDetail(JiraSnapshot *s,int i)
+{if((unsigned)i<JIRA_MAX_TASKS)s->dirty[i/8]|=(BYTE)(1u<<(i%8));}
 typedef struct JiraRatingOption { wchar_t id[80], value[64]; } JiraRatingOption;
 typedef struct JiraTransitionItem {
     wchar_t id[80], name[128], status_name[128], category[32], rating_field_id[80];
@@ -72,6 +85,7 @@ typedef struct JiraConnection {
     void (*after_status_write)(void *,BOOL);
     void *status_write_context;
     BOOL request_sent;DWORD response_status; /* Last request, not cumulative write_attempted. */
+    BOOL connection_failed;
     BOOL switch_unavailable;wchar_t switch_status[128]; /* Successful preflight, but no start/pause transition. */
     ULONGLONG read_deadline; /* Temporary GET-only budget; never retries or constrains a POST. */
     ULONGLONG credential_stamp; /* Credential Manager LastWritten; never token material. */
@@ -79,6 +93,7 @@ typedef struct JiraConnection {
     JiraSnapshot account_cache;BOOL account_cache_verified; /* Metadata only, no item ownership. */
     wchar_t snapshot_cache_path[MAX_PATH]; /* Optional encrypted restart baseline. */
     BOOL track_assignments;
+    BOOL load_plan;
 } JiraConnection;
 BOOL JiraConnect(JiraConnection *client);
 BOOL JiraParseUrl(JiraConnection *client,const wchar_t *url);
@@ -98,6 +113,15 @@ BOOL JiraLoad(JiraConnection *client,JiraSnapshot *snapshot);
 BOOL JiraLoadWithComments(JiraConnection *client,JiraSnapshot *snapshot,BOOL include_comments);
 BOOL JiraLoadWithReporter(JiraConnection *client,JiraSnapshot *snapshot,BOOL include_comments);
 BOOL JiraRefreshWithReporter(JiraConnection *client,const JiraSnapshot *previous,JiraSnapshot *snapshot);
+/* On cold start, transfer the verified disk baseline to the caller for status comparison. */
+BOOL JiraRefreshAfterRestart(JiraConnection *client,JiraSnapshot *baseline,JiraSnapshot *snapshot);
+typedef struct JiraWorkHistory {
+    wchar_t id[80],updated[80],status[80];
+    int index;
+    ULONGLONG entered;
+    BOOL complete;
+} JiraWorkHistory;
+BOOL JiraReadWorkHistory(JiraConnection *c,JiraWorkHistory *rows,int count);
 /* Sparse status/ownership response for explicit issue keys; never a task feed. */
 BOOL JiraReadIssueStatuses(JiraConnection *client,const wchar_t (*keys)[80],int count,JiraSnapshot *snapshot);
 BOOL JiraReadIssueStatusesWithin(JiraConnection *client,const wchar_t (*keys)[80],int count,JiraSnapshot *snapshot,DWORD milliseconds);

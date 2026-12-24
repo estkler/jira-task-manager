@@ -1,11 +1,12 @@
 static HWND g_widget_history;
 static const wchar_t widget_history_class[]=L"Tasklet.NotificationHistory";
 enum { WIDGET_DETAILS_LIST=1, NOTIFICATION_HISTORY_SEARCH=2 };
-enum { HISTORY_EVENT,HISTORY_DETAIL,HISTORY_TIME,HISTORY_COLUMN_COUNT };
+enum { HISTORY_TIME,HISTORY_EVENT,HISTORY_DETAIL,HISTORY_COLUMN_COUNT };
 
 static struct {
     UINT *matches,capacity,count;
     BOOL filtered,search_failed;
+    BOOL event_kinds[ACTIVITY_RETURNED+1];
     HFONT text_font,header_font;
     HIMAGELIST row_height;
     RECT search_frame,cells[HISTORY_COLUMN_COUNT];
@@ -95,7 +96,14 @@ static void FitNotificationHistoryColumns(HWND list)
 {
     RECT bounds;
     GetClientRect(list,&bounds);
-    int event=min(HistoryScale(list,204),max(HistoryScale(list,113),bounds.right/3)),time=HistoryScale(list,119);
+    int time=HistoryScale(list,119),event=HistoryScale(list,76);
+    int padding=2*HistoryScale(list,7)+HistoryScale(list,2);
+    for(int k=0;k<_countof(g_notification_history.event_kinds);k++){
+        if(!g_notification_history.event_kinds[k])continue;
+        int width=ListView_GetStringWidth(list,WidgetEventTitle((ActivityKind)k));
+        event=max(event,width+padding);
+    }
+    event=min(event,max(HistoryScale(list,90),(bounds.right-time)/2));
     if(bounds.right>0){
         ListView_SetColumnWidth(list,HISTORY_EVENT,event);
         ListView_SetColumnWidth(list,HISTORY_DETAIL,max(1,bounds.right-event-time));
@@ -128,6 +136,14 @@ static void RebuildNotificationHistory(HWND window,BOOL restart)
         }
     }
     g_notification_history.count=count;
+    /* Measure each distinct label once, regardless of how many rows use it. */
+    ZeroMemory(g_notification_history.event_kinds,sizeof(g_notification_history.event_kinds));
+    for(UINT row=0;row<count;row++){
+        int index=NotificationHistoryIndex(row);
+        if(index<0)continue;
+        UINT kind=g_activity_feed.entries[index].kind;
+        g_notification_history.event_kinds[kind<_countof(g_notification_history.event_kinds)?kind:0]=TRUE;
+    }
     ListView_SetItemState(list,-1,0,LVIS_SELECTED|LVIS_FOCUSED);
     ListView_SetItemCountEx(list,count,restart?0:LVSICF_NOSCROLL);
     if(restart&&count)ListView_EnsureVisible(list,0,FALSE);
@@ -150,7 +166,10 @@ static void ApplyNotificationHistoryAppearance(HWND window)
     SetWindowTheme(list,g_dark?L"DarkMode_Explorer":L"Explorer",NULL);
     SetWindowTheme(ListView_GetHeader(list),g_dark?L"DarkMode_ItemsView":L"Explorer",NULL);
     SetWindowTheme(search,g_dark?L"DarkMode_CFD":L"Explorer",NULL);
-    const wchar_t *names[]={g_russian?L"Событие":L"Event",g_russian?L"Задача или описание":L"Issue or details",g_russian?L"Дата и время":L"Date and time"};
+    const wchar_t *names[HISTORY_COLUMN_COUNT]={
+        [HISTORY_TIME]=g_russian?L"Дата и время":L"Date and time",
+        [HISTORY_EVENT]=g_russian?L"Событие":L"Event",
+        [HISTORY_DETAIL]=g_russian?L"Задача или описание":L"Issue or details"};
     for(int i=0;i<_countof(names);i++){
         LVCOLUMNW col={.mask=LVCF_TEXT,.pszText=(wchar_t*)names[i]};
         ListView_SetColumn(list,i,&col);
@@ -210,11 +229,20 @@ static LRESULT PaintNotificationHistory(NMLVCUSTOMDRAW *custom)
     switch(custom->nmcd.dwDrawStage){
     case CDDS_PREPAINT:
         GetTaskletTableCells(list,g_notification_history.cells,HISTORY_COLUMN_COUNT);
-        return g_notification_history.count?CDRF_NOTIFYITEMDRAW:CDRF_NOTIFYPOSTPAINT;
+        return CDRF_NOTIFYITEMDRAW|CDRF_NOTIFYPOSTPAINT;
     case CDDS_POSTPAINT:{
-        RECT area;
+        /* Explorer extends its column separators into the unused list area. */
+        RECT area,last;
         GetClientRect(list,&area);
-        area.top=HistoryScale(list,38);
+        area.top=g_notification_history.cells[HISTORY_TIME].bottom;
+        if(g_notification_history.count){
+            if(!ListView_GetItemRect(list,g_notification_history.count-1,&last,LVIR_BOUNDS))return CDRF_DODEFAULT;
+            area.top=max(area.top,last.bottom);
+        }
+        if(area.top>=area.bottom)return CDRF_DODEFAULT;
+        WidgetFill(dc,area,PanelColor());
+        if(g_notification_history.count)return CDRF_DODEFAULT;
+        area.top+=HistoryScale(list,14);
         const wchar_t *message=g_activity_load_failed||g_notification_history.search_failed?
             (g_russian?L"Не удалось загрузить историю":L"Could not load notification history"):
             g_notification_history.filtered?(g_russian?L"Ничего не найдено":L"No matching notifications"):
@@ -237,7 +265,8 @@ static LRESULT PaintNotificationHistory(NMLVCUSTOMDRAW *custom)
     BOOL selected=(state&LVIS_SELECTED)!=0;
     COLORREF background=selected?(g_dark?RGB(42,49,60):RGB(235,241,247)):PanelColor();
     WidgetFill(dc,rect,background);
-    WidgetFill(dc,(RECT){rect.left,rect.bottom-1,rect.right,rect.bottom},BorderColor());
+    if((UINT)row+1<g_notification_history.count)
+        WidgetFill(dc,(RECT){rect.left,rect.bottom-1,rect.right,rect.bottom},BorderColor());
     if(selected||event->unread)
         WidgetFill(dc,(RECT){rect.left,rect.top,rect.left+HistoryScale(list,2),rect.bottom-1},AccentColor());
 

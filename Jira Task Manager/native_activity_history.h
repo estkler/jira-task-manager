@@ -7,6 +7,42 @@ static BOOL g_activity_update_checked;
 static UpdateVersion g_activity_latest_update;
 
 static UINT g_widget_activity_rows[ACTIVITY_RECENT_LIMIT],g_widget_activity_count;
+/* History only grows within an account. A bell click hides this batch, not future events. */
+static UINT g_widget_collapsed_at;
+/* Keep the event projection separate from the UI rows. Only one group can
+   expand, adding at most a heading and a group action to the original list. */
+typedef struct WidgetFeedRow { UINT index,count; BOOL child,mark; } WidgetFeedRow;
+static WidgetFeedRow g_widget_rows[ACTIVITY_RECENT_LIMIT+2];
+static UINT g_widget_row_count;
+static wchar_t g_widget_group[80];
+
+static void GroupWidgetActivity(void)
+{
+    BOOL used[ACTIVITY_RECENT_LIMIT]={0},expanded=FALSE;
+    g_widget_row_count=0;
+    for(UINT i=0;i<g_widget_activity_count;i++){
+        if(used[i])continue;
+        UINT index=g_widget_activity_rows[i];
+        const ActivityEntry *head=&g_activity_feed.entries[index];
+        WidgetFeedRow *row=&g_widget_rows[g_widget_row_count++];
+        *row=(WidgetFeedRow){.index=index,.count=1};
+        if(!head->key[0]||head->kind==ACTIVITY_UPDATE)continue;
+        UINT members[ACTIVITY_RECENT_LIMIT]={index};
+        for(UINT j=i+1;j<g_widget_activity_count;j++){
+            UINT next=g_widget_activity_rows[j];
+            const ActivityEntry *item=&g_activity_feed.entries[next];
+            if(item->kind!=ACTIVITY_UPDATE&&!_wcsicmp(head->key,item->key)){
+                members[row->count++]=next;used[j]=TRUE;
+            }
+        }
+        if(row->count<2||_wcsicmp(head->key,g_widget_group))continue;
+        expanded=TRUE;
+        for(UINT j=0;j<row->count;j++)
+            g_widget_rows[g_widget_row_count++]=(WidgetFeedRow){.index=members[j],.child=TRUE};
+        g_widget_rows[g_widget_row_count++]=(WidgetFeedRow){.index=index,.mark=TRUE};
+    }
+    if(!expanded)g_widget_group[0]=0;
+}
 
 static void ProjectWidgetActivity(void)
 {
@@ -31,6 +67,7 @@ static void ProjectWidgetActivity(void)
         }
         g_widget_activity_rows[g_widget_activity_count++]=i;
     }
+    GroupWidgetActivity();
 }
 
 static void SaveActivityHistory(void)
@@ -51,6 +88,8 @@ static void SelectActivityHistory(ULONGLONG hash)
     int size=swprintf(path,_countof(path),L"%ls.history-%016llx.bin",g_settings_path,hash);
     if(size<0||size>=_countof(path)||!wcscmp(path,g_activity_path))return;
     g_activity_reveal_key[0]=g_activity_pulse_key[0]=0;
+    g_widget_collapsed_at=0;
+    g_widget_group[0]=0;
     SaveActivityHistory();
     wcscpy_s(g_activity_path,_countof(g_activity_path),path);
     ActivityFree(&g_activity_feed);
@@ -86,12 +125,13 @@ static void SelectActivityHistory(ULONGLONG hash)
 
 static void SetActivityScope(const JiraSnapshot *snapshot)
 {
-    if(!snapshot){g_activity_saved_stamp=0;SelectActivityHistory(0);return;}
+    if(!snapshot){WeekScope(0);g_activity_saved_stamp=0;SelectActivityHistory(0);return;}
     const JiraUserIdentity *identity=&snapshot->identity;
     const wchar_t *account=identity->account_id[0]?identity->account_id:
         identity->key[0]?identity->key:identity->name[0]?identity->name:snapshot->account;
     ULONGLONG hash=ActivityScopeHash(ActivityScopeHash(1469598103934665603ULL,snapshot->server),account);
     SelectActivityHistory(hash);
+    if(snapshot==&g_snapshot&&snapshot->server[0]&&account[0])WeekScope(hash);
     if(snapshot->credential_stamp&&snapshot->credential_stamp!=g_activity_saved_stamp){
         wchar_t value[40];
         swprintf(value,_countof(value),L"%016llx,%016llx",snapshot->credential_stamp,hash);

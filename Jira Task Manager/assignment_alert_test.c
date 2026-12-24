@@ -7,6 +7,13 @@
 static int revision,checks;
 static BOOL mine=TRUE,reported,offline,fail_index;
 static const char *owner="null";
+static int timeline,expanded,details;
+static BOOL deny_history;
+static int status_stage;
+static const char *changes=
+    "{\"id\":\"105\",\"created\":\"2026-12-24T10:20:00.000+0300\",\"items\":[{\"field\":\"assignee\",\"from\":\"other\",\"to\":\"me\"}]},"
+    "{\"id\":\"104\",\"created\":\"2026-12-24T07:10:00Z\",\"items\":[{\"fieldId\":\"assignee\",\"from\":\"me\",\"to\":\"other\",\"toString\":\"Alex\"}]},"
+    "{\"id\":\"103\",\"created\":\"2026-12-24T07:00:00Z\",\"items\":[{\"field\":\"assignee\",\"from\":\"me\",\"to\":null}]}";
 static BOOL assignment_fixture(JiraConnection *c,const wchar_t *method,const wchar_t *path,const char *body,char **data,size_t *size)
 {
     assert(!wcscmp(method,L"GET")&&!body);
@@ -25,9 +32,18 @@ static BOOL assignment_fixture(JiraConnection *c,const wchar_t *method,const wch
             snprintf(fields,sizeof(fields),"\"summary\":\"Example\",\"assignee\":%s",owner?owner:"null");
         }else{
             assert(wcsstr(path,L"fields=summary,status,updated,comment"));
-            strcpy_s(fields,sizeof(fields),"\"summary\":\"Example\",\"status\":{\"id\":\"1\",\"name\":\"To Do\",\"statusCategory\":{\"key\":\"new\"}}");
+            const char *names[]={"To Do","In Review","Upload project","In Progress"};
+            snprintf(fields,sizeof(fields),"\"summary\":\"Example\",\"status\":{\"id\":\"%d\",\"name\":\"%s\",\"statusCategory\":{\"key\":\"new\"}}",
+                status_stage+1,names[status_stage]);
         }
-        if(!visible)strcpy_s(page,sizeof(page),"{\"startAt\":0,\"total\":0,\"issues\":[]}");
+        if(timeline){
+            BOOL expand=wcsstr(path,L"expand=changelog")!=NULL;
+            if(wcsstr(path,L"fields=summary,status"))details++;
+            if(expand){expanded++;if(deny_history)return JiraCheckHttpStatus(c,403);}
+            snprintf(page,sizeof(page),"{\"startAt\":0,\"total\":1,\"issues\":[{\"id\":\"42\",\"key\":\"TEST-42\","
+                "\"changelog\":{\"histories\":[%s]},\"fields\":{\"updated\":\"2026-12-24T07:%02d:00Z\",%s}}]}",
+                expand?changes:"",timeline-1,fields);
+        }else if(!visible)strcpy_s(page,sizeof(page),"{\"startAt\":0,\"total\":0,\"issues\":[]}");
         else snprintf(page,sizeof(page),"{\"startAt\":0,\"total\":1,\"issues\":[{\"id\":\"42\",\"key\":\"TEST-42\",\"fields\":{\"updated\":\"r%d\",%s}}]}",revision,fields);
     }
     *size=strlen(page);*data=_strdup(page);return TRUE;
@@ -38,10 +54,11 @@ static void refresh(BOOL restart)
     if(restart){FreeTaskItems();JiraFreeSnapshot(&g_snapshot);}
     JiraConnection c={.port=443,.credential_stamp=23,.send=assignment_fixture,.track_assignments=g_notifications.tasks};
     wcscpy_s(c.host,256,L"fixture.invalid");assert(JiraConfigureSnapshotCache(&c,g_settings_path));
-    JiraSnapshot next={0};
-    BOOL ok=JiraRefreshWithReporter(&c,&g_snapshot,&next);
+    JiraSnapshot next={0},baseline={0};
+    BOOL ok=restart?JiraRefreshAfterRestart(&c,&baseline,&next):JiraRefreshWithReporter(&c,&g_snapshot,&next);
     if(fail_index){assert(!ok&&!next.items);return;}
-    assert(ok&&InstallSnapshot(&next));
+    assert(ok&&InstallSnapshotWithBaseline(&next,&baseline));
+    JiraFreeSnapshot(&baseline);
     ProjectWidgetActivity();
 }
 int main(void)
@@ -73,6 +90,39 @@ int main(void)
     owner="{\"key\":\"me\"}";refresh(FALSE);mine=TRUE;refresh(FALSE);assert(notices==4&&checks==6);
     mine=FALSE;owner="null";g_notifications.tasks=FALSE;refresh(FALSE);
     g_notifications.tasks=TRUE;refresh(FALSE);assert(notices==4&&checks==6);
+    mine=TRUE;timeline=1;refresh(FALSE);assert(!expanded&&details==1&&notices==4);
+    timeline=31;refresh(TRUE);
+    assert(expanded==1&&details==2&&notices==5&&g_activity_feed.count==6);
+    BOOL away=FALSE,back=FALSE;
+    for(UINT i=0;i<g_activity_feed.count;i++){
+        ActivityEntry *event=g_activity_feed.entries+i;
+        if(!wcscmp(event->reference,L"history-104"))away=event->kind==ACTIVITY_TRANSFERRED&&
+            wcsstr(event->detail,L"Alex")&&event->occurred==NativeCommentUtcTime(L"2026-12-24T07:10:00Z");
+        if(!wcscmp(event->reference,L"history-105"))back=event->kind==ACTIVITY_RETURNED&&
+            event->occurred==NativeCommentUtcTime(L"2026-12-24T07:20:00Z");
+    }
+    assert(away&&back&&wcsstr(last_notice.szInfoTitle,WidgetEventTitle(ACTIVITY_RETURNED)));
+    refresh(TRUE);assert(expanded==1&&details==2&&notices==5);
+    JiraInvalidateDetail(&g_snapshot,0);refresh(FALSE);assert(details==3&&expanded==1);
+    timeline=35;refresh(FALSE);assert(notices==5&&expanded==2&&details==4);
+    deny_history=TRUE;timeline=40;refresh(FALSE);assert(expanded==3&&details==6&&notices==5);
+    g_notifications.tasks=FALSE;timeline=46;refresh(FALSE);assert(expanded==3&&details==7&&notices==5);
+    status_stage=1;timeline=47;refresh(FALSE);
+    int before=notices;UINT count=g_activity_feed.count;
+    status_stage=2;timeline=48;fail_index=TRUE;refresh(TRUE);fail_index=FALSE;
+    refresh(TRUE);
+    assert(notices==before+1&&g_activity_feed.count==count+1);
+    assert(g_activity_feed.entries[0].kind==ACTIVITY_STATUS&&g_activity_feed.entries[0].unread&&
+        wcsstr(g_activity_feed.entries[0].detail,L"In Review → Upload project"));
+    assert(NativeStatusMarksFind(&g_status_marks,L"TEST-42"));
+    refresh(TRUE);refresh(FALSE);assert(notices==before+1&&g_activity_feed.count==count+1);
+    JiraConnection cache={.excluded_emails=g_snapshot.comment_filter};assert(JiraConfigureSnapshotCache(&cache,g_settings_path));
+    JiraItem local={.key=L"TEST-42",.status_id=L"4",.status_name=L"In Progress",.category=L"indeterminate"};
+    JiraSnapshot patch=g_snapshot;patch.items=&local;patch.count=1;
+    JiraSnapshotCachePatchStatuses(&cache,&patch);
+    status_stage=3;timeline=49;refresh(TRUE);assert(notices==before+1&&g_activity_feed.count==count+1);
+    g_notifications.statuses=FALSE;status_stage=2;timeline=50;refresh(TRUE);
+    assert(notices==before+1&&g_activity_feed.count==count+1);
     assert(JiraSnapshotCacheRemove(g_settings_path));DeleteFileW(g_activity_path);DeleteFileW(g_settings_path);
     FreeTaskItems();JiraFreeSnapshot(&g_snapshot);ActivityFree(&g_activity_feed);
     puts("Assignment alerts: removal, transfer, return, restart, retry, privacy, preferences and history passed");

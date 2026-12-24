@@ -41,6 +41,7 @@ static void defaults_staged(void){
     for(int i=0;i<_countof(on);i++)assert(SendMessageW(SettingsItem(on[i]),BM_GETCHECK,0,0)==BST_CHECKED);
     for(int i=0;i<_countof(off);i++)assert(SendMessageW(SettingsItem(off[i]),BM_GETCHECK,0,0)==BST_UNCHECKED);
     text_is(SettingsItem(252),L"no-mail@kama.gs");text_is(SettingsItem(IDC_SETTINGS_FOLDER_ROOT),L"");
+    assert(!FolderAutoChecked()&&!IsWindowEnabled(SettingsItem(IDC_SETTINGS_FOLDER_BROWSE)));
 }
 static void button_layout(HWND settings){
     HWND button=GetDlgItem(settings,267);assert(button&&"Settings need a shared Defaults footer button");

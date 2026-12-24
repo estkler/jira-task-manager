@@ -73,7 +73,20 @@ static void user_identity(const NJDoc *doc,int user,JiraUserIdentity *identity)
     field(doc,user,"key",identity->key,_countof(identity->key));
     field(doc,user,"name",identity->name,_countof(identity->name));
 }
-void JiraFreeSnapshot(JiraSnapshot *s){free(s->items);free(s->departures);free(s->assignments);memset(s,0,sizeof(*s));}
+static void ReadReporter(const NJDoc *doc,int user,const JiraUserIdentity *identity,JiraReporter *out)
+{
+    *out=(JiraReporter){0};
+    if(!field(doc,user,"displayName",out->display,256)||!out->display[0]){
+        out->display[0]=0;
+        return;
+    }
+    /* A display-only response supports a name breakdown, never account matching. */
+    const wchar_t *value=identity->account_id[0]?identity->account_id:identity->key[0]?identity->key:
+        identity->name[0]?identity->name:out->display;
+    wchar_t kind=identity->account_id[0]?L'a':identity->key[0]?L'k':identity->name[0]?L'n':L'd';
+    swprintf(out->id,_countof(out->id),L"%lc:%ls",kind,value);
+}
+void JiraFreeSnapshot(JiraSnapshot *s){free(s->items);free(s->periods);free(s->resolved);free(s->reporters);free(s->departures);free(s->assignments);memset(s,0,sizeof(*s));}
 
 static void append_comment_text(const NJDoc *doc,int token,wchar_t *out,size_t capacity,size_t *used)
 {
@@ -268,7 +281,13 @@ end:
     nj_free(&doc);return ok;
 }
 
-BOOL JiraParsePageFiltered(const char *json,size_t length,JiraSnapshot *s,int *total,int *start,const wchar_t *excluded_emails)
+typedef struct AssignmentBatch {
+    JiraSnapshot *result;
+    const JiraItem *prior[25];
+    int count;
+} AssignmentBatch;
+static void AssignmentReadHistory(AssignmentBatch *batch,const NJDoc *doc,int issue,const JiraItem *item);
+static BOOL ParseDetailPage(const char *json,size_t length,JiraSnapshot *s,int *total,int *start,const wchar_t *excluded_emails,AssignmentBatch *batch)
 {
     NJDoc d={0};if(!nj_parse(&d,json,length))return FALSE;
     int array=nj_get(&d,0,"issues");BOOL ok=FALSE;
@@ -288,6 +307,7 @@ BOOL JiraParsePageFiltered(const char *json,size_t length,JiraSnapshot *s,int *t
         field(&d,fields,"updated",items[i].updated,_countof(items[i].updated));
         wchar_t due[64];if(field(&d,fields,"duedate",due,64)&&NativeDueParse(due,NULL))wcscpy_s(items[i].due_date,11,due);
         wchar_t created[80];if(field(&d,fields,"created",created,80))items[i].created_utc=NativeCommentUtcTime(created);
+        if(batch)AssignmentReadHistory(batch,&d,t,&items[i]);
         t=d.tokens[t].next;
     }
     JiraItem *expanded=realloc(s->items,(size_t)(s->count+count+1)*sizeof(*expanded));
@@ -295,6 +315,8 @@ BOOL JiraParsePageFiltered(const char *json,size_t length,JiraSnapshot *s,int *t
     s->items=expanded;memcpy(s->items+s->count,items,(size_t)count*sizeof(*items));s->count+=count;free(items);ok=TRUE;
 end:nj_free(&d);return ok;
 }
+BOOL JiraParsePageFiltered(const char *json,size_t length,JiraSnapshot *s,int *total,int *start,const wchar_t *excluded_emails)
+{return ParseDetailPage(json,length,s,total,start,excluded_emails,NULL);}
 BOOL JiraParsePage(const char *json,size_t length,JiraSnapshot *s,int *total,int *start)
 {return JiraParsePageFiltered(json,length,s,total,start,NULL);}
 
@@ -484,7 +506,7 @@ static BOOL read_budget(JiraConnection *c,HINTERNET request)
 }
 static BOOL request_bounded_core(JiraConnection *c,const wchar_t *method,const wchar_t *relative,const char *body,char **out,size_t *length,size_t maximum,BOOL image)
 {
-    c->request_sent=FALSE;c->response_status=0;
+    c->request_sent=FALSE;c->response_status=0;c->connection_failed=FALSE;
     *out=NULL;*length=0;wchar_t path[2048];
     if(!read_budget(c,NULL))return FALSE;
     if(image&&c->image_bytes_remaining){maximum=min(maximum,*c->image_bytes_remaining);if(!maximum)return fail(c,L"Image transfer limit reached.");}
@@ -511,7 +533,7 @@ static BOOL request_bounded_core(JiraConnection *c,const wchar_t *method,const w
     if(ok){c->request_sent=TRUE;ok=WinHttpSendRequest(req,headers,(DWORD)-1,(void*)body,body_len,body_len,0);}
     SecureZeroMemory(headers,header_count*sizeof(wchar_t));free(headers);
     if(ok)ok=read_budget(c,req)&&WinHttpReceiveResponse(req,NULL);
-    if(!ok){WinHttpCloseHandle(req);return fail(c,L"Jira unavailable or request timed out. Check network/VPN. Do not repeat a status change before refreshing.");}
+    if(!ok){c->connection_failed=c->request_sent;WinHttpCloseHandle(req);return fail(c,L"Jira unavailable or request timed out. Check network/VPN. Do not repeat a status change before refreshing.");}
     DWORD status=0,size=sizeof(status);ok=WinHttpQueryHeaders(req,WINHTTP_QUERY_STATUS_CODE|WINHTTP_QUERY_FLAG_NUMBER,NULL,&status,&size,NULL);
     if(ok&&status==429){
         wchar_t retry[128]=L"";DWORD retry_size=sizeof(retry);
@@ -643,6 +665,7 @@ static void JiraCopyAccount(JiraSnapshot *to,const JiraSnapshot *from)
 {
     wcscpy_s(to->account,256,from->account);to->identity=from->identity;
     wcscpy_s(to->server,800,from->server);to->credential_stamp=from->credential_stamp;
+    to->plan_fields=from->plan_fields;
 }
 BOOL JiraSeedAccount(JiraConnection *c,const JiraSnapshot *verified)
 {
@@ -696,6 +719,7 @@ BOOL JiraLoadWithReporter(JiraConnection *c,JiraSnapshot *snapshot,BOOL include_
 BOOL JiraLoad(JiraConnection *c,JiraSnapshot *snapshot){return JiraLoadWithComments(c,snapshot,FALSE);}
 
 #include "native_jira_refresh.h"
+#include "native_jira_work_history.h"
 
 static BOOL safe_segment(const wchar_t *text)
 {
@@ -710,8 +734,11 @@ static BOOL read_issue_statuses(JiraConnection *c,const wchar_t (*keys)[80],int 
     for(int i=0;i<count;i++)if(wcsnlen_s(keys[i],80)>=80||!safe_segment(keys[i]))return fail(c,L"Invalid Jira issue key.");
     JiraSnapshot result={0};if(!JiraLoadAccount(c,&result))return FALSE;
     result.items=calloc((size_t)count,sizeof(*result.items));if(!result.items)return fail(c,L"Not enough memory.");
+    result.resolved=calloc((size_t)count,sizeof(*result.resolved));
+    result.reporters=calloc((size_t)count,sizeof(*result.reporters));
+    if(!result.resolved||!result.reporters){JiraFreeSnapshot(&result);return fail(c,L"Not enough memory.");}
     for(int i=0;i<count;i++){
-        wchar_t path[256];swprintf(path,_countof(path),L"/rest/api/2/issue/%ls?fields=status,assignee,reporter",keys[i]);
+        wchar_t path[256];swprintf(path,_countof(path),L"/rest/api/2/issue/%ls?fields=status,assignee,reporter,resolutiondate",keys[i]);
         char *data=NULL;size_t length=0;
         if(!request(c,L"GET",path,NULL,&data,&length)){JiraFreeSnapshot(&result);return FALSE;}
         NJDoc doc={0};BOOL ok=nj_parse(&doc,data,length);JiraItem *item=&result.items[i];
@@ -721,9 +748,12 @@ static BOOL read_issue_statuses(JiraConnection *c,const wchar_t (*keys)[80],int 
             ReadStatusName(&doc,status,item->status_name)&&
             field(&doc,nj_get(&doc,status,"statusCategory"),"key",item->category,32)&&item->category[0];
         if(ok){
+            wchar_t stamp[80];
+            if(field(&doc,fields,"resolutiondate",stamp,80))result.resolved[i]=NativeCommentUtcTime(stamp);
             JiraUserIdentity assignee,reporter;
             user_identity(&doc,nj_get(&doc,fields,"assignee"),&assignee);
             user_identity(&doc,nj_get(&doc,fields,"reporter"),&reporter);
+            ReadReporter(&doc,nj_get(&doc,fields,"reporter"),&reporter,result.reporters+i);
             item->assigned_to_me=SameJiraUser(&assignee,&result.identity);
             item->reported_by_me=SameJiraUser(&reporter,&result.identity);
         }

@@ -1,6 +1,16 @@
 #include <windows.h>
 #include <assert.h>
+#include <mmsystem.h>
+static int preview_count;
+static BOOL WINAPI CapturePreview(LPCWSTR resource,HMODULE module,DWORD flags)
+{
+    assert(resource==MAKEINTRESOURCEW(507)&&module==GetModuleHandleW(NULL));
+    assert((flags&SND_RESOURCE)==SND_RESOURCE&&(flags&SND_NODEFAULT)&&(flags&SND_ASYNC));
+    preview_count++;return TRUE;
+}
+#define PlaySoundW CapturePreview
 #include "native.c"
+#undef PlaySoundW
 static void filter_snapshot(const char *id,const char *email,const char *created)
 {
     char json[2200];snprintf(json,sizeof(json),"{\"startAt\":0,\"total\":1,\"issues\":[{\"key\":\"FILTER-1\",\"fields\":{\"summary\":\"Offline filter\",\"status\":{\"id\":\"1\",\"name\":\"Done\",\"statusCategory\":{\"key\":\"done\"}},\"comment\":{\"comments\":[{\"id\":\"%s\",\"created\":\"%s\",\"body\":\"Visible colleague comment\",\"author\":{\"emailAddress\":\"%s\",\"key\":\"colleague\"}}]}}}]}",id,created,email);
@@ -18,6 +28,13 @@ int main(void)
     assert(GetDlgItem(settings,202)); /* Separate settings page, not more main-toolbar controls. */
     SettingsTab(2);
     assert(SettingsItem(261)); /* Independent status preference, not tied to task/comment indicators. */
+    assert(g_notifications.sound&&SendMessageW(SettingsItem(IDC_SETTINGS_SOUND),BM_GETCHECK,0,0)==BST_CHECKED);
+    SendMessageW(SettingsItem(IDC_SETTINGS_LISTEN),BM_CLICK,0,0);
+    assert(preview_count==1&&g_notifications.sound);
+    SendMessageW(SettingsItem(IDC_SETTINGS_SOUND),BM_CLICK,0,0);
+    assert(!g_notifications.sound&&UpdateSettingsDirty());
+    SendMessageW(SettingsItem(IDC_SETTINGS_LISTEN),BM_CLICK,0,0);
+    assert(preview_count==2&&!g_notifications.sound);
     wchar_t status_label[128];GetWindowTextW(SettingsItem(261),status_label,128);
     assert(!wcscmp(status_label,L"Уведомлять об изменении статуса менеджером"));
     assert(SendMessageW(SettingsItem(261),BM_GETCHECK,0,0)==BST_CHECKED);
@@ -28,7 +45,7 @@ int main(void)
     SendMessageW(SettingsItem(261),BM_SETCHECK,BST_UNCHECKED,0);
     SendMessageW(settings,WM_COMMAND,MAKEWPARAM(261,BN_CLICKED),(LPARAM)SettingsItem(261));
     assert(!g_notifications.statuses&&UpdateSettingsDirty());
-    DestroyWindow(settings);assert(g_notifications.statuses); /* Cancel rolls back the immediate preview. */
+    DestroyWindow(settings);assert(g_notifications.statuses&&g_notifications.sound); /* Cancel rolls back the immediate preview. */
     settings=CreateWindowExW(0,wc.lpszClassName,L"",WS_POPUP,0,0,S(430),S(360),g_window,NULL,g_instance,NULL);assert(settings);SettingsTab(2);
     SendMessageW(SettingsItem(261),BM_SETCHECK,BST_UNCHECKED,0);
     SendMessageW(settings,WM_COMMAND,MAKEWPARAM(261,BN_CLICKED),(LPARAM)SettingsItem(261));assert(!g_notifications.statuses);
@@ -47,8 +64,9 @@ int main(void)
     SendMessageW(SettingsItem(250),BM_SETCHECK,BST_UNCHECKED,0);
     SendMessageW(SettingsItem(251),BM_SETCHECK,BST_UNCHECKED,0);
     SetWindowTextW(SettingsItem(252),L"robot@example.test, no-mail@kama.gs");assert(UpdateSettingsDirty());
+    SendMessageW(SettingsItem(IDC_SETTINGS_SOUND),BM_CLICK,0,0);
     assert(SaveNativePreferences());
-    LoadSettings();assert(!g_notifications.statuses);
+    LoadSettings();assert(!g_notifications.statuses&&!g_notifications.sound);
     TaskItem fixture[2]={0};fixture[0].assigned_to_me=TRUE;fixture[0].is_new=TRUE;fixture[1].assigned_to_me=TRUE;fixture[1].unread_comment=TRUE;
     g_tasks=fixture;g_task_count=2;assert(ScopeActivityCounts(FALSE).updates==0);assert(TabActivityCount(0)==0);
     LoadSettings();assert(ScopeActivityCounts(FALSE).updates==0);

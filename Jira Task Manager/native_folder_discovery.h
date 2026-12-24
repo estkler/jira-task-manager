@@ -1,14 +1,17 @@
 /* One scan of the selected directory supplies all current issue rows. */
 #define WM_FOLDER_DISCOVERY (WM_APP+87)
-enum { FOLDER_DISCOVERY_INTERVAL_MS=30000 };
+enum { FOLDER_DISCOVERY_INTERVAL_MS=30000, FOLDER_WATCH_POLL_MS=3000, FOLDER_RESCAN_MS=600000,
+       FOLDER_DISCOVERY_DEPTH=4, FOLDER_DISCOVERY_LIMIT=12000 };
 
 typedef struct {
     wchar_t key[80],name[MAX_PATH],words[MAX_PATH];
+    wchar_t *relative; /* Nested paths only. Matching always uses the leaf name. */
 } FolderDiscoveryItem;
 
 typedef struct {
     const FolderDiscoveryItem *items[12];
     size_t count;
+    BOOL confirm;
 } FolderDiscoveryMatches;
 
 typedef struct {
@@ -18,9 +21,15 @@ typedef struct {
     FolderDiscoveryItem *items;
     size_t count,capacity;
     BOOL complete,preview;
+    size_t level_end[FOLDER_DISCOVERY_DEPTH];
+    int partial; /* First incomplete level, starting at 1. Zero means complete. */
+    HANDLE watch;
+    ULONGLONG scanned;
 } FolderDiscovery;
 
-static wchar_t g_folder_discovery_root[TASK_FOLDER_PATH_CAP];
+/* Keep the saved path even while discovery is disabled or being previewed. */
+static wchar_t g_folder_saved_root[TASK_FOLDER_PATH_CAP],g_folder_discovery_root[TASK_FOLDER_PATH_CAP];
+static BOOL g_folder_saved_enabled;
 static FolderDiscovery *g_folder_discovery;
 static ULONG g_folder_discovery_generation;
 static BOOL g_folder_discovery_pending;
@@ -53,18 +62,23 @@ static int CompareDiscoveredFolders(const void *left,const void *right)
     return _wcsicmp(a->key,b->key);
 }
 
+static const wchar_t *FolderRelativeName(const FolderDiscoveryItem *item)
+{
+    return item->relative?item->relative:item->name;
+}
+
 static int CompareFolderCatalogueItems(const void *left,const void *right)
 {
     int key=CompareDiscoveredFolders(left,right);
     if(key)return key;
     const FolderDiscoveryItem *a=left,*b=right;
-    return wcscmp(a->name,b->name);
+    return wcscmp(FolderRelativeName(a),FolderRelativeName(b));
 }
 
 static BOOL SameFolderCatalogue(const FolderDiscovery *left,const FolderDiscovery *right)
 {
-    if(!left||left->count!=right->count||wcscmp(left->root,right->root))return FALSE;
-    for(size_t i=0;i<left->count;i++)if(wcscmp(left->items[i].name,right->items[i].name))return FALSE;
+    if(!left||left->partial!=right->partial||left->count!=right->count||wcscmp(left->root,right->root))return FALSE;
+    for(size_t i=0;i<left->count;i++)if(wcscmp(FolderRelativeName(&left->items[i]),FolderRelativeName(&right->items[i])))return FALSE;
     return TRUE;
 }
 
@@ -140,7 +154,7 @@ static void AddFolderDiscoveryMatch(FolderDiscoveryMatches *matches,const Folder
     matches->count++;
 }
 
-static void FindFoldersByTitle(const FolderDiscovery *scan,const TaskItem *task,FolderDiscoveryMatches *matches)
+static void FindFoldersByTitle(const FolderDiscoveryItem *items,size_t count,const TaskItem *task,FolderDiscoveryMatches *matches)
 {
     if(!task->summary||!*task->summary)return;
     wchar_t title[MAX_PATH],full[MAX_PATH],keywords[MAX_PATH],project_code[MAX_PATH];
@@ -189,8 +203,8 @@ static void FindFoldersByTitle(const FolderDiscovery *scan,const TaskItem *task,
         distinctive=keyword_length>=6&&IsCharLowerW(p[-1])&&IsCharUpperW(*p);
 
     int rank=0;
-    for(size_t i=0;i<scan->count;i++){
-        const FolderDiscoveryItem *item=&scan->items[i];
+    for(size_t i=0;i<count;i++){
+        const FolderDiscoveryItem *item=&items[i];
         if(item->key[0])break; /* The sort puts directories without issue keys first. */
         if(!item->words[0])continue;
         const wchar_t *words=item->words;
@@ -204,11 +218,15 @@ static void FindFoldersByTitle(const FolderDiscovery *scan,const TaskItem *task,
         if(score>rank){rank=score;matches->count=0;}
         AddFolderDiscoveryMatch(matches,item);
     }
+    if(matches->count==1&&matches->items[0]->relative&&rank<4)matches->confirm=TRUE;
 }
 
 static void FreeFolderDiscovery(FolderDiscovery *job)
 {
-    if(job){free(job->items);free(job);}
+    if(!job)return;
+    if(job->watch)FindCloseChangeNotification(job->watch);
+    for(size_t i=0;i<job->count;i++)free(job->items[i].relative);
+    free(job->items);free(job);
 }
 
 static BOOL JoinDiscoveredFolder(const wchar_t *root,const wchar_t *name,wchar_t *path,size_t capacity)
@@ -218,35 +236,95 @@ static BOOL JoinDiscoveredFolder(const wchar_t *root,const wchar_t *name,wchar_t
     return written>=0&&(size_t)written<capacity;
 }
 
+static BOOL FolderCanContainProjects(const FolderDiscoveryItem *item)
+{
+    if(item->key[0])return FALSE;
+    const wchar_t *name=item->name;
+    const wchar_t *skip[]={L".git",L".svn",L"node_modules",L"After Effects Auto-Save",L"Adobe After Effects Auto-Save",
+        L"Auto-Save",L"(Footage)",L"Footage",L"Assets",L"Render",L"Renders",L"!render",L"__MACOSX"};
+    for(size_t i=0;i<_countof(skip);i++)if(!_wcsicmp(name,skip[i]))return FALSE;
+    return TRUE;
+}
+
+static BOOL ScanFolderLevel(FolderDiscovery *job,const wchar_t *parent,int level)
+{
+    wchar_t path[TASK_FOLDER_PATH_CAP],pattern[TASK_FOLDER_PATH_CAP];
+    if(parent&&!JoinDiscoveredFolder(job->root,parent,path,_countof(path)))return FALSE;
+    if(!JoinDiscoveredFolder(parent?path:job->root,L"*",pattern,_countof(pattern)))return FALSE;
+    WIN32_FIND_DATAW data;
+    HANDLE find=FindFirstFileExW(pattern,FindExInfoBasic,&data,FindExSearchLimitToDirectories,NULL,0);
+    if(find==INVALID_HANDLE_VALUE&&(GetLastError()==ERROR_INVALID_PARAMETER||GetLastError()==ERROR_NOT_SUPPORTED))
+        find=FindFirstFileW(pattern,&data);
+    if(find==INVALID_HANDLE_VALUE)return GetLastError()==ERROR_FILE_NOT_FOUND;
+    BOOL ok=TRUE;
+    do{
+        DWORD attrs=data.dwFileAttributes;
+        if(!(attrs&FILE_ATTRIBUTE_DIRECTORY)||(attrs&(FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_SYSTEM|FILE_ATTRIBUTE_HIDDEN))||
+            !wcscmp(data.cFileName,L".")||!wcscmp(data.cFileName,L".."))continue;
+        if(job->count>=FOLDER_DISCOVERY_LIMIT){if(!job->partial)job->partial=level;break;}
+        if(job->count==job->capacity){
+            size_t capacity=job->capacity?min(job->capacity*2,FOLDER_DISCOVERY_LIMIT):64;
+            FolderDiscoveryItem *items=realloc(job->items,capacity*sizeof(*items));
+            if(!items){ok=FALSE;break;}
+            job->items=items;job->capacity=capacity;
+        }
+        FolderDiscoveryItem *item=&job->items[job->count];
+        item->relative=NULL;
+        if(parent){
+            wchar_t relative[TASK_FOLDER_PATH_CAP];
+            if(!JoinDiscoveredFolder(parent,data.cFileName,relative,_countof(relative))){if(!job->partial)job->partial=level;continue;}
+            item->relative=DuplicateWide(relative);
+            if(!item->relative){ok=FALSE;break;}
+        }
+        item->key[0]=0;
+        const wchar_t *project=FolderNameAfterDate(data.cFileName);
+        FolderNameKey(project,item->key);
+        wcscpy_s(item->name,_countof(item->name),data.cFileName);
+        if(!item->key[0])NormalizeFolderWords(project,item->words,_countof(item->words));
+        job->count++;
+    }while(FindNextFileW(find,&data));
+    DWORD error=GetLastError();
+    FindClose(find);
+    return ok&&(error==ERROR_NO_MORE_FILES||job->count>=FOLDER_DISCOVERY_LIMIT);
+}
+
 static void ScanDiscoveredFolders(FolderDiscovery *job)
 {
-    wchar_t pattern[TASK_FOLDER_PATH_CAP];
-    if(!JoinDiscoveredFolder(job->root,L"*",pattern,_countof(pattern)))return;
-    WIN32_FIND_DATAW data;
-    HANDLE find=FindFirstFileW(pattern,&data);
-    if(find==INVALID_HANDLE_VALUE){job->complete=GetLastError()==ERROR_FILE_NOT_FOUND;return;}
-    for(;;){
-        if((data.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)&&wcscmp(data.cFileName,L".")&&wcscmp(data.cFileName,L"..")){
-            if(job->count==job->capacity){
-                if(job->capacity>SIZE_MAX/2/sizeof(*job->items))break;
-                size_t capacity=job->capacity?job->capacity*2:64;
-                FolderDiscoveryItem *items=realloc(job->items,capacity*sizeof(*items));
-                if(!items)break;
-                job->items=items;job->capacity=capacity;
-            }
-            FolderDiscoveryItem *item=&job->items[job->count++];
-            item->key[0]=0;
-            const wchar_t *project=FolderNameAfterDate(data.cFileName);
-            FolderNameKey(project,item->key);
-            wcscpy_s(item->name,_countof(item->name),data.cFileName);
-            if(!item->key[0])NormalizeFolderWords(project,item->words,_countof(item->words));
+    /* Watch before walking so a change during the scan triggers another pass. */
+    job->watch=FindFirstChangeNotificationW(job->root,TRUE,FILE_NOTIFY_CHANGE_DIR_NAME);
+    if(job->watch==INVALID_HANDLE_VALUE)job->watch=NULL;
+    if(!ScanFolderLevel(job,NULL,1))return;
+    job->level_end[0]=job->count;
+    /* Breadth first. ScanFolderLevel may reallocate the array. */
+    BOOL volume=PathIsRootW(job->root);
+    size_t first=0;
+    for(int depth=1;depth<FOLDER_DISCOVERY_DEPTH&&first<job->count;depth++){
+        size_t end=job->count;
+        for(;first<end;first++){
+            const FolderDiscoveryItem *item=&job->items[first];
+            if(!FolderCanContainProjects(item))continue;
+            if(volume&&depth==1&&(!_wcsicmp(item->name,L"Windows")||!_wcsicmp(item->name,L"Program Files")||
+                !_wcsicmp(item->name,L"Program Files (x86)")||!_wcsicmp(item->name,L"Users")))continue;
+            if(job->count>=FOLDER_DISCOVERY_LIMIT){if(!job->partial)job->partial=depth+1;break;}
+            wchar_t parent[TASK_FOLDER_PATH_CAP];
+            wcscpy_s(parent,_countof(parent),FolderRelativeName(item));
+            if(!ScanFolderLevel(job,parent,depth+1)&&!job->partial)job->partial=depth+1;
         }
-        if(FindNextFileW(find,&data))continue;
-        job->complete=GetLastError()==ERROR_NO_MORE_FILES;
-        break;
+        job->level_end[depth]=job->count;
+        if(job->count>=FOLDER_DISCOVERY_LIMIT){
+            if(depth+1<FOLDER_DISCOVERY_DEPTH&&first<job->count&&!job->partial)job->partial=depth+2;
+            break;
+        }
     }
-    FindClose(find);
-    if(job->complete&&job->count>1)qsort(job->items,job->count,sizeof(*job->items),CompareFolderCatalogueItems);
+    /* Keep breadth-first boundaries intact so an archive cannot shadow its parent. */
+    first=0;
+    for(int depth=0;depth<FOLDER_DISCOVERY_DEPTH&&first<job->count;depth++){
+        size_t end=job->level_end[depth];
+        if(end>first+1)qsort(job->items+first,end-first,sizeof(*job->items),CompareFolderCatalogueItems);
+        first=end;
+    }
+    job->complete=TRUE;
+    job->scanned=GetTickCount64();
 }
 
 static FolderDiscoveryMatches FindTaskFolderMatches(const FolderDiscovery *scan,const TaskItem *task)
@@ -255,21 +333,31 @@ static FolderDiscoveryMatches FindTaskFolderMatches(const FolderDiscovery *scan,
     if(!scan||!scan->count)return matches;
     FolderDiscoveryItem term={0};
     wcscpy_s(term.key,_countof(term.key),task->key);
-    const FolderDiscoveryItem *items=scan->items;
-    const FolderDiscoveryItem *match=bsearch(&term,items,scan->count,sizeof(*items),CompareDiscoveredFolders);
-    if(match){
-        size_t index=match-items;
-        while(index&&!_wcsicmp(items[index-1].key,term.key))index--;
-        for(;index<scan->count&&!_wcsicmp(items[index].key,term.key);index++)AddFolderDiscoveryMatch(&matches,&items[index]);
-    }else FindFoldersByTitle(scan,task,&matches);
+    size_t first=0;
+    for(int depth=0;depth<FOLDER_DISCOVERY_DEPTH&&first<scan->count;depth++){
+        size_t end=scan->level_end[depth];
+        const FolderDiscoveryItem *items=scan->items+first;
+        size_t count=end-first;
+        const FolderDiscoveryItem *match=bsearch(&term,items,count,sizeof(*items),CompareDiscoveredFolders);
+        if(match){
+            size_t index=match-items;
+            while(index&&!_wcsicmp(items[index-1].key,term.key))index--;
+            for(;index<count&&!_wcsicmp(items[index].key,term.key);index++)AddFolderDiscoveryMatch(&matches,&items[index]);
+        }else FindFoldersByTitle(items,count,task,&matches);
+        if(matches.count){
+            if(matches.count>1||(scan->partial&&scan->partial<=depth+1))matches.confirm=TRUE;
+            break;
+        }
+        first=end;
+    }
     return matches;
 }
 
 static BOOL DiscoveredTaskFolder(const FolderDiscovery *scan,const TaskItem *task,wchar_t *path,size_t capacity,BOOL *ambiguous)
 {
     FolderDiscoveryMatches matches=FindTaskFolderMatches(scan,task);
-    *ambiguous=matches.count>1;
-    return matches.count==1&&JoinDiscoveredFolder(scan->root,matches.items[0]->name,path,capacity)&&TaskFolderPathSyntax(path);
+    *ambiguous=matches.confirm;
+    return matches.count==1&&!matches.confirm&&JoinDiscoveredFolder(scan->root,FolderRelativeName(matches.items[0]),path,capacity)&&TaskFolderPathSyntax(path);
 }
 
 static wchar_t *FindDiscoveredTaskFolder(TaskItem *task)
@@ -363,6 +451,12 @@ static void QueueFolderDiscovery(void)
 {
     ULONGLONG now=GetTickCount64();
     if(!g_folder_discovery_root[0]||(!g_task_count&&g_folder_discovery_attempted)||g_folder_discovery_pending||now<g_folder_discovery_due)return;
+    const FolderDiscovery *scan=g_folder_discovery;
+    if(g_folder_discovery_due&&scan&&scan->watch&&now-scan->scanned<FOLDER_RESCAN_MS&&
+       WaitForSingleObject(scan->watch,0)==WAIT_TIMEOUT){
+        g_folder_discovery_due=now+FOLDER_WATCH_POLL_MS;
+        return;
+    }
     g_folder_discovery_due=now+FOLDER_DISCOVERY_INTERVAL_MS;
     g_folder_discovery_pending=StartFolderDiscovery(g_folder_discovery_root,g_folder_discovery_generation,FALSE);
     if(!g_folder_discovery_pending&&!g_folder_discovery_attempted){
@@ -391,14 +485,22 @@ static void FinishFolderDiscovery(FolderDiscovery *job)
     BOOL refresh=job->generation==g_folder_discovery_generation&&!g_folder_discovery_attempted;
     if(job->generation==g_folder_discovery_generation){
         g_folder_discovery_attempted=TRUE;
-        g_folder_discovery_due=GetTickCount64()+FOLDER_DISCOVERY_INTERVAL_MS;
+        g_folder_discovery_due=GetTickCount64()+(job->complete&&job->watch?FOLDER_WATCH_POLL_MS:FOLDER_DISCOVERY_INTERVAL_MS);
     }
     if(job->complete&&job->generation==g_folder_discovery_generation&&!SameFolderCatalogue(g_folder_discovery,job)){
         BOOL arrived=!g_folder_discovery;
+        if(!arrived&&g_folder_discovery->partial!=job->partial)refresh=TRUE;
         FreeFolderDiscovery(g_folder_discovery);
         g_folder_discovery=job;
         if(RefreshDiscoveredTaskFolders()||arrived)refresh=TRUE;
-    }else FreeFolderDiscovery(job);
+    }else{
+        if(job->complete&&job->generation==g_folder_discovery_generation&&g_folder_discovery){
+            HANDLE previous=g_folder_discovery->watch;
+            g_folder_discovery->watch=job->watch;job->watch=previous;
+            g_folder_discovery->scanned=job->scanned;
+        }
+        FreeFolderDiscovery(job);
+    }
     if(refresh)RequestFolderBindingRefresh();
     CheckVisibleTaskFolders();
     QueueFolderDiscovery();
@@ -408,20 +510,18 @@ static void LoadFolderDiscoveryRoot(void)
 {
     wchar_t value[TASK_FOLDER_VALUE_CAP],path[TASK_FOLDER_PATH_CAP];
     DWORD bytes=sizeof(path);
+    g_folder_saved_root[0]=0;
     if(GetPrivateProfileStringW(L"FolderDiscovery",L"Root",L"",value,_countof(value),g_settings_path)&&
         CryptStringToBinaryW(value,0,CRYPT_STRING_BASE64,(BYTE*)path,&bytes,NULL,NULL)&&bytes>=sizeof(wchar_t)&&
         bytes%sizeof(wchar_t)==0&&!path[bytes/sizeof(wchar_t)-1]&&TaskFolderPathSyntax(path))
-        wcscpy_s(g_folder_discovery_root,_countof(g_folder_discovery_root),path);
+        wcscpy_s(g_folder_saved_root,_countof(g_folder_saved_root),path);
+    g_folder_saved_enabled=*g_folder_saved_root&&GetPrivateProfileIntW(L"FolderDiscovery",L"Enabled",0,g_settings_path)==1;
+    wcscpy_s(g_folder_discovery_root,_countof(g_folder_discovery_root),g_folder_saved_enabled?g_folder_saved_root:L"");
 }
 
-static BOOL SaveFolderDiscoveryRoot(const wchar_t *root)
+static void ApplyFolderDiscoveryRoot(const wchar_t *root)
 {
-    if(!wcscmp(root,g_folder_discovery_root))return TRUE;
-    wchar_t value[TASK_FOLDER_VALUE_CAP];
-    DWORD capacity=_countof(value);
-    if(*root&&(!TaskFolderPathSyntax(root)||!CryptBinaryToStringW((const BYTE*)root,(DWORD)((wcslen(root)+1)*sizeof(wchar_t)),
-        CRYPT_STRING_BASE64|CRYPT_STRING_NOCRLF,value,&capacity)))return FALSE;
-    if(!WritePrivateProfileStringW(L"FolderDiscovery",L"Root",*root?value:NULL,g_settings_path))return FALSE;
+    if(!wcscmp(root,g_folder_discovery_root))return;
     wcscpy_s(g_folder_discovery_root,_countof(g_folder_discovery_root),root);
     ++g_folder_discovery_generation;g_folder_discovery_due=0;
     g_folder_discovery_attempted=FALSE;
@@ -430,11 +530,28 @@ static BOOL SaveFolderDiscoveryRoot(const wchar_t *root)
         g_folder_discovery=g_folder_preview.result;g_folder_preview.result=NULL;
         g_folder_discovery->preview=FALSE;g_folder_discovery->generation=g_folder_discovery_generation;
         g_folder_discovery_attempted=TRUE;
-        g_folder_discovery_due=GetTickCount64()+FOLDER_DISCOVERY_INTERVAL_MS;
+        g_folder_discovery_due=GetTickCount64()+(g_folder_discovery->watch?FOLDER_WATCH_POLL_MS:FOLDER_DISCOVERY_INTERVAL_MS);
     }
     ClearFolderDiscoveryPreview();
     RefreshDiscoveredTaskFolders();
     RefreshWidgetFolderDetailsRows();
     QueueFolderDiscovery();
+}
+
+static BOOL SaveFolderDiscoveryRoot(const wchar_t *root,BOOL enabled)
+{
+    if(enabled&&!*root)return FALSE;
+    if(wcscmp(root,g_folder_saved_root)){
+        wchar_t value[TASK_FOLDER_VALUE_CAP];
+        DWORD capacity=_countof(value);
+        if(*root&&(!TaskFolderPathSyntax(root)||!CryptBinaryToStringW((const BYTE*)root,(DWORD)((wcslen(root)+1)*sizeof(wchar_t)),
+            CRYPT_STRING_BASE64|CRYPT_STRING_NOCRLF,value,&capacity)))return FALSE;
+        if(!WritePrivateProfileStringW(L"FolderDiscovery",L"Root",*root?value:NULL,g_settings_path))return FALSE;
+    }
+    if(enabled!=g_folder_saved_enabled&&
+       !WritePrivateProfileStringW(L"FolderDiscovery",L"Enabled",enabled?L"1":L"0",g_settings_path))return FALSE;
+    wcscpy_s(g_folder_saved_root,_countof(g_folder_saved_root),root);
+    g_folder_saved_enabled=enabled;
+    ApplyFolderDiscoveryRoot(enabled?root:L"");
     return TRUE;
 }

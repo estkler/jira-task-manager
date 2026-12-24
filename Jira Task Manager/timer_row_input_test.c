@@ -33,13 +33,19 @@ static BOOL WINAPI InputInvalidate(HWND window,const RECT *rect,BOOL erase){
 #define WritePrivateProfileStringW InputWriteProfile
 #include "native.c"
 static BOOL WINAPI InputMenu(HMENU menu,UINT flags,int x,int y,int reserved,HWND owner,const RECT *rect){
+    if(owner&&owner==g_week_window){
+        assert(GetMenuItemID(menu,0)==1);
+        for(int i=0;i<GetMenuItemCount(menu);i++)if(GetMenuItemID(menu,i)==menu_result)return menu_result;
+        assert(!menu_result);return 0;
+    }
     (void)x;(void)y;(void)reserved;(void)rect;assert(owner==g_window&&(flags&TPM_RETURNCMD));menu_count++;
-    assert(GetMenuItemCount(menu)==3);
-    const UINT ids[]={IDM_TIMER_RESET,IDM_TIMER_DURATION,IDM_TIMER_PORTAL};
-    for(int i=0;i<3;i++){
+    assert(GetMenuItemCount(menu)==4);
+    const UINT ids[]={IDM_TIMER_RESET,IDM_TIMER_DURATION,IDC_WEEK,IDM_TIMER_PORTAL};
+    for(int i=0;i<4;i++){
         MENUITEMINFOW item={.cbSize=sizeof(item),.fMask=MIIM_DATA};assert(GetMenuItemID(menu,i)==ids[i]&&GetMenuItemInfoW(menu,i,TRUE,&item));
         PopupItem *data=(PopupItem*)item.dwItemData;assert(data&&data->plain);
-        const wchar_t *label=i==2?(g_russian?L"Анализ рабочего времени ↗":L"Work time analysis ↗"):
+        const wchar_t *label=i==3?(g_russian?L"Анализ рабочего времени ↗":L"Work time analysis ↗"):
+            i==2?(g_russian?L"Статистика…":L"Statistics…"):
             i==1?(g_russian?L"Длительность рабочего дня":L"Workday length"):
             (g_russian?L"Изменить начало дня…":L"Change start time…");
         if(i==1){
@@ -78,12 +84,15 @@ static void footer_stability(void){
         g_dpi=dpi;g_density=density;g_russian=ru;g_dark=dark;UpdateFonts();RecreateBrushes();
         SetWindowPos(g_window,NULL,0,0,D(510),D(550),SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);g_footer_right=0;
         g_timer_countdown=g_bar_time=FALSE;UpdateTimer();LayoutFooterControls(D(510),D(550));RECT baseline;GetWindowRect(g_updated,&baseline);
+        RECT link;GetWindowRect(g_plan_button,&link);assert(link.right-link.left>D(32)&&link.right<baseline.left);
         wchar_t caption[128],actual[128];GetWindowTextW(g_updated,caption,128);
         ULONGLONG pixels=StampPixels();
         for(int mode=0;mode<6;mode++){
             g_bar_time=mode%3==1;g_timer_countdown=mode%3==2;UpdateTimer();stamp_moves=stamp_texts=0;stamp_copies=stamp_invalidated=FALSE;stamp_probe=TRUE;
             LayoutFooterControls(D(510),D(550));stamp_probe=FALSE;
             RECT after;GetWindowRect(g_updated,&after);GetWindowTextW(g_updated,actual,128);
+            RECT plan,timer;GetWindowRect(g_plan_button,&plan);GetWindowRect(g_timer,&timer);
+            assert(timer.right==plan.left&&plan.right<after.left&&plan.right-plan.left==link.right-link.left);
             assert(EqualRect(&baseline,&after)&&"Timer display mode must not move or resize the last-updated region");
             assert(!wcscmp(caption,actual)&&"Timer display mode must not change the last-updated caption");
             assert(StampPixels()==pixels&&"Timestamp rendering must remain pixel-identical across timer formats");
@@ -92,6 +101,13 @@ static void footer_stability(void){
             stamp_texts=0;stamp_probe=TRUE;UpdateLastUpdated();stamp_probe=FALSE;
             assert(stamp_texts<=1&&"A refresh-label update must publish only its final fitted caption");
         }
+        GetWindowRect(g_plan_button,&link);
+        BeginWorkdayEdit(WORKDAY_EDIT_DURATION);
+        RECT editor,editing_link;GetWindowRect(g_start_edit,&editor);GetWindowRect(g_plan_button,&editing_link);
+        assert(editor.right==editing_link.left&&editing_link.right<baseline.left);
+        EndWorkdayEdit();GetWindowRect(g_plan_button,&editing_link);
+        if(!EqualRect(&link,&editing_link))fprintf(stderr,"dpi %d density %d original %ld,%ld..%ld,%ld after %ld,%ld..%ld,%ld\n",dpi,density,link.left,link.top,link.right,link.bottom,editing_link.left,editing_link.top,editing_link.right,editing_link.bottom);
+        assert(EqualRect(&link,&editing_link));
         RECT outer=SettingsOuterRect();HWND settings=CreateWindowW(settings_class.lpszClassName,L"",WS_CAPTION|WS_SYSMENU,30000,30000,outer.right-outer.left,outer.bottom-outer.top,g_window,NULL,g_instance,NULL);assert(settings);
         SendMessageW(settings,WM_COMMAND,IDCANCEL,0);assert(!IsWindow(settings));
         RECT after;GetWindowRect(g_updated,&after);GetWindowTextW(g_updated,actual,128);
@@ -101,7 +117,14 @@ static void footer_stability(void){
     }
     g_russian=TRUE;g_status_sync_warning=TRUE;UpdateLastUpdated();wchar_t state[128];GetWindowTextW(g_updated,state,128);assert(wcsstr(state,L"статусы не подтверждены"));
     g_status_sync_warning=FALSE;g_completion_notice_until=GetTickCount64()+10000;wcscpy_s(g_completion_notice,128,L"Fixture completion notice");UpdateLastUpdated();GetWindowTextW(g_updated,state,128);assert(!wcscmp(state,L"Fixture completion notice"));
-    g_completion_notice_until=0;g_jira_stale=TRUE;UpdateLastUpdated();GetWindowTextW(g_updated,state,128);assert(wcsstr(state,L"ошибка"));
+    g_completion_notice_until=0;g_jira_stale=TRUE;UpdateLastUpdated();GetWindowTextW(g_updated,state,128);assert(wcsstr(state,L"15:48"));
+    JiraConnection failure={.connection_failed=TRUE};
+    g_sync_failure=RefreshFailure(&failure);StaleCaption(state,1000);assert(wcsstr(state,L"Нет связи")&&wcsstr(state,L"15:48"));
+    failure.response_status=401;g_sync_failure=RefreshFailure(&failure);StaleCaption(state,1000);assert(wcsstr(state,L"токен"));
+    failure.response_status=403;g_sync_failure=RefreshFailure(&failure);StaleCaption(state,1000);assert(wcsstr(state,L"нет доступа"));
+    failure.response_status=429;g_sync_failure=RefreshFailure(&failure);g_russian=FALSE;
+    StaleCaption(state,1000);assert(wcsstr(state,L"rate limit")&&wcsstr(state,L"15:48"));
+    g_russian=TRUE;g_sync_failure=SYNC_FAILED;
     g_jira_stale=FALSE;RemoveWindowSubclass(g_updated,StampProbe,99);g_jira_busy=TRUE;UpdateLastUpdated();GetWindowTextW(g_updated,state,128);assert(wcsstr(state,L"загрузка"));
     puts("Last-updated geometry, caption and pixels stay independent of timer modes and Settings Cancel; Jira state priority preserved");
 }
@@ -210,6 +233,8 @@ static void footer_timestamp_fit(void)
                 /* Input persistence is covered above; sweep geometry without thousands of INI writes. */
                 g_timer_countdown=mode;UpdateTimer();g_footer_right=0;LayoutFooterControls(D(width),D(550));
                 RECT control;GetClientRect(g_updated,&control);RECT actual=UpdatedTextRect(control);
+                RECT plan,timer,updated;GetWindowRect(g_plan_button,&plan);GetWindowRect(g_timer,&timer);GetWindowRect(g_updated,&updated);
+                assert(timer.right<=plan.left&&plan.right<updated.left&&plan.right-plan.left>=D(32));
                 HDC dc=GetDC(g_window);HGDIOBJ old=SelectObject(dc,g_small_font);SIZE size,minimum;
                 wchar_t text[128];GetWindowTextW(g_updated,text,128);GetTextExtentPoint32W(dc,text,(int)wcslen(text),&size);
                 GetTextExtentPoint32W(dc,L"15:48:18",8,&minimum);SelectObject(dc,old);ReleaseDC(g_window,dc);
