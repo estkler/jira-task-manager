@@ -9,16 +9,24 @@ static UpdateVersion g_activity_latest_update;
 static UINT g_widget_activity_rows[ACTIVITY_RECENT_LIMIT],g_widget_activity_count;
 /* History only grows within an account. A bell click hides this batch, not future events. */
 static UINT g_widget_collapsed_at;
-/* Keep the event projection separate from the UI rows. Only one group can
-   expand, adding at most a heading and a group action to the original list. */
-typedef struct WidgetFeedRow { UINT index,count; BOOL child,mark; } WidgetFeedRow;
-static WidgetFeedRow g_widget_rows[ACTIVITY_RECENT_LIMIT+2];
-static UINT g_widget_row_count;
-static wchar_t g_widget_group[80];
+/* Each pair of events can add a heading and a mark-read action. */
+typedef struct WidgetFeedRow { UINT index,count; BOOL child,mark,folded; } WidgetFeedRow;
+static WidgetFeedRow g_widget_rows[2*ACTIVITY_RECENT_LIMIT];
+static UINT g_widget_row_count,g_widget_projected_count;
+static BOOL g_widget_reveal_batch,g_widget_fit_batch;
 
 static void GroupWidgetActivity(void)
 {
-    BOOL used[ACTIVITY_RECENT_LIMIT]={0},expanded=FALSE;
+    BOOL used[ACTIVITY_RECENT_LIMIT]={0};
+    UINT folded[ACTIVITY_RECENT_LIMIT/2],folded_count=0;
+    /* History indices stay stable across redraws and reads, but not insertions. */
+    if(g_widget_projected_count==g_activity_feed.count){
+        for(UINT i=0;i<g_widget_row_count;i++)
+            if(g_widget_rows[i].folded)folded[folded_count++]=g_widget_rows[i].index;
+    }else{
+        g_widget_projected_count=g_activity_feed.count;
+        g_widget_reveal_batch=g_widget_fit_batch=g_widget_activity_count>0;
+    }
     g_widget_row_count=0;
     for(UINT i=0;i<g_widget_activity_count;i++){
         if(used[i])continue;
@@ -35,13 +43,13 @@ static void GroupWidgetActivity(void)
                 members[row->count++]=next;used[j]=TRUE;
             }
         }
-        if(row->count<2||_wcsicmp(head->key,g_widget_group))continue;
-        expanded=TRUE;
+        if(row->count<2)continue;
+        for(UINT j=0;j<folded_count;j++)if(folded[j]==index)row->folded=TRUE;
+        if(row->folded)continue;
         for(UINT j=0;j<row->count;j++)
             g_widget_rows[g_widget_row_count++]=(WidgetFeedRow){.index=members[j],.child=TRUE};
         g_widget_rows[g_widget_row_count++]=(WidgetFeedRow){.index=index,.mark=TRUE};
     }
-    if(!expanded)g_widget_group[0]=0;
 }
 
 static void ProjectWidgetActivity(void)
@@ -89,7 +97,8 @@ static void SelectActivityHistory(ULONGLONG hash)
     if(size<0||size>=_countof(path)||!wcscmp(path,g_activity_path))return;
     g_activity_reveal_key[0]=g_activity_pulse_key[0]=0;
     g_widget_collapsed_at=0;
-    g_widget_group[0]=0;
+    g_widget_projected_count=g_widget_row_count=0;
+    g_widget_reveal_batch=g_widget_fit_batch=FALSE;
     SaveActivityHistory();
     wcscpy_s(g_activity_path,_countof(g_activity_path),path);
     ActivityFree(&g_activity_feed);

@@ -4,7 +4,8 @@
 enum { WEEK_SUM=7200,WEEK_TIME,WEEK_COPY,WEEK_DATES,WEEK_STATUS,
     WEEK_ALL=7207,WEEK_MON,WEEK_SUN=WEEK_MON+6,WEEK_ROWS,
     SUMMARY_WEEK,SUMMARY_MONTH,SUMMARY_SIX,SUMMARY_CUSTOM,SUMMARY_YEAR,WEEK_FROM,WEEK_TO,WEEK_SEARCH,
-    WEEK_TASKS,WEEK_REPORTERS };
+    WEEK_TASKS,WEEK_REPORTERS,WEEK_ISSUES,YEAR_DONE,YEAR_CANCELED,YEAR_BOTH,YEAR_RESET,YEAR_SHOW,
+    YEAR_JAN,YEAR_DEC=YEAR_JAN+11 };
 static int HistoryScale(HWND window,int pixels);
 static void PaintTaskletSearchFrame(HWND window,HDC dc,RECT frame,HWND edit);
 typedef struct WeekRate {
@@ -12,6 +13,7 @@ typedef struct WeekRate {
 } WeekRate;
 typedef struct WeekYear {
     int year,first,done,canceled,other_closed;
+    int start_month,months[12][2];
     BOOL missing_done,missing_canceled;
     WeekRate weekly,monthly;
 } WeekYear;
@@ -23,7 +25,12 @@ typedef struct WeekRow {
     ULONGLONG ms;
     COLORREF fill,ink;
 } WeekRow;
+typedef struct WeekLeader { JiraReporter person; int count; } WeekLeader;
 typedef struct WeekView {
+    BOOL overview,opening;
+    int metric,month,peak,low,ceiling;
+    WeekLeader leaders[3];
+    HFONT number;
     HWND list,search,metrics_tip;
     wchar_t metrics_text[512];
     wchar_t row_tip[1450];
@@ -49,7 +56,6 @@ static WeekView g_week;
 static int Wk(int n){return MulDiv(n,g_week.dpi*(g_density?100:90),9600);}
 enum { WEEK_ROW_HEIGHT=28, WEEK_LIST_TOP=134 };
 enum { WEEK_METRIC_DONE, WEEK_METRIC_CANCELED, WEEK_METRIC_BOTH, WEEK_METRIC_ROWS };
-enum { WEEK_METRIC_HEIGHT=21, WEEK_METRICS_HEIGHT=(WEEK_METRIC_ROWS+1)*WEEK_METRIC_HEIGHT+18 };
 static const wchar_t *const WeekMetricNames[WEEK_METRIC_ROWS]={L"Done",L"Canceled",L"Done + Canceled"};
 static int WeekSavedPeriod(void)
 {
@@ -113,11 +119,11 @@ static void WeekRange(const WeekView *v,wchar_t out[48])
     wchar_t a[16],b[16];PlanStamp(v->first,a);PlanStamp(v->last,b);
     swprintf(out,48,L"%ls – %ls",a,b);
 }
-enum { STAT_ALL,STAT_NO_CANCEL,STAT_CLOSED,STAT_DONE,STAT_CANCELED,STAT_MODES };
+enum { STAT_ALL,STAT_NO_CANCEL,STAT_CLOSED,STAT_DONE,STAT_CANCELED,STAT_PAIR,STAT_MODES };
 static const wchar_t *WeekModeLabel(int mode)
 {
-    static const wchar_t *ru[]={L"Все статусы",L"Без Canceled",L"Все закрытые",L"Только Done",L"Только Canceled"};
-    static const wchar_t *en[]={L"All statuses",L"Exclude Canceled",L"All closed",L"Done only",L"Canceled only"};
+    static const wchar_t *ru[]={L"Все статусы",L"Без Canceled",L"Все закрытые",L"Только Done",L"Только Canceled",L"Done + Canceled"};
+    static const wchar_t *en[]={L"All statuses",L"Exclude Canceled",L"All closed",L"Done only",L"Canceled only",L"Done + Canceled"};
     return (g_russian?ru:en)[mode];
 }
 static BOOL WeekCanceled(const TaskItem *t)
@@ -134,6 +140,7 @@ static BOOL WeekAccept(int i)
         case STAT_CLOSED:return IsDoneStatus(t->status);
         case STAT_DONE:return !_wcsicmp(StatusName(t->status),L"Done");
         case STAT_CANCELED:return WeekCanceled(t);
+        case STAT_PAIR:return WeekCanceled(t)||!_wcsicmp(StatusName(t->status),L"Done");
         default:return TRUE;
     }
 }
@@ -146,10 +153,10 @@ static int WeekResolved(int i)
 }
 static BOOL WeekCurrent(const WeekView *v){return v->first<=v->today&&v->today<=v->last;}
 static BOOL WeekDays(void){return g_week.time&&g_week.period==SUMMARY_WEEK;}
-static int WeekExtra(void){return !g_week.time?WEEK_METRICS_HEIGHT:WeekDays()?34:0;}
+static int WeekExtra(void){return WeekDays()?34:0;}
 static BOOL WeekSummaryWarning(void){return g_week.unknown||!g_clock.header.scope||g_jira_stale;}
 static int WeekFooter(void){return g_week.time?66:WeekSummaryWarning()?34:14;}
-static BOOL WeekGroups(void){return !g_week.time&&g_week.by_reporter;}
+static BOOL WeekGroups(void){return !g_week.overview&&!g_week.time&&g_week.by_reporter;}
 static const wchar_t *WeekReporterName(const JiraReporter *who)
 {
     return who->display[0]?who->display:(g_russian?L"Без репортёра":L"No reporter");
@@ -176,7 +183,7 @@ static void WeekRateBounds(WeekView *v)
     SYSTEMTIME month=PlanDate(v->today);month.wDay=1;
     SYSTEMTIME jan=month;jan.wMonth=1;
     int start=PlanDay(jan),first=PlanMonday(start+6),until=PlanMonday(v->today);
-    v->annual=(WeekYear){.year=jan.wYear,.first=start,
+    v->annual=(WeekYear){.year=jan.wYear,.first=start,.start_month=13,
         .weekly={first,until,max(0,(until-first)/7)},
         .monthly={start,PlanDay(month),month.wMonth-1}};
 }
@@ -250,11 +257,6 @@ static wchar_t *WeekMetricsText(int row)
             WeekMetricNames[row],v->annual.year,WeekMetricValue(row,v->annual.done,v->annual.canceled),weekly,monthly);
     }
     return v->metrics_text;
-}
-static RECT WeekMetricRect(RECT c,int row)
-{
-    int top=52+(row+1)*WEEK_METRIC_HEIGHT;
-    return (RECT){Wk(14),Wk(top),c.right-Wk(14),Wk(top+WEEK_METRIC_HEIGHT)};
 }
 static void WeekStoreDates(void)
 {
@@ -360,11 +362,63 @@ static void WeekGroupReporters(WeekView *v)
     v->count=groups;
     qsort(v->rows,v->count,sizeof(*v->rows),WeekReporterRank);
 }
+/* A calendar year, independent of the task list's filters and the local clock. */
+static int WeekMonthValue(int month)
+{
+    WeekYear *a=&g_week.annual;
+    return WeekMetricValue(g_week.metric,a->months[month-1][0],a->months[month-1][1]);
+}
+static const wchar_t *WeekMonthName(int month)
+{
+    static const wchar_t *ru[]={L"Январь",L"Февраль",L"Март",L"Апрель",L"Май",L"Июнь",
+        L"Июль",L"Август",L"Сентябрь",L"Октябрь",L"Ноябрь",L"Декабрь"};
+    static const wchar_t *en[]={L"January",L"February",L"March",L"April",L"May",L"June",
+        L"July",L"August",L"September",L"October",L"November",L"December"};
+    return (g_russian?ru:en)[month-1];
+}
+static int WeekPersonCompare(const void *p,const void *q)
+{
+    const JiraReporter *a=*(const JiraReporter *const*)p,*b=*(const JiraReporter *const*)q;
+    return wcscmp(a->id,b->id);
+}
+static void WeekRankPeople(const JiraReporter **people,int n)
+{
+    WeekView *v=&g_week;
+    if(n>1)qsort(people,n,sizeof(*people),WeekPersonCompare);
+    for(int i=0,j;i<n;i=j){
+        j=i+1;
+        while(j<n&&!wcscmp(people[i]->id,people[j]->id))j++;
+        for(int k=0;k<3;k++){
+            WeekLeader *slot=v->leaders+k;
+            if(j-i<slot->count||(j-i==slot->count&&_wcsicmp(people[i]->display,slot->person.display)>=0))continue;
+            for(int t=2;t>k;t--)v->leaders[t]=v->leaders[t-1];
+            *slot=(WeekLeader){.person=*people[i],.count=j-i};break;
+        }
+    }
+}
+static void WeekMonthExtremes(void)
+{
+    WeekView *v=&g_week;
+    int now=PlanDate(v->today).wMonth;
+    v->peak=v->low=v->ceiling=0;
+    for(int m=v->annual.start_month;m<=now;m++){
+        int n=WeekMonthValue(m);
+        if(n>v->ceiling)v->ceiling=n;
+        if(m==now)continue;
+        if(!v->peak||n>WeekMonthValue(v->peak))v->peak=m;
+        if(!v->low||n<WeekMonthValue(v->low))v->low=m;
+    }
+    if(v->month&&(v->month<v->annual.start_month||v->month>now))v->month=0;
+}
 static void WeekCollect(void)
 {
     WeekView *v=&g_week;
     free(v->rows);v->rows=NULL;v->count=v->done=v->unknown=0;v->total=0;
     v->task_count=v->completed=v->canceled=v->other=0;
+    const JiraReporter **people=NULL;int people_count=0;
+    memset(v->leaders,0,sizeof(v->leaders));
+    v->peak=v->low=v->ceiling=0;
+    if(v->reporter_scope!=g_clock.header.scope||v->annual.year!=PlanDate(v->today).wYear)v->month=0;
     if(v->reporter_scope!=g_clock.header.scope){
         v->drilled=FALSE;v->person=(JiraReporter){0};v->reporter_scope=g_clock.header.scope;
     }
@@ -395,6 +449,9 @@ static void WeekCollect(void)
         /* Only current ownership is known. Never infer a resolution date
            from "updated" or report a current status as historical. */
         int capacity=0;
+        if(v->overview&&g_task_count){
+            people=calloc(g_task_count,sizeof(*people));if(!people)goto failed;
+        }
         for(int i=0;i<g_task_count;i++){
             TaskItem *t=&g_tasks[i];if(!t->assigned_to_me)continue;
             const wchar_t *name=StatusName(t->status);int day=0;
@@ -409,15 +466,23 @@ static void WeekCollect(void)
                     if(done)a->missing_done=TRUE;
                     continue;
                 }
+                if(day<a->first&&(done||canceled))a->start_month=1;
                 if(day>=a->first&&day<=v->today){
                     if(canceled||done){
+                        int month=PlanDate(day).wMonth;
+                        a->start_month=min(a->start_month,month);
+                        a->months[month-1][canceled?1:0]++;
                         if(canceled)a->canceled++;else a->done++;
+                        if(v->overview&&(!v->month||month==v->month)&&WeekMetricValue(v->metric,done,canceled)){
+                            const JiraReporter *who=WeekReporter(t);
+                            if(who->id[0]&&who->display[0])people[people_count++]=who;
+                        }
                         WeekRateAdd(&a->weekly,day,canceled);WeekRateAdd(&a->monthly,day,canceled);
                     }else a->other_closed++;
                 }
-                if(day<v->first||day>v->last)continue;
+                if(v->overview||day<v->first||day>v->last||day>v->today)continue;
             }else if(!WeekCurrent(v)||(!t->active&&_wcsicmp(name,L"In Review")&&_wcsicmp(name,L"Review")))continue;
-            if(!WeekAccept(i))continue;
+            if(v->overview||!WeekAccept(i))continue;
             const JiraReporter *reporter=WeekReporter(t);
             if(!WeekMatchesText(t->key,t->summary)&&!ContainsInsensitive(WeekReporterName(reporter),v->query))continue;
             v->task_count++;
@@ -438,11 +503,17 @@ static void WeekCollect(void)
             StatusColors(t->status,&row->fill,&row->ink);
         }
     }
-    if(WeekGroups())WeekGroupReporters(v);
+    if(v->overview){
+        int selected=v->month;
+        WeekMonthExtremes();
+        /* A corrected history can remove the selected month. Rebuild once for the year. */
+        if(selected!=v->month){free(people);WeekCollect();return;}
+        WeekRankPeople(people,people_count);free(people);
+    }else if(WeekGroups())WeekGroupReporters(v);
     else if(v->count>1)qsort(v->rows,v->count,sizeof(*v->rows),WeekOrder);
     return;
 failed:
-    free(v->rows);v->rows=NULL;v->count=v->done=0;v->total=0;v->unknown=-1;
+    free(people);free(v->rows);v->rows=NULL;v->count=v->done=0;v->total=0;v->unknown=-1;
 }
 /* Both the report and the chart use the visible, filtered total. */
 static void WeekShare(ULONGLONG ms,ULONGLONG total,wchar_t out[32])
@@ -655,6 +726,10 @@ static LRESULT CALLBACK WeekListProc(HWND list,UINT msg,WPARAM wp,LPARAM lp,UINT
     }
     return DefSubclassProc(list,msg,wp,lp);
 }
+static COLORREF WeekDoneBar(void){return g_dark?RGB(76,197,158):RGB(20,131,94);}
+static COLORREF WeekCanceledBar(void){return g_dark?RGB(154,224,172):RGB(90,180,123);}
+#include "native_week_overview.h"
+
 static void WeekLayout(void)
 {
     HWND w=g_week_window;RECT c;GetClientRect(w,&c);
@@ -662,23 +737,27 @@ static void WeekLayout(void)
         SendMessageW(g_week.metrics_tip,TTM_POP,0,0);
         for(int row=0;row<WEEK_METRIC_ROWS;row++){
             TOOLINFOW tool={.cbSize=sizeof(tool)-sizeof(void*),.hwnd=w,.uId=row+1};
-            if(!g_week.time&&g_clock.header.scope&&g_week.unknown>=0)tool.rect=WeekMetricRect(c,row);
+            if(g_week.overview&&YearAvailable())tool.rect=WeekMetricRect(c,row);
             SendMessageW(g_week.metrics_tip,TTM_NEWTOOLRECTW,0,(LPARAM)&tool);
         }
         SendMessageW(g_week.metrics_tip,TTM_SETMAXTIPWIDTH,0,Wk(470));
     }
     int x=Wk(14),end=c.right-x,h=Wk(28);
-    int copy=Wk(c.right<Wk(700)?110:148),status=end-copy-Wk(146);
-    PlacePlanControl(GetDlgItem(w,WEEK_SUM),x,Wk(12),Wk(74),h,TRUE);
-    PlacePlanControl(GetDlgItem(w,WEEK_TIME),x+Wk(78),Wk(12),Wk(126),h,TRUE);
-    PlacePlanControl(GetDlgItem(w,WEEK_COPY),end-copy,Wk(12),copy,h,TRUE);
-    PlacePlanControl(GetDlgItem(w,WEEK_STATUS),status,Wk(12),Wk(140),h,TRUE);
-    RECT frame={x+Wk(214),Wk(12),status-Wk(8),Wk(12)+h};
+    BOOL compact=c.right<Wk(720),list=!g_week.overview;
+    int copy=Wk(compact?104:148),status=end-copy-Wk(compact?132:146);
+    int issues=x+Wk(compact?62:80),clock=issues+Wk(compact?67:82),clockWidth=Wk(compact?102:126);
+    PlacePlanControl(GetDlgItem(w,WEEK_SUM),x,Wk(12),issues-x-Wk(2),h,TRUE);
+    PlacePlanControl(GetDlgItem(w,WEEK_ISSUES),issues,Wk(12),clock-issues-Wk(2),h,TRUE);
+    PlacePlanControl(GetDlgItem(w,WEEK_TIME),clock,Wk(12),clockWidth,h,TRUE);
+    YearLayout(w,c);
+    PlacePlanControl(GetDlgItem(w,WEEK_COPY),end-copy,Wk(12),copy,h,list);
+    PlacePlanControl(GetDlgItem(w,WEEK_STATUS),status,Wk(12),end-copy-status-Wk(6),h,list);
+    RECT frame={clock+clockWidth+Wk(6),Wk(12),status-Wk(7),Wk(12)+h};
     g_week.search_frame=frame;
     BOOL typed=GetWindowTextLengthW(g_week.search)>0;
     int left=frame.left+HistoryScale(w,25),right=frame.right-Wk(typed?26:6);
-    PlacePlanControl(g_week.search,left,frame.top+Wk(5),max(1,right-left),h-2*Wk(5),TRUE);
-    PlacePlanControl(GetDlgItem(w,IDC_CLEAR_SEARCH),frame.right-Wk(25),frame.top+Wk(3),Wk(22),h-2*Wk(3),typed);
+    PlacePlanControl(g_week.search,left,frame.top+Wk(5),max(1,right-left),h-2*Wk(5),list);
+    PlacePlanControl(GetDlgItem(w,IDC_CLEAR_SEARCH),frame.right-Wk(25),frame.top+Wk(3),Wk(22),h-2*Wk(3),list&&typed);
     const wchar_t *cue=g_week.time?(g_russian?L"Ключ или название":L"Task key or name"):
         (g_russian?L"Задача или репортёр":L"Issue or reporter");
     SendMessageW(g_week.search,EM_SETCUEBANNER,FALSE,(LPARAM)(right-left<Wk(144)?
@@ -686,27 +765,27 @@ static void WeekLayout(void)
     BOOL custom=g_week.period==SUMMARY_CUSTOM;
     int y=Wk(82+WeekExtra());
     int tasks=g_week.drilled?min(Wk(270),end-x-Wk(custom?378:326)):Wk(106);
-    PlacePlanControl(GetDlgItem(w,WEEK_TASKS),x,y,tasks,h,!g_week.time);
-    PlacePlanControl(GetDlgItem(w,WEEK_REPORTERS),x+tasks+Wk(4),y,Wk(126),h,!g_week.time);
-    PlacePlanControl(GetDlgItem(w,WEEK_DATES),end-Wk(190),y,Wk(190),h,!custom);
+    PlacePlanControl(GetDlgItem(w,WEEK_TASKS),x,y,tasks,h,list&&!g_week.time);
+    PlacePlanControl(GetDlgItem(w,WEEK_REPORTERS),x+tasks+Wk(4),y,Wk(126),h,list&&!g_week.time);
+    PlacePlanControl(GetDlgItem(w,WEEK_DATES),end-Wk(190),y,Wk(190),h,list&&!custom);
     int field=Wk(106),gap=Wk(22);
-    PlacePlanControl(GetDlgItem(w,WEEK_FROM),end-2*field-gap,y,field,h,custom);
-    PlacePlanControl(GetDlgItem(w,WEEK_TO),end-field,y,field,h,custom);
+    PlacePlanControl(GetDlgItem(w,WEEK_FROM),end-2*field-gap,y,field,h,list&&custom);
+    PlacePlanControl(GetDlgItem(w,WEEK_TO),end-field,y,field,h,list&&custom);
     for(int i=0;i<8;i++){
         int a=x+(end-x)*i/8,b=x+(end-x)*(i+1)/8;
         PlacePlanControl(GetDlgItem(w,WEEK_ALL+i),a,Wk(83),b-a-(i==7?0:Wk(3)),h,WeekDays());
     }
     for(int i=0;i<5;i++){
         int a=x+(end-x)*i/5,b=x+(end-x)*(i+1)/5;
-        PlacePlanControl(GetDlgItem(w,SUMMARY_WEEK+i),a,Wk(g_week.time?49:49+WeekExtra()),b-a-(i==4?0:Wk(3)),h,TRUE);
+        PlacePlanControl(GetDlgItem(w,SUMMARY_WEEK+i),a,Wk(49),b-a-(i==4?0:Wk(3)),h,list);
     }
     int top=Wk(WEEK_LIST_TOP+WeekExtra());
-    PlacePlanControl(g_week.list,x,top,end-x,max(1,c.bottom-top-Wk(WeekFooter())),g_week.count>0);
+    PlacePlanControl(g_week.list,x,top,end-x,max(1,c.bottom-top-Wk(WeekFooter())),list&&g_week.count>0);
     RedrawWindow(w,NULL,NULL,RDW_INVALIDATE|RDW_ALLCHILDREN);
 }
 static void WeekFontsFree(void)
 {
-    DeleteObject(g_week.font);DeleteObject(g_week.small);DeleteObject(g_week.strong);
+    DeleteObject(g_week.font);DeleteObject(g_week.small);DeleteObject(g_week.strong);DeleteObject(g_week.number);
 }
 static HFONT WeekFont(int size,int weight)
 {
@@ -726,13 +805,14 @@ static void RefreshWeek(void)
     if(!v->time)WeekEnsureHistory();
     if(!v->font||v->dpi!=GetDpiForWindow(w)||v->density!=g_density){
         WeekFontsFree();v->dpi=GetDpiForWindow(w);v->density=g_density;
-        v->font=WeekFont(13,FW_NORMAL);v->strong=WeekFont(13,FW_SEMIBOLD);v->small=WeekFont(12,FW_NORMAL);
-        for(int id=WEEK_SUM;id<=WEEK_REPORTERS;id++)SendDlgItemMessageW(w,id,WM_SETFONT,(WPARAM)v->font,FALSE);
+        v->number=WeekFont(22,FW_SEMIBOLD);v->font=WeekFont(13,FW_NORMAL);v->strong=WeekFont(13,FW_SEMIBOLD);v->small=WeekFont(12,FW_NORMAL);
+        for(int id=WEEK_SUM;id<=YEAR_DEC;id++)SendDlgItemMessageW(w,id,WM_SETFONT,(WPARAM)v->font,FALSE);
         SendMessageW(list,LB_SETITEMHEIGHT,0,Wk(WEEK_ROW_HEIGHT));
     }
     ApplyWindowCaptionTheme(w);SetWindowTheme(list,g_dark?L"DarkMode_Explorer":L"Explorer",NULL);
     SetWindowTextW(w,g_russian?L"Jira Tasklet · Статистика":L"Jira Tasklet · Statistics");
     SetDlgItemTextW(w,WEEK_SUM,g_russian?L"Сводка":L"Summary");
+    SetDlgItemTextW(w,WEEK_ISSUES,g_russian?L"Задачи":L"Tasks");
     SetDlgItemTextW(w,WEEK_TIME,g_russian?L"Учёт в Tasklet":L"Tasklet tracking");
     SetWindowTheme(v->search,g_dark?L"DarkMode_CFD":L"Explorer",NULL);
     SetDlgItemTextW(w,IDC_CLEAR_SEARCH,g_russian?L"Очистить поиск":L"Clear search");
@@ -773,6 +853,7 @@ static void WeekRebuild(BOOL reset)
     if(selected>=0&&selected<v->count)wcscpy_s(key,80,v->rows[selected].key);
     SendMessageW(list,WM_SETREDRAW,FALSE,0);SendMessageW(list,LB_RESETCONTENT,0,0);
     WeekCollect();
+    if(v->overview)YearLabels(w);
     if(!v->time){
         wchar_t tasks[300];
         if(v->drilled)swprintf(tasks,300,L"%ls · %d",WeekReporterName(&v->person),v->count);
@@ -802,6 +883,7 @@ static void WeekClearSearch(void)
 }
 static void WeekCancel(void)
 {
+    if(g_week.overview){DestroyWindow(g_week_window);return;}
     if(GetWindowTextLengthW(g_week.search))WeekClearSearch();
     else if(!g_week.time&&g_week.drilled)SendDlgItemMessageW(g_week_window,WEEK_REPORTERS,BM_CLICK,0,0);
     else DestroyWindow(g_week_window);
@@ -834,62 +916,13 @@ static void WeekHeadings(HDC dc,int x,int top)
         PlanText(dc,(RECT){c.value,y,c.end,top},g_russian?L"ЗАВЕРШЕНА":L"COMPLETED",font,ink,DT_RIGHT);
     }
 }
-static COLORREF WeekDoneBar(void){return g_dark?RGB(76,197,158):RGB(20,131,94);}
-static COLORREF WeekCanceledBar(void){return g_dark?RGB(154,224,172):RGB(90,180,123);}
-static void WeekMetrics(HDC dc,RECT c)
-{
-    WeekView *v=&g_week;
-    WeekYear *a=&v->annual;
-    wchar_t year[48];
-    swprintf(year,48,g_russian?L"Итоги за %d год":L"%d year summary",a->year);
-    const wchar_t *head[]={year,g_russian?L"Всего":L"Total",
-        g_russian?L"В среднем за неделю":L"Weekly average",g_russian?L"В среднем за месяц":L"Monthly average"};
-    RECT header=WeekMetricRect(c,-1);
-    int width=header.right-header.left,pad=Wk(10);
-    RECT panel={header.left,header.top-Wk(5),header.right,WeekMetricRect(c,WEEK_METRIC_BOTH).bottom+Wk(5)};
-    PlanPill(dc,panel,PanelColor(),Wk(10));
-    int x[]={header.left+pad,header.left+width/4,header.left+width/4+Wk(54),
-        header.left+width/2,header.left+width*3/4,header.right};
-    int all=a->done+a->canceled;
-    COLORREF done=WeekDoneBar(),cancel=WeekCanceledBar();
-    for(int row=-1;row<WEEK_METRIC_ROWS;row++){
-        RECT r=WeekMetricRect(c,row);
-        wchar_t total[32],weekly[32],monthly[32];
-        const wchar_t *cells[]={row<0?year:WeekMetricNames[row],total,weekly,monthly};
-        if(row>=0){
-            if(row==WEEK_METRIC_BOTH)PlanFill(dc,(RECT){x[0],r.top,r.right-pad,r.top+1},BorderColor());
-            int mid=(r.top+r.bottom)/2;
-            RECT track={x[2]+Wk(6),mid-Wk(2),x[3]-pad,mid+Wk(2)};
-            PlanPill(dc,track,ProgressBlend(PanelColor(),MutedColor(),0.13),Wk(4));
-            if(all){
-                int split=track.left+MulDiv(track.right-track.left,a->done,all);
-                RECT part=track;
-                part.right=split;
-                if(row!=WEEK_METRIC_CANCELED&&part.right>part.left)PlanPill(dc,part,done,Wk(4));
-                part=track;
-                if(row==WEEK_METRIC_BOTH)part.left=split;
-                else part.right-=split-track.left;
-                if(row!=WEEK_METRIC_DONE&&part.right>part.left)PlanPill(dc,part,cancel,Wk(4));
-            }
-            swprintf(total,32,L"%d",WeekMetricValue(row,a->done,a->canceled));
-            WeekRateText(WeekMetricRate(a->weekly,row),weekly);
-            WeekRateText(WeekMetricRate(a->monthly,row),monthly);
-        }
-        for(int col=0;col<4;col++){
-            int i=col>=2?col+1:col;
-            RECT cell={x[i],r.top,x[i+1],r.bottom};
-            BOOL caption=row<0&&col;
-            HFONT font=caption?v->small:row<0||row==WEEK_METRIC_BOTH?v->strong:v->font;
-            PlanText(dc,cell,row<0?head[col]:cells[col],font,caption?MutedColor():TextColor(),col?DT_CENTER:DT_LEFT);
-        }
-    }
-}
 static void WeekPaint(HDC dc,RECT c)
 {
     WeekView *v=&g_week;
     int x=Wk(14),end=c.right-x,top=Wk(WEEK_LIST_TOP+WeekExtra());
     wchar_t label[256];
     PlanFill(dc,c,WindowColor());
+    if(v->overview){YearPaint(dc,c);goto footer;}
     PaintTaskletSearchFrame(g_week_window,dc,v->search_frame,v->search);
     if(v->time)WeekCounts(label);
     if(!g_clock.header.scope)label[0]=0;
@@ -901,9 +934,6 @@ static void WeekPaint(HDC dc,RECT c)
     }
     int limit=end-Wk(custom?244:192);
     if(v->time)PlanText(dc,(RECT){x,y,limit,bottom},label,v->strong,TextColor(),DT_LEFT);
-    else if(g_clock.header.scope&&v->unknown>=0){
-        WeekMetrics(dc,c);
-    }
     if(v->count)WeekHeadings(dc,x,top);
     if(!v->count){
         RECT empty={x,top,end,c.bottom-Wk(WeekFooter())};PlanFill(dc,empty,PanelColor());
@@ -914,6 +944,7 @@ static void WeekPaint(HDC dc,RECT c)
             (g_russian?L"За этот период нет задач для сводки":L"No tasks to report for this period");
         PlanText(dc,empty,msg,v->font,MutedColor(),DT_CENTER);
     }
+footer:
     if(!v->time&&!WeekSummaryWarning())return;
     const wchar_t *state;
     if(v->unknown<0)state=g_russian?L"Не удалось собрать сводку":L"Could not build the report";
@@ -1000,7 +1031,8 @@ static void WeekDraw(const DRAWITEMSTRUCT *d)
         PlanText(dc,(RECT){c.value,r.top,c.end,r.bottom},value,g_week.font,g_week.time?TextColor():MutedColor(),DT_RIGHT);
     }else{
         BOOL disabled=(d->itemState&ODS_DISABLED)!=0,hot=!disabled&&(g_hover_button==d->hwndItem||(d->itemState&ODS_SELECTED));
-        BOOL on=id==(g_week.time?WEEK_TIME:WEEK_SUM)||id==g_week.period||(WeekDays()&&id==WEEK_MON+g_week.filter)||
+        if(id>=YEAR_DONE&&id<=YEAR_DEC){YearDrawControl(d,hot);return;}
+        BOOL on=id==(g_week.overview?WEEK_SUM:g_week.time?WEEK_TIME:WEEK_ISSUES)||id==g_week.period||(WeekDays()&&id==WEEK_MON+g_week.filter)||
             (id==WEEK_STATUS&&g_week.mode!=(g_week.time?STAT_ALL:STAT_CLOSED))||
             id==(g_week.by_reporter?WEEK_REPORTERS:WEEK_TASKS);
         PlanFill(dc,r,WindowColor());
@@ -1022,7 +1054,7 @@ static void WeekDraw(const DRAWITEMSTRUCT *d)
                 PlanText(dc,(RECT){r.right-Wk(19),r.top,r.right,r.bottom},L"×",g_week.font,AccentColor(),DT_CENTER);
                 r.right-=Wk(19);
             }
-        }else if(id==WEEK_SUM||id==WEEK_TIME){
+        }else if(id==WEEK_SUM||id==WEEK_ISSUES||id==WEEK_TIME){
             if(on)PlanFill(dc,(RECT){r.left,r.bottom-Wk(2),r.right,r.bottom},AccentColor());
         }else if(id>=SUMMARY_WEEK&&id<=SUMMARY_YEAR){
             if(on||hot)PlanPill(dc,r,ProgressBlend(WindowColor(),AccentColor(),on?0.13:0.06),Wk(8));
@@ -1082,7 +1114,7 @@ static LRESULT CALLBACK WeekProc(HWND w,UINT msg,WPARAM wp,LPARAM lp)
     switch(msg){
     case WM_CREATE:
         g_week_window=w;g_week=(WeekView){.dpi=GetDpiForWindow(w),.filter=-1,.period=WeekSavedPeriod(),
-            .mode=STAT_CLOSED,.other_mode=STAT_ALL,.tip_row=-1};
+            .mode=STAT_CLOSED,.other_mode=STAT_ALL,.tip_row=-1,.overview=TRUE};
         WeekLoadDates();
         for(int i=0;i<g_work_size;i++)if(!g_work_cache[i].complete)g_work_cache[i].id[0]=0;
         INITCOMMONCONTROLSEX init={sizeof(init),ICC_DATE_CLASSES};InitCommonControlsEx(&init);
@@ -1093,7 +1125,7 @@ static LRESULT CALLBACK WeekProc(HWND w,UINT msg,WPARAM wp,LPARAM lp)
             SendMessageW(picker,DTM_SETFORMATW,0,(LPARAM)L"'   'dd.MM.yyyy");
         }
         for(int i=WEEK_SUM;i<=WEEK_STATUS;i++)if(!CreateOwnerButton(w,i,L""))return -1;
-        for(int i=WEEK_TASKS;i<=WEEK_REPORTERS;i++)if(!CreateOwnerButton(w,i,L""))return -1;
+        for(int i=WEEK_TASKS;i<=YEAR_DEC;i++)if(!CreateOwnerButton(w,i,L""))return -1;
         g_week.search=CreateWindowW(L"EDIT",L"",WS_CHILD|WS_VISIBLE|WS_TABSTOP|ES_AUTOHSCROLL,
             0,0,0,0,w,(HMENU)WEEK_SEARCH,g_instance,NULL);
         if(!g_week.search||!CreateOwnerButton(w,IDC_CLEAR_SEARCH,L""))return -1;
@@ -1110,6 +1142,10 @@ static LRESULT CALLBACK WeekProc(HWND w,UINT msg,WPARAM wp,LPARAM lp)
             TOOLINFOW tool={.cbSize=sizeof(tool)-sizeof(void*),.hwnd=w,.uId=1,.uFlags=TTF_SUBCLASS,.lpszText=LPSTR_TEXTCALLBACKW};
             for(tool.uId=1;tool.uId<=WEEK_METRIC_ROWS;tool.uId++)
                 SendMessageW(g_week.metrics_tip,TTM_ADDTOOLW,0,(LPARAM)&tool);
+            for(int i=YEAR_JAN;i<=YEAR_DEC;i++){
+                tool.uId=(UINT_PTR)GetDlgItem(w,i);tool.uFlags=TTF_SUBCLASS|TTF_IDISHWND;
+                SendMessageW(g_week.metrics_tip,TTM_ADDTOOLW,0,(LPARAM)&tool);
+            }
             tool.uId=(UINT_PTR)g_week.list;tool.uFlags=TTF_SUBCLASS|TTF_IDISHWND;
             SendMessageW(g_week.metrics_tip,TTM_ADDTOOLW,0,(LPARAM)&tool);
             SendMessageW(g_week.metrics_tip,TTM_SETDELAYTIME,TTDT_AUTOPOP,15000);
@@ -1117,7 +1153,7 @@ static LRESULT CALLBACK WeekProc(HWND w,UINT msg,WPARAM wp,LPARAM lp)
         RefreshWeek();SetTimer(w,1,1000,NULL);return 0;
     case WM_GETMINMAXINFO:{
         MINMAXINFO *m=(MINMAXINFO*)lp;int dpi=GetDpiForWindow(w);
-        m->ptMinTrackSize=(POINT){MulDiv(640,dpi,96),MulDiv(350,dpi,96)};return 0;
+        m->ptMinTrackSize=(POINT){MulDiv(640,dpi,96),MulDiv(448,dpi,96)};return 0;
     }
     case WM_SIZE:if(g_week.list&&wp!=SIZE_MINIMIZED)WeekLayout();return 0;
     case WM_DPICHANGED:{
@@ -1126,6 +1162,12 @@ static LRESULT CALLBACK WeekProc(HWND w,UINT msg,WPARAM wp,LPARAM lp)
     }
     case WM_NOTIFY:{
         NMHDR *note=(NMHDR*)lp;
+        if(note->hwndFrom==g_week.metrics_tip&&note->code==TTN_GETDISPINFOW&&(note->idFrom>WEEK_METRIC_ROWS)){
+            int id=GetDlgCtrlID((HWND)note->idFrom);
+            if(id>=YEAR_JAN&&id<=YEAR_DEC){
+                ((NMTTDISPINFOW*)lp)->lpszText=(LPWSTR)YearMonthTip(id-YEAR_JAN+1);return 0;
+            }
+        }
         if(note->hwndFrom==g_week.metrics_tip&&note->code==TTN_GETDISPINFOW&&note->idFrom==(UINT_PTR)g_week.list){
             ((NMTTDISPINFOW*)lp)->lpszText=WeekRowTip();
             return 0;
@@ -1141,7 +1183,7 @@ static LRESULT CALLBACK WeekProc(HWND w,UINT msg,WPARAM wp,LPARAM lp)
         }
         return 0;
     }
-    case WM_MOUSEWHEEL:WeekScroll(wp);return 0;
+    case WM_MOUSEWHEEL:if(!g_week.overview)WeekScroll(wp);return 0;
     case WM_TIMER:
         if(wp==2){KillTimer(w,2);WeekCopyCaption();}
         else if(!IsIconic(w))WeekUpdateTime();
@@ -1168,7 +1210,7 @@ static LRESULT CALLBACK WeekProc(HWND w,UINT msg,WPARAM wp,LPARAM lp)
         int id=LOWORD(wp);
         if(id==IDCANCEL){WeekCancel();return 0;}
         if(id==WEEK_SEARCH){
-            if(HIWORD(wp)==EN_CHANGE&&g_week.list){
+            if(HIWORD(wp)==EN_CHANGE&&g_week.list&&!g_week.opening){
                 GetWindowTextW(g_week.search,g_week.query,256);
                 StrTrimW(g_week.query,L" \t\r\n");
                 WeekRebuild(TRUE);
@@ -1185,7 +1227,20 @@ static LRESULT CALLBACK WeekProc(HWND w,UINT msg,WPARAM wp,LPARAM lp)
             SetDlgItemTextW(w,id,ok?(g_russian?L"Скопировано":L"Copied"):(g_russian?L"Ошибка копирования":L"Copy failed"));
             SetTimer(w,2,2000,NULL);return 0;
         }
-        if(id==WEEK_TASKS||id==WEEK_REPORTERS){
+        if(id>=YEAR_DONE&&id<=YEAR_BOTH)g_week.metric=id-YEAR_DONE;
+        else if(id>=YEAR_JAN&&id<=YEAR_DEC){
+            int m=id-YEAR_JAN+1;if(!YearHasMonth(m))return 0;
+            g_week.month=g_week.month==m?0:m;
+        }else if(id==YEAR_RESET)g_week.month=0;
+        else if(id==YEAR_SHOW){
+            g_week.overview=g_week.by_reporter=g_week.drilled=FALSE;
+            g_week.period=g_week.month?SUMMARY_MONTH:SUMMARY_YEAR;
+            g_week.summary_back=g_week.month?PlanDate(g_week.today).wMonth-g_week.month:0;
+            g_week.time_back=0;g_week.filter=-1;
+            g_week.mode=g_week.metric==WEEK_METRIC_DONE?STAT_DONE:g_week.metric==WEEK_METRIC_CANCELED?STAT_CANCELED:STAT_PAIR;
+            g_week.opening=TRUE;SetWindowTextW(g_week.search,L"");g_week.query[0]=0;g_week.opening=FALSE;
+            SetFocus(GetDlgItem(w,WEEK_ISSUES));
+        }else if(id==WEEK_TASKS||id==WEEK_REPORTERS){
             g_week.by_reporter=id==WEEK_REPORTERS;
             g_week.drilled=FALSE;g_week.person=(JiraReporter){0};
         }else if(id==WEEK_STATUS){
@@ -1196,7 +1251,8 @@ static LRESULT CALLBACK WeekProc(HWND w,UINT msg,WPARAM wp,LPARAM lp)
             DestroyNativeMenu(menu);
             if(choice<1||choice>STAT_MODES||w!=g_week_window)return 0;
             g_week.mode=choice-1;
-        }else if(id==WEEK_TIME||id==WEEK_SUM){
+        }else if(id==WEEK_TIME||id==WEEK_SUM||id==WEEK_ISSUES){
+            g_week.overview=id==WEEK_SUM;
             if(g_week.time!=(id==WEEK_TIME)){
                 int previous=g_week.mode;g_week.mode=g_week.other_mode;g_week.other_mode=previous;
                 g_week.time=id==WEEK_TIME;
@@ -1236,7 +1292,7 @@ static void ShowWeek(void)
     MONITORINFO info={sizeof(info)};
     if(!GetMonitorInfoW(MonitorFromWindow(g_window,MONITOR_DEFAULTTONEAREST),&info))return;
     RECT work=info.rcWork;int width=work.right-work.left,height=work.bottom-work.top;
-    int w=min(width,MulDiv(820,g_dpi,96)),h=min(height,MulDiv(490,g_dpi,96));
+    int w=min(width,MulDiv(820,g_dpi,96)),h=min(height,MulDiv(540,g_dpi,96));
     HWND window=CreateWindowExW(0,wc.lpszClassName,L"",WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,
         work.left+(width-w)/2,work.top+(height-h)/2,w,h,NULL,NULL,g_instance,NULL);
     if(window){ShowWindow(window,SW_SHOWNORMAL);SetFocus(GetDlgItem(window,WEEK_SUM));}

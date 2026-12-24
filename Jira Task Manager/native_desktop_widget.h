@@ -427,8 +427,9 @@ static int DesktopWidgetHeight(int rows,BOOL expanded)
 {
     if(!expanded)return WidgetScale(WIDGET_TOP_HEIGHT)+WidgetScale(rows*WIDGET_TASK_HEIGHT);
     if(!g_widget_activity_count)return WidgetScale(DesktopWidgetExpandedChrome(rows));
-    int height=g_widget_feed_height?g_widget_feed_height:
-        WIDGET_FEED_ROW*max(1,min(4,(int)g_widget_row_count));
+    int automatic=WIDGET_FEED_ROW*max(1,min(4,(int)g_widget_row_count));
+    int height=g_widget_feed_height?g_widget_feed_height:automatic;
+    if(g_widget_fit_batch)height=max(height,automatic);
     return WidgetScale(DesktopWidgetExpandedChrome(rows)+height);
 }
 
@@ -579,8 +580,6 @@ static void ToggleDesktopWidgetFeed(HWND widget)
     g_widget_feed_motion.started=GetTickCount64();
     if(open&&!g_widget_feed_open){
         g_widget_feed_open=TRUE;
-        g_widget_group[0]=0;
-        GroupWidgetActivity();
         PopulateWidgetFeed();
     }
     if(!animate||!SetTimer(widget,WIDGET_FEED_TIMER,15,NULL))CompleteWidgetFeedMotion(widget);
@@ -883,6 +882,7 @@ static void FinishWidgetResize(HWND widget)
     if(g_widget_activity_count&&GetWindowRect(widget,&bounds)&&!EqualRect(&bounds,&g_widget_resize.from)){
         int content=MulDiv(bounds.bottom-bounds.top,96,g_desktop_widget_dpi)-
             DesktopWidgetExpandedChrome(WidgetTaskRows());
+        g_widget_fit_batch=FALSE;
         g_widget_feed_height=max(WIDGET_FEED_ROW,min(WIDGET_MAX_FEED_HEIGHT,content));
         wchar_t value[24];swprintf(value,_countof(value),L"%d",g_widget_feed_height);
         WritePrivateProfileStringW(L"DesktopWidget",L"FeedHeight",value,g_settings_path);

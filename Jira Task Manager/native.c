@@ -29,7 +29,7 @@
 #include "native_refresh_interval.h"
 #include "native_auto_refresh.h"
 
-#define APP_VERSION L"0.10.5"
+#define APP_VERSION L"0.10.7"
 #define TASK_FOLDER_PATH_CAP 4096
 #define APP_TITLE TASK_MANAGER_TITLE
 #define WM_TRAYICON (WM_APP + 1)
@@ -6571,6 +6571,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR command_line, 
         if(g_week_window&&(message.hwnd==g_week_window||IsChild(g_week_window,message.hwnd))){
             if(message.message==WM_KEYDOWN&&message.wParam==VK_ESCAPE){WeekCancel();continue;}
             if(message.message==WM_KEYDOWN&&message.wParam=='F'&&(GetKeyState(VK_CONTROL)&0x8000)){
+                if(g_week.overview)SendDlgItemMessageW(g_week_window,WEEK_ISSUES,BM_CLICK,0,0);
                 SetFocus(g_week.search);SendMessageW(g_week.search,EM_SETSEL,0,-1);continue;
             }
             if(message.message==WM_KEYDOWN&&message.wParam==VK_RETURN&&message.hwnd==g_week.list){WeekOpenIssue();continue;}

@@ -1085,6 +1085,8 @@ static void desktop_widget_history_contract(void){
     click_widget_bell(widget);
     assert_bell_position(widget);
     HWND viewport=GetDlgItem(widget,WIDGET_FEED),feed=WidgetFeedList(viewport);
+    assert(SendMessageW(feed,LB_GETCOUNT,0,0)==62&&g_widget_rows[1].child);
+    OpenWidgetActivity(0);
     assert(SendMessageW(feed,LB_GETCOUNT,0,0)==1&&ActivityUnread(&g_activity_feed)==60);
     OpenWidgetActivity(0);
     assert(SendMessageW(feed,LB_GETCOUNT,0,0)==62&&ActivityUnread(&g_activity_feed)==60);
@@ -1354,12 +1356,39 @@ static void desktop_widget_resize_contract(void){
     assert(ActivityInsert(&g_activity_feed,&entry));
     RefreshDesktopWidgetFeed();CompleteWidgetFeedMotion(widget);
     assert(g_widget_feed_open&&IsWindowVisible(GetDlgItem(widget,WIDGET_FEED)));
-    assert(g_widget_row_count==2&&g_widget_rows[0].count==2);
+    assert(g_widget_row_count==5&&g_widget_rows[0].count==2&&g_widget_rows[1].child&&
+        g_widget_rows[2].child&&g_widget_rows[3].mark&&"New groups show both events immediately");
     OpenWidgetActivity(0);
-    assert(g_widget_row_count==5&&g_widget_rows[3].mark);
-    OpenWidgetActivity(3);
+    RefreshDesktopWidgetFeed();
+    assert(g_widget_row_count==2&&g_widget_rows[0].folded);
+    OpenWidgetActivity(0);
+    assert(g_widget_row_count==5&&!g_widget_rows[0].folded);
+    OpenWidgetActivity(0);
+    click_widget_bell(widget);
+    g_widget_feed_height=WIDGET_FEED_ROW;
+    entry.detected++;assert(ActivityInsert(&g_activity_feed,&entry));
+    RefreshDesktopWidgetFeed();CompleteWidgetFeedMotion(widget);
+    RECT visible;
+    assert(g_widget_feed_open&&g_widget_row_count==6&&g_widget_rows[3].child&&
+        GetClientRect(GetDlgItem(widget,WIDGET_FEED),&visible)&&visible.bottom>=WidgetScale(4*WIDGET_FEED_ROW)-2);
+    g_widget_feed_height=saved_height;
+    OpenWidgetActivity(4);
     assert(g_widget_row_count==1&&ActivityUnread(&g_activity_feed)==1&&g_widget_feed_open);
     assert(!wcscmp(g_activity_feed.entries[g_widget_rows[0].index].key,L"OTHER-2"));
+    MarkWidgetRead(NULL);CompleteWidgetFeedMotion(widget);
+    for(int i=0;i<ACTIVITY_RECENT_LIMIT;i++){
+        swprintf(entry.key,_countof(entry.key),L"GROUP-%d",i/2);
+        entry.detected++;assert(ActivityInsert(&g_activity_feed,&entry));
+    }
+    RefreshDesktopWidgetFeed();CompleteWidgetFeedMotion(widget);
+    assert(g_widget_row_count==2*ACTIVITY_RECENT_LIMIT&&g_widget_rows[g_widget_row_count-1].mark);
+    OpenWidgetActivity(4);OpenWidgetActivity(0);RefreshDesktopWidgetFeed();
+    assert(g_widget_rows[0].folded&&g_widget_rows[1].folded&&g_widget_rows[3].child);
+    MoveWidgetFeedScroll(GetDlgItem(widget,WIDGET_FEED),g_widget_scroll.limit,FALSE);
+    assert(g_widget_scroll.position>0);
+    entry.detected++;assert(ActivityInsert(&g_activity_feed,&entry));
+    RefreshDesktopWidgetFeed();
+    assert(g_widget_scroll.position==0&&g_widget_rows[1].child&&g_widget_rows[0].count==3);
     DestroyWindow(widget);ActivityFree(&g_activity_feed);DeleteFileW(g_activity_path);
 }
 

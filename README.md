@@ -3,7 +3,7 @@
 A native Windows desktop client for personal Jira tasks, built with the Win32 API.
 No third-party UI or runtime libraries are required.
 
-Version: **0.10.5**.
+Version: **0.10.7**.
 
 In **Settings → General → Issue folders**, turn on **Find issue folders automatically**
 and select one root such as `D:\ExampleProjects`. Automatic matching is off by default,
@@ -21,12 +21,17 @@ If the scan is incomplete (including the 12,000-folder limit), the manager
 shows a warning. Matches at or below the first incomplete level need confirmation.
 
 **Statistics** opens next to My plan or from the timer context menu.
-Both tabs support a Monday–Sunday week, calendar month, rolling six months,
+**Summary** opens with the current year's Done and Canceled totals, cancellation share,
+monthly chart and top three reporters. Pick a status and a month to inspect
+the reporter ranking, then open the matching tasks. The striped current month
+counts toward totals. Highs and lows use finished months from the first known
+closure, including quiet months, starting in January if earlier years have history.
+**Tasks** and **Tasklet tracking** support a Monday–Sunday week, calendar month, rolling six months,
 custom dates (inclusive), and calendar year. Tasklet remembers the interval
 and the custom dates. Each tab has its own status filter, also applied to copied reports.
-Summary opens with All closed. Tasklet tracking opens with All statuses.
+Tasks opens with All closed. Tasklet tracking opens with All statuses.
 Ctrl+F focuses the search field. Search by task key or name on either tab.
-Summary also shows the Jira reporter and includes their display name in search and reports.
+Tasks also shows the Jira reporter and includes their display name in search and reports.
 Select **By reporter** to rank reporters by Done tasks in the filtered list.
 Canceled and other statuses are counted separately. Click a name to inspect
 the issues, or copy the breakdown with **Copy report**. Missing names appear
@@ -35,7 +40,7 @@ falling back to the displayed name if Jira only provides that field.
 Hover over a row to read the full name and creation date in a narrow window.
 Esc clears the query first. Local tracking totals follow the search.
 
-Summary shows three rows for the current calendar year starting January 1.
+Summary shows totals for the current calendar year starting January 1.
 Done and Canceled each have their own total and averages. Done + Canceled combines
 the two counts before rounding. Other closed statuses remain in the task list
 and are counted separately in copied reports. Changing the list period, search
@@ -45,7 +50,7 @@ transition into the current closed status. Issues with no confirmed date
 are flagged and excluded. Select All statuses for a current period to include ongoing and review tasks.
 Weekly and monthly averages use only full Monday–Sunday weeks and full calendar
 months that have ended within this year, including periods with zero issues.
-Hover over a row to see the exact date ranges and calculations. A dash means
+Hover over an annual total to see the exact date ranges and calculations. A dash means
 there is no full period yet or a closing date is missing for that row.
 
 Tasklet tracking shows only time recorded by Tasklet on this PC. Each bar and
@@ -139,6 +144,8 @@ stays pinned. Upload project and In Review do not start time tracking. Click a t
 Drag it to an edge or corner of the usable screen to dock it. Choose
 **… → Notification history** at any time. When notifications are enabled,
 the feed opens for new events and unread events restored at startup.
+New events reveal the top of the feed and expand all issue groups.
+Click a group heading to collapse it until the next arrival.
 The bell collapses it until the next event. With notifications enabled and no
 pending alerts, the bell also opens history. Viewing
 history preserves unread notifications. The event column fits the event names

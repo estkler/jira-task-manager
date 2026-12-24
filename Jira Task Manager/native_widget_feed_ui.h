@@ -393,7 +393,9 @@ static void WidgetRowLabels(const WidgetFeedRow *row,wchar_t title[256],wchar_t 
         entry->kind==ACTIVITY_STATUS||entry->kind==ACTIVITY_TRANSFERRED?NULL:entry->detail;
     swprintf(title,256,L"%ls%ls%.160ls",entry->key,summary&&*summary?L" · ":L"",summary?summary:L"");
     const wchar_t *detail=entry->kind==ACTIVITY_STATUS&&entry->detail[0]?entry->detail:event;
-    if(row->count>1)
+    if(row->count>1&&!row->folded)
+        swprintf(description,320,g_russian?L"Уведомления · %u":L"Notifications · %u",row->count);
+    else if(row->count>1)
         swprintf(description,320,g_russian?L"Ещё %u · %ls":L"%u more · %ls",row->count-1,detail);
     else if(entry->kind==ACTIVITY_TRANSFERRED)swprintf(description,320,L"%ls %ls",event,entry->detail);
     else wcscpy_s(description,320,detail);
@@ -427,7 +429,7 @@ static void PaintWidgetFeedRow(const DRAWITEMSTRUCT *draw)
         title,description,row->mark?NULL:timestamp,!row->mark&&row->count<2,feedback);
     if(row->count>1){
         int x=rect.right-WidgetScale(12),y=rect.top+WidgetScale(30),w=WidgetScale(4);
-        int d=_wcsicmp(g_widget_group,entry->key)?1:-1;
+        int d=row->folded?1:-1;
         POINT arrow[]={{x-w,y-d*2},{x,y+d*2},{x+w,y-d*2}};
         HGDIOBJ pen=SelectObject(draw->hDC,GetStockObject(DC_PEN));
         SetDCPenColor(draw->hDC,AccentColor());Polyline(draw->hDC,arrow,3);SelectObject(draw->hDC,pen);
@@ -513,7 +515,8 @@ static void PopulateWidgetFeed(void)
     HWND viewport=GetDlgItem(g_desktop_widget,WIDGET_FEED),list=WidgetFeedList(viewport);
     BOOL visible=IsWindowVisible(list);
     StopWidgetFeedScroll(viewport);
-    if(!visible)g_widget_scroll.position=0;
+    if(!visible||g_widget_reveal_batch)g_widget_scroll.position=0;
+    g_widget_reveal_batch=FALSE;
     ClearWidgetFeedClick(viewport);
     if(visible)SendMessageW(list,WM_SETREDRAW,FALSE,0);
     SendMessageW(list,LB_RESETCONTENT,0,0);
@@ -614,7 +617,6 @@ static void MarkWidgetRead(const wchar_t *key)
         if(!entry->unread||(key&&_wcsicmp(key,entry->key)))continue;
         entry->unread=FALSE;g_activity_dirty=TRUE;
     }
-    g_widget_group[0]=0;
     SaveActivityHistory();RefreshDesktopWidgetFeed();
 }
 
@@ -625,8 +627,7 @@ static void OpenWidgetActivity(UINT index)
     const wchar_t *key=g_activity_feed.entries[row.index].key;
     if(row.mark){MarkWidgetRead(key);return;}
     if(row.count>1){
-        if(!_wcsicmp(key,g_widget_group))g_widget_group[0]=0;
-        else wcscpy_s(g_widget_group,_countof(g_widget_group),key);
+        g_widget_rows[index].folded=!row.folded;
         RefreshDesktopWidgetFeed();
         HWND viewport=GetDlgItem(g_desktop_widget,WIDGET_FEED);
         for(UINT i=0;i<g_widget_row_count;i++)if(g_widget_rows[i].index==row.index){
