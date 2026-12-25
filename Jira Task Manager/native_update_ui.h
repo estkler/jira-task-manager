@@ -67,6 +67,14 @@ static void LogUpdateNotification(const wchar_t *version,const wchar_t *result)
 static BOOL UpdateCanRetryInstall(void){
     return u_state==UPDATE_UI_ERROR&&u_failed_action==2&&u_stage.executable[0];
 }
+static BOOL UpdateHasAction(void){
+    return u_state==UPDATE_UI_AVAILABLE||u_state==UPDATE_UI_READY||UpdateCanRetryInstall()||
+        (u_state==UPDATE_UI_ERROR&&u_failed_action==1&&u_release.asset_id);
+}
+static const wchar_t *UpdateActionLabel(BOOL available){
+    if(available)return g_russian?L"Обновить":L"Update";
+    return g_russian?L"Проверить":L"Check";
+}
 static void UpdateInstallPreparationError(HWND settings,const wchar_t *step,UpdateStatus status,DWORD windows_error){
     LogUpdateFailure(step,status,windows_error,0,u_release.version);
     u_failed_action=2;u_state=UPDATE_UI_ERROR;u_error=status;
@@ -371,7 +379,7 @@ static void UpdateUiShutdown(void){
 }
 #include "native_update_details.h"
 static void UpdateUiRender(HWND settings){
-    if(!settings||!IsWindow(settings))return;wchar_t status[256],button[128];const wchar_t *label=g_russian?L"Обновить":L"Update";
+    if(!settings||!IsWindow(settings))return;wchar_t status[256];
     switch(u_state){
     case UPDATE_UI_CHECKING:wcscpy_s(status,256,g_russian?L"Проверка обновлений…":L"Checking for updates…");break;
     case UPDATE_UI_CURRENT:wcscpy_s(status,256,u_no_release?(g_russian?L"Пока нет опубликованных версий":L"No published releases yet"):u_local_newer?(g_russian?L"Установлена версия новее опубликованной":L"Installed version is newer than the published release"):(g_russian?L"Установлена актуальная версия":L"You have the latest version"));break;
@@ -382,7 +390,10 @@ static void UpdateUiRender(HWND settings){
     case UPDATE_UI_ERROR:wcscpy_s(status,256,u_reason[0]?u_reason:u_error==UPDATE_BUSY?(g_russian?L"Дождитесь завершения текущей операции.":L"Wait for the current operation."):u_error==UPDATE_INVALID?(g_russian?L"Файл или данные версии не прошли проверку.":L"Release or file verification failed."):u_error==UPDATE_NETWORK?(g_russian?L"Не удалось проверить обновления. Повторите позже.":L"Update request failed. Try again later."):(g_russian?L"Не удалось подготовить обновление.":L"Could not prepare the update."));break;
     default:wcscpy_s(status,256,g_russian?L"Проверка при запуске и по интервалу во вкладке Jira.":L"Checks run on startup and at the interval set in Jira settings.");break;
     }
-    wcscpy_s(button,128,label);SetWindowTextW(GetDlgItem(settings,235),status);SetWindowTextW(GetDlgItem(settings,242),button);EnableWindow(GetDlgItem(settings,242),!u_work&&!UpdateUiBusy()&&!UpdateSettingsAccountBusy());
+    HWND action=GetDlgItem(settings,242);
+    SetWindowTextW(GetDlgItem(settings,235),status);
+    SetWindowTextW(action,UpdateActionLabel(UpdateHasAction()||u_state==UPDATE_UI_DOWNLOADING||u_state==UPDATE_UI_APPLYING));
+    EnableWindow(action,!u_work&&!UpdateUiBusy()&&!UpdateSettingsAccountBusy());
     LayoutSettings();
     UpdateDetailsRender();
 }

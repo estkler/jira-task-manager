@@ -40,16 +40,19 @@ static BOOL AssignmentIsMe(const JiraUserIdentity *me,const wchar_t *id)
 {
     return *id&&(!wcscmp(me->key,id)||!wcscmp(me->account_id,id)||!wcscmp(me->name,id));
 }
+#include "native_jira_changes.h"
 static void AssignmentReadHistory(AssignmentBatch *batch,const NJDoc *doc,int issue,const JiraItem *item)
 {
-    ULONGLONG since=0;
+    ULONGLONG since=0;BOOL assigned=FALSE;
     for(int i=0;i<batch->count;i++)if(!wcscmp(batch->prior[i]->id,item->id)){
-        since=NativeCommentUtcTime(batch->prior[i]->updated);break;
+        since=NativeCommentUtcTime(batch->prior[i]->updated);assigned=batch->assigned[i];break;
     }
     ULONGLONG until=NativeCommentUtcTime(item->updated);
     if(!since||until<=since)return;
     int log=nj_get(doc,issue,"changelog"),array=nj_get(doc,log,"histories");
-    if(array<0||doc->tokens[array].kind!=NJ_ARRAY||doc->tokens[array].count<2)return;
+    if(array<0||doc->tokens[array].kind!=NJ_ARRAY)return;
+    if(batch->change_mask)JiraReadChanges(batch,doc,array,item,since,until);
+    if(!assigned||!batch->track_assignments||doc->tokens[array].count<2)return;
     AssignmentStep *steps=calloc(doc->tokens[array].count,sizeof(*steps));
     if(!steps)return;
     JiraSnapshot *out=batch->result;

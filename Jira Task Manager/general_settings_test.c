@@ -141,10 +141,16 @@ static void layout_contract(HWND settings){
     assert(s_general_scroll>0);
     SendMessageW(s_general,WM_VSCROLL,SB_TOP,0);assert(!s_general_scroll);
     SettingsTab(2);assert(visible(s_notifications)&&visible(SettingsItem(250))&&!visible(s_general)&&!visible(SettingsItem(214)));
-    assert(!(GetWindowLongPtrW(s_notifications,GWL_STYLE)&WS_VSCROLL));
+    assert(GetWindowLongPtrW(s_notifications,GWL_STYLE)&WS_VSCROLL);
+    assert(!visible(s_note));
+    RECT full_page=relative(s_notifications,settings);
+    SetWindowTextW(s_note,L"Check your settings");
     RECT notification_bounds=relative(s_notifications,settings);
     note=relative(s_note,settings);
+    assert(visible(s_note)&&notification_bounds.bottom<full_page.bottom);
     assert(notification_bounds.bottom<=note.top&&"Notification page must not cover the shared validation message");
+    SetWindowTextW(s_note,L"");
+    assert(!visible(s_note)&&relative(s_notifications,settings).bottom==full_page.bottom);
     SettingsTab(1);assert(visible(SettingsItem(230))&&visible(SettingsItem(242))&&!visible(s_general));
     /* Existing updater navigation depends on About retaining internal index 1. */
     SettingsTab(3);RECT before,after;GetWindowRect(settings,&before);

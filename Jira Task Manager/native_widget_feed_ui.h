@@ -4,6 +4,7 @@ static const wchar_t *WidgetEventTitle(ActivityKind kind)
     case ACTIVITY_TASK:return g_russian?L"Новая задача":L"New task";
     case ACTIVITY_COMMENT:return g_russian?L"Новый комментарий":L"New comment";
     case ACTIVITY_STATUS:return g_russian?L"Статус изменён":L"Status changed";
+    case ACTIVITY_FIELD:return g_russian?L"Задача изменена":L"Task edited";
     case ACTIVITY_UNASSIGNED:return g_russian?L"С вас снята задача":L"Task unassigned from you";
     case ACTIVITY_TRANSFERRED:return g_russian?L"Задача переназначена":L"Task reassigned";
     case ACTIVITY_RETURNED:return g_russian?L"Вам снова назначена задача":L"Assigned to you again";
@@ -390,9 +391,9 @@ static void WidgetRowLabels(const WidgetFeedRow *row,wchar_t title[256],wchar_t 
     }
     int index=TaskByKey(entry->key);
     const wchar_t *summary=index>=0?g_tasks[index].summary:
-        entry->kind==ACTIVITY_STATUS||entry->kind==ACTIVITY_TRANSFERRED?NULL:entry->detail;
+        entry->kind==ACTIVITY_STATUS||entry->kind==ACTIVITY_FIELD||entry->kind==ACTIVITY_TRANSFERRED?NULL:entry->detail;
     swprintf(title,256,L"%ls%ls%.160ls",entry->key,summary&&*summary?L" · ":L"",summary?summary:L"");
-    const wchar_t *detail=entry->kind==ACTIVITY_STATUS&&entry->detail[0]?entry->detail:event;
+    const wchar_t *detail=(entry->kind==ACTIVITY_STATUS||entry->kind==ACTIVITY_FIELD)&&entry->detail[0]?entry->detail:event;
     if(row->count>1&&!row->folded)
         swprintf(description,320,g_russian?L"Уведомления · %u":L"Notifications · %u",row->count);
     else if(row->count>1)
@@ -495,6 +496,7 @@ static BOOL WidgetShouldExpandFeed(void)
 static void RefreshDesktopWidgetFeed(void)
 {
     ProjectWidgetActivity();
+    if(g_list)InvalidateRect(g_list,NULL,FALSE);
     RefreshWidgetHistoryRows();
     if(!g_desktop_widget)return;
     RefreshWidgetUnread();

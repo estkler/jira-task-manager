@@ -9,6 +9,7 @@ static BOOL WINAPI WeekInputFixture(PLASTINPUTINFO input)
 #include "timer_row_input_test.c"
 #undef main
 static void week_click(int id){SendDlgItemMessageW(g_week_window,id,BM_CLICK,0,0);}
+static void week_period(int period){menu_result=period-SUMMARY_WEEK+1;week_click(WEEK_PERIOD);menu_result=0;assert(g_week.period==period);}
 static void week_pick(int offset){menu_result=offset+1;week_click(WEEK_DATES);menu_result=0;}
 static ULONGLONG local_noon(SYSTEMTIME dt)
 {
@@ -39,6 +40,8 @@ static void check_completion_date(void)
     g_russian=TRUE;
     WeekShare(1,10000,duration);assert(!wcscmp(duration,L"<0,1%"));
     WeekShare(1,2,duration);assert(!wcscmp(duration,L"50%"));
+    WeekShare(36,47,duration);assert(!wcscmp(duration,L"76,6%"));
+    WeekShare(11,47,duration);assert(!wcscmp(duration,L"23,4%"));
     WeekShare(0,0,duration);assert(!wcscmp(duration,L"0%"));
     WeekShare(9999,10000,duration);assert(!wcscmp(duration,L">99,9%"));
 }
@@ -60,6 +63,36 @@ static void check_history_order(void)
     assert(g_week.rows[1].ms==900000&&!wcscmp(g_week.rows[1].key,L"ART-20"));
     g_tasks[0].snapshot_index=0;assert(!WeekHistory(0));
     WeekClearHistory();g_snapshot.items=NULL;g_snapshot.count=0;RefreshWeek();
+}
+static void check_breakdown(HWND w)
+{
+    TaskItem *saved=g_tasks;int count=g_task_count;
+    JiraItem *items=calloc(47,sizeof(*items));assert(items);
+    TaskItem tasks[47];JiraReporter who[47];
+    for(int i=0;i<47;i++){
+        tasks[i]=saved[1];tasks[i].snapshot_index=i;
+        swprintf(items[i].key,80,L"ART-%d",200+i);tasks[i].key=items[i].key;
+        int group=i<31?1:i<41?2:i<46?3:4;
+        swprintf(who[i].id,258,L"k:%d",group);
+        swprintf(who[i].display,256,L"Reporter %d",group);
+    }
+    g_task_count=g_snapshot.count=47;g_tasks=tasks;g_snapshot.reporters=who;g_snapshot.items=items;
+    SetWindowPos(w,NULL,0,0,Wk(900),Wk(590),SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);
+    RefreshWeek();
+    HWND list=g_week.panels[PANEL_REPORTERS].list;RECT area,row;GetClientRect(list,&area);
+    assert(g_week.panels[PANEL_REPORTERS].count==4&&SendMessageW(list,LB_GETCOUNT,0,0)==4);
+    assert(g_week.panels[PANEL_REPORTERS].rows[0].count==31&&g_week.panels[PANEL_REPORTERS].rows[1].count==10&&g_week.panels[PANEL_REPORTERS].rows[2].count==5&&g_week.panels[PANEL_REPORTERS].rows[3].count==1);
+    assert(SendMessageW(list,LB_GETITEMRECT,3,(LPARAM)&row)!=LB_ERR&&row.bottom<=area.bottom);
+    assert(row.bottom-row.top<=Wk(23));
+    for(int i=0;i<47;i++)swprintf(who[i].id,258,L"k:%d",i);
+    RefreshWeek();assert(g_week.panels[PANEL_REPORTERS].count==47);
+    WeekListWheel(list,47,&g_week.panels[PANEL_REPORTERS].wheel,-WHEEL_DELTA,3);
+    assert(SendMessageW(list,LB_GETTOPINDEX,0,0)>0);
+    WeekPanel *apps=&g_week.panels[PANEL_APPS];
+    assert(apps->count==1&&apps->rows[0].count==47&&!wcscmp(apps->rows[0].label,L"Нет данных Components"));
+    assert(SendMessageW(apps->list,LB_GETTOPINDEX,0,0)==0);
+    g_tasks=saved;g_task_count=count;g_snapshot.items=NULL;g_snapshot.reporters=NULL;g_snapshot.count=0;
+    free(items);RefreshWeek();
 }
 static void check_week_scroll(HWND w)
 {
@@ -92,6 +125,15 @@ static void check_week_scroll(HWND w)
     assert(g_week.count==1&&!wcscmp(g_week.rows[0].key,L"ART-0235")&&!SendMessageW(list,LB_GETTOPINDEX,0,0));
     SetWindowTextW(g_week.search,L"Not found");assert(!g_week.count&&!IsWindowEnabled(GetDlgItem(w,WEEK_COPY)));
     WeekCancel();assert(g_week.count==300&&g_week_window==w);
+    week_click(WEEK_REPORTERS);WeekToggleGroup(1);
+    assert(WeekVisibleCount()==302);
+    WeekWheel(-WHEEL_DELTA,3);assert(SendMessageW(list,LB_GETTOPINDEX,0,0)==5);
+    WeekCancel();assert(WeekVisibleCount()==1&&!SendMessageW(list,LB_GETTOPINDEX,0,0));
+    week_click(WEEK_TASKS);week_click(WEEK_SUM);week_click(YEAR_JAN+9);
+    assert(g_week.month==10&&WeekMonthValue(10)==300&&!IsWindowVisible(list));
+    assert(IsWindowVisible(g_week.panels[PANEL_REPORTERS].list)&&IsWindowVisible(g_week.panels[PANEL_APPS].list));
+    week_click(YEAR_JAN+9);assert(!g_week.month&&!IsWindowVisible(list));
+    week_click(WEEK_ISSUES);
     ShowWindow(w,SW_HIDE);
     free(g_tasks);g_tasks=saved;g_task_count=count;RefreshWeek();
 }
@@ -100,12 +142,19 @@ int main(void)
     check_completion_date();
     WeekView rates={.first=PlanIso(L"2024-01-03"),.last=PlanIso(L"2024-04-04"),.today=PlanIso(L"2024-04-02")};
     WeekRateBounds(&rates);
+    int daily[366][2]={0};
+    daily[30][0]=daily[59][0]=daily[91][0]=1;
+    rates.annual.start_month=1;WeekRatesFromHistory(&rates.annual,daily);
     assert(rates.annual.weekly.periods==13&&rates.annual.weekly.from==PlanIso(L"2024-01-01")&&rates.annual.weekly.until==PlanIso(L"2024-04-01"));
     assert(rates.annual.monthly.periods==3&&rates.annual.monthly.from==PlanIso(L"2024-01-01")&&rates.annual.monthly.until==PlanIso(L"2024-04-01"));
-    WeekRateAdd(&rates.annual.monthly,PlanIso(L"2024-01-31"),FALSE);WeekRateAdd(&rates.annual.monthly,PlanIso(L"2024-02-29"),FALSE);
-    WeekRateAdd(&rates.annual.monthly,PlanIso(L"2024-04-01"),FALSE);
     wchar_t avg[32];WeekRateText(rates.annual.monthly,avg);assert(!wcscmp(avg,L"0,7"));
-    rates.today=PlanIso(L"2024-01-05");WeekRateBounds(&rates);assert(!rates.annual.weekly.periods&&!rates.annual.monthly.periods);
+    rates.annual.start_month=2;daily[31][1]=1;WeekRatesFromHistory(&rates.annual,daily);
+    assert(rates.annual.monthly.periods==2&&rates.annual.monthly.completed==1&&rates.annual.monthly.canceled==1);
+    assert(rates.annual.weekly.from==PlanIso(L"2024-02-05")&&!rates.annual.weekly.canceled);
+    rates.today=PlanIso(L"2024-02-29");WeekRateBounds(&rates);
+    assert(rates.annual.prior_last==PlanIso(L"2023-02-28"));
+    rates.today=PlanIso(L"2024-01-05");WeekRateBounds(&rates);
+    rates.annual.start_month=1;WeekRatesFromHistory(&rates.annual,daily);assert(!rates.annual.weekly.periods&&!rates.annual.monthly.periods);
     WeekView test={.period=SUMMARY_MONTH};
     SummaryDates(&test,PlanDate(PlanIso(L"2028-02-29")));
     assert(test.first==PlanIso(L"2028-02-01")&&test.last==PlanIso(L"2028-02-29"));
@@ -181,43 +230,194 @@ int main(void)
     cls.lpszClassName=L"Tasklet.Week";cls.lpfnWndProc=WeekProc;RegisterClassW(&cls);
     HWND w=CreateWindowW(cls.lpszClassName,L"",WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,30000,30000,750,460,NULL,NULL,g_instance,NULL);
     assert(w&&w==g_week_window&&g_week.overview&&g_week.annual.done==2&&g_week.annual.canceled==1);
+    RECT desktop={-1920,40,0,1080},initial=WeekInitialBounds(desktop,144);
+    assert(initial.right-initial.left==1278&&initial.bottom-initial.top==951);
+    assert(initial.left-desktop.left==desktop.right-initial.right);
+    assert(abs((initial.top-desktop.top)-(desktop.bottom-initial.bottom))<=1);
+    RECT small={20,0,1044,720},limited_bounds=WeekInitialBounds(small,144);
+    assert(EqualRect(&small,&limited_bounds));
+    int dpi=GetDpiForWindow(w);
+    RECT large=WeekInitialBounds((RECT){0,0,4096,4096},dpi);
+    SetWindowPos(w,NULL,0,0,large.right-large.left,large.bottom-large.top,SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);
+    RECT overview;GetClientRect(w,&overview);
+    RECT chart=YearChart(overview);
+    assert(chart.bottom-chart.top>=Wk(210));
+    SetWindowPos(w,NULL,0,0,750,460,SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);
+    assert(g_week.metric==WEEK_METRIC_BOTH&&WeekMonthValue(10)==3&&!YearCanPick());
+    wchar_t total_label[32];GetDlgItemTextW(w,YEAR_BOTH,total_label,32);assert(!wcscmp(total_label,L"Всего"));
     assert(g_week.annual.start_month==10&&!g_week.peak&&!g_week.low);
     assert(IsWindowEnabled(GetDlgItem(w,YEAR_JAN+9))&&!IsWindowEnabled(GetDlgItem(w,YEAR_JAN+8)));
+    assert(!g_week.annual.monthly.periods&&g_week.annual.weekly.periods==3);
+    assert(!g_week.annual.has_prior);
+    assert(wcsstr(YearMonthTip(10),L"Всего 3")&&wcsstr(YearMonthTip(10),L"Done 2 · Canceled 1"));
+    check_breakdown(w);
     week_click(WEEK_ISSUES);
-    assert(w&&w==g_week_window&&g_week.mode==STAT_CLOSED&&g_week.count==2&&g_week.done==2);
+    assert(w&&w==g_week_window&&g_week.mode==STAT_PAIR&&g_week.count==2&&g_week.done==2);
     JiraItem fixtureItems[4]={{.key=L"ART-11"},{.key=L"ART-10"},{.key=L"ART-13"},{.key=L"ART-14"}};
     JiraReporter reporters[]={{L"Alex Reporter",L"k:1"},{L"Other Name",L"k:2"},{L"Alex Reporter",L"k:3"},{L"Alex Reporter",L"k:1"}};
     g_snapshot.items=fixtureItems;g_snapshot.reporters=reporters;g_snapshot.count=4;
     tasks[1].snapshot_index=0;tasks[0].snapshot_index=1;tasks[3].snapshot_index=2;tasks[4].snapshot_index=3;
-    week_click(WEEK_SUM);assert(g_week.leaders[0].count==2);
+    week_click(WEEK_SUM);assert(g_week.panels[PANEL_REPORTERS].rows[0].count==2);
+    wchar_t *components[]={L"Game A\0Game B\0game a\0",L"Ignored\0",L"",L"Game B\0"};
+    g_snapshot.components=components;
+    RefreshWeek();
+    WeekPanel *apps=&g_week.panels[PANEL_APPS];
+    assert(apps->count==3&&apps->rows[0].count==2&&!wcscmp(apps->rows[0].label,L"Game B"));
+    assert(apps->rows[1].count==1&&apps->rows[2].count==1);
+    week_click(YEAR_JAN+9);week_click(YEAR_CANCELED);
+    assert(apps->count==1&&!wcscmp(apps->rows[0].label,L"Без приложения"));
+    week_click(YEAR_DONE);assert(apps->count==2&&apps->rows[0].count==2);
+    week_click(YEAR_BOTH);week_click(YEAR_SHOW);week_click(WEEK_APPS);
+    assert(WeekGroups()&&g_week.count==3&&g_week.task_count==3&&g_week.rows[0].completed==2);
+    WeekToggleGroup(1);assert(WeekVisibleCount()==6&&!WeekVisibleRow(1)&&!wcscmp(WeekVisibleRow(2)->key,L"ART-11"));
+    assert(!wcscmp(WeekVisibleRow(3)->key,L"ART-14"));
+    RefreshWeek();assert(g_week.expanded==1);
+    wchar_t *byApp=WeekReport();assert(byApp&&wcsstr(byApp,L"По приложениям")&&wcsstr(byApp,L"Game B · Done 2")&&wcsstr(byApp,L"66,7%"));free(byApp);
+    week_click(WEEK_REPORTERS);assert(!g_week.expanded&&g_week.count==2);
+    week_click(WEEK_SUM);
+    week_click(YEAR_BOTH);
+    components[0]=L"Game A\0Other\0other\0";components[3]=L"Other Game\0";
+    RefreshWeek();
+    int other=-1;
+    for(int i=0;i<apps->count;i++)if(!wcscmp(apps->rows[i].label,L"Other"))other=i;
+    assert(other>=0);
+    RECT gameRow;assert(SendMessageW(apps->list,LB_GETITEMRECT,other,(LPARAM)&gameRow)!=LB_ERR);
+    LPARAM point=MAKELPARAM(Wk(10),gameRow.top+2);
+    SendMessageW(apps->list,WM_MOUSEMOVE,0,point);
+    assert(apps->hot==other);
+    SendMessageW(apps->list,WM_LBUTTONDOWN,MK_LBUTTON,point);
+    assert(g_week.overview&&apps->pressed==other);
+    SendMessageW(apps->list,WM_LBUTTONUP,0,MAKELPARAM(-10,-10));
+    assert(g_week.overview&&apps->pressed<0);
+    SendMessageW(apps->list,WM_LBUTTONDOWN,MK_LBUTTON,point);
+    SendMessageW(apps->list,WM_LBUTTONUP,0,point);
+    assert(!g_week.overview&&g_week.grouping==WEEK_APPS&&g_week.period==SUMMARY_MONTH&&g_week.count==4);
+    assert(!g_week.query[0]&&g_week.expanded&&!wcscmp(g_week.rows[g_week.expanded-1].group.id,L"Other"));
+    assert(g_week.task_count==3&&WeekVisibleCount()==6&&SendMessageW(g_week.list,LB_GETCURSEL,0,0)==g_week.expanded-1);
+    assert(!wcscmp(WeekVisibleRow(g_week.expanded+1)->key,L"ART-11"));
+    WeekTipRow(g_week.expanded+1);assert(wcsstr(WeekRowTip(),L"Приложение · Game A, Other"));
+    WeekGrid cols=WeekIssueColumns((RECT){0,0,Wk(600),0});
+    assert(cols.game==cols.reporter&&cols.reporter<cols.created&&cols.game>cols.title+Wk(64)&&cols.created<cols.value&&cols.value<cols.status);
+    week_click(WEEK_SUM);
+    WeekPanel *authors=&g_week.panels[PANEL_REPORTERS];
+    assert(authors->count==2&&!wcscmp(authors->rows[1].id,L"k:3"));
+    /* Two different reporters have the same display name. */
+    SendMessageW(authors->list,LB_SETCARETINDEX,1,FALSE);
+    SendMessageW(authors->list,WM_KEYDOWN,VK_RETURN,0);
+    assert(g_week.grouping==WEEK_REPORTERS&&g_week.expanded&&!wcscmp(g_week.rows[g_week.expanded-1].group.id,L"k:3"));
+    assert(!wcscmp(WeekVisibleRow(g_week.expanded+1)->key,L"ART-13"));
+    cols=WeekIssueColumns((RECT){0,0,Wk(600),0});
+    assert(cols.game<cols.reporter&&cols.reporter==cols.created&&cols.created<cols.value);
+    week_click(WEEK_TASKS);
+    wchar_t *gameReport=WeekReport();assert(gameReport&&wcsstr(gameReport,L"Приложение Game A, Other"));free(gameReport);
+    SetWindowTextW(g_week.search,L"otHe");assert(g_week.count==2);
+    WeekCancel();assert(g_week.count==3);
+    RECT gridClient;GetClientRect(g_week.list,&gridClient);OffsetRect(&gridClient,Wk(14),0);
+    WeekGrid sortable=WeekColumns(gridClient);
+    for(int col=0;col<WSORT_COUNT;col++){
+        RECT header=WeekSortRect(sortable,col,Wk(WEEK_LIST_TOP-24),Wk(WEEK_LIST_TOP));
+        if(header.left==header.right)continue;
+        POINT click={(header.left+header.right)/2,header.top+3};
+        assert(WeekSortHit(click)==col);
+        for(int pass=0;pass<2;pass++){
+            SendMessageW(w,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(click.x,click.y));
+            assert(g_week.sort_column==col&&g_week.count==3);
+            assert(g_week.ascending==(pass?(col==WSORT_FINISHED||col==WSORT_CREATED):(col!=WSORT_FINISHED&&col!=WSORT_CREATED)));
+            for(int j=1;j<3;j++)assert(WeekOrder(g_week.rows+j-1,g_week.rows+j)<=0);
+            if(col==WSORT_KEY)assert(!wcscmp(g_week.rows[0].key,pass?L"ART-14":L"ART-11"));
+        }
+    }
+    SendMessageW(w,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(sortable.value+3,Wk(WEEK_LIST_TOP-10)));
+    assert(g_week.sort_column==WSORT_FINISHED&&!g_week.ascending);
+    for(int width=575;width<=1200;width+=25){
+        WeekGrid grid=WeekColumns((RECT){0,0,Wk(width),0});
+        assert(grid.game-grid.title>=Wk(72)&&grid.reporter-grid.game>=Wk(76)&&grid.created>grid.reporter);
+        assert(grid.created<=grid.value&&grid.value<grid.status&&grid.status<grid.end);
+    }
+    week_click(WEEK_SUM);week_click(YEAR_RESET);g_snapshot.components=NULL;
+    ULONGLONG original=tasks[4].resolved_utc;
+    tasks[4].resolved_utc=local_noon(PlanDate(PlanIso(L"2024-12-31")));RefreshWeek();
+    assert(YearCanPick()&&g_week.first_year==2024&&g_week.annual.done==1);
+    week_click(YEAR_JAN+9);menu_result=3;week_click(YEAR_PICK);menu_result=0;
+    assert(g_week.annual.year==2024&&!g_week.month&&g_week.annual.done==1&&!g_week.annual.canceled);
+    assert(g_week.annual.monthly.periods==1&&g_week.annual.monthly.completed==1&&g_week.annual.weekly.periods==4);
+    assert(g_week.peak==12&&g_week.low==12&&YearHasMonth(12)&&!wcsstr(YearMonthTip(12),L"ещё идёт"));
+    assert(g_week.panels[PANEL_REPORTERS].rows[0].count==1&&!wcscmp(g_week.panels[PANEL_REPORTERS].rows[0].id,L"k:1"));
+    week_click(YEAR_DEC);
+    assert(g_week.overview&&WeekMonthValue(12)==1&&apps->count==1);
+    week_click(YEAR_CANCELED);assert(!g_week.count&&!(GetWindowLongW(g_week.list,GWL_STYLE)&WS_VISIBLE));
+    week_click(YEAR_BOTH);week_click(YEAR_SHOW);
+    assert(g_week.count==1&&g_week.first==PlanIso(L"2024-12-01")&&g_week.last==PlanIso(L"2024-12-31"));
+    week_click(WEEK_SUM);week_click(YEAR_RESET);week_click(YEAR_SHOW);
+    assert(g_week.count==1&&g_week.first==PlanIso(L"2024-01-01")&&g_week.last==PlanIso(L"2024-12-31"));
+    wchar_t *past_report=WeekReport();assert(past_report&&wcsstr(past_report,L"Итоги за 2024 год")&&wcsstr(past_report,L"ART-14"));free(past_report);
+    week_click(WEEK_SUM);menu_result=2;week_click(YEAR_PICK);menu_result=0;
+    assert(g_week.annual.year==2025&&YearHasMonth(1)&&YearHasMonth(12)&&!g_week.annual.done&&!g_week.annual.canceled);
+    assert(g_week.annual.prior_total==1&&g_week.annual.has_prior&&g_week.annual.monthly.periods==12);
+    assert(!YearCompare()); /* ART-15 has no closing date yet. */
+    tasks[5].resolved_utc=tasks[1].resolved_utc;RefreshWeek();
+    assert(YearCompare()&&wcsstr(YearRateTip(),L"0 − 1 = -1"));
+    assert(wcsstr(YearMonthTip(1),L"-1 к прошлому месяцу"));
+    tasks[5].resolved_utc=0;
+    menu_result=1;week_click(YEAR_PICK);menu_result=0;tasks[4].resolved_utc=original;RefreshWeek();
+    assert(!g_week.selected_year&&!YearCanPick()&&g_week.annual.year==2026);
     week_click(YEAR_CANCELED);
-    assert(g_week.leaders[0].count==1&&!wcscmp(g_week.leaders[0].person.id,L"k:3"));
-    week_click(YEAR_BOTH);week_click(YEAR_JAN+9);
-    assert(g_week.month==10&&WeekMonthValue(10)==3&&g_week.leaders[1].count==1);
+    assert(g_week.panels[PANEL_REPORTERS].rows[0].count==1&&!wcscmp(g_week.panels[PANEL_REPORTERS].rows[0].id,L"k:3"));
+    week_click(YEAR_BOTH);
+    RECT before,after,summaryArea;GetClientRect(w,&summaryArea);
+    int split=YearSplit(summaryArea);
+    GetWindowRect(GetDlgItem(w,YEAR_JAN+9),&before);
+    week_click(YEAR_JAN+9);
+    GetWindowRect(GetDlgItem(w,YEAR_JAN+9),&after);
+    assert(EqualRect(&before,&after)&&split==YearSplit(summaryArea));
+    assert(g_week.month==10&&WeekMonthValue(10)==3&&g_week.panels[PANEL_REPORTERS].rows[1].count==1);
+    assert(g_week.overview&&!g_week.count&&!(GetWindowLongW(g_week.list,GWL_STYLE)&WS_VISIBLE));
+    week_click(YEAR_DONE);assert(WeekMonthValue(10)==2&&apps->rows[0].count==2);
+    week_click(YEAR_CANCELED);assert(WeekMonthValue(10)==1&&apps->rows[0].count==1);
+    week_click(YEAR_BOTH);WeekCancel();assert(g_week.overview&&!g_week.month&&!g_week.count);
+    week_click(YEAR_JAN+9);
     week_click(YEAR_SHOW);
     assert(!g_week.overview&&g_week.mode==STAT_PAIR&&g_week.period==SUMMARY_MONTH&&g_week.count==3);
+    WeekEntry oldEntry=g_clock.entries[2];
+    g_clock.entries[2]=(WeekEntry){today-2,900000,L"ART-11",L"Final renders"};
+    WeekTipRow(0);assert(wcsstr(WeekRowTip(),L"Первая запись на этом ПК · 27.10.2026"));
+    g_clock.entries[2]=oldEntry;
     week_click(WEEK_SUM);week_click(YEAR_RESET);week_click(YEAR_DONE);week_click(WEEK_ISSUES);
-    menu_result=STAT_CLOSED+1;week_click(WEEK_STATUS);menu_result=0;
-    week_click(SUMMARY_WEEK);
+    menu_result=STAT_PAIR+1;week_click(WEEK_STATUS);menu_result=0;
+    week_period(SUMMARY_WEEK);
     week_click(WEEK_REPORTERS);
     assert(WeekGroups()&&g_week.count==2&&g_week.completed==1&&g_week.canceled==1);
     assert(g_week.rows[0].completed==1&&g_week.rows[1].canceled==1);
-    week_click(SUMMARY_YEAR);
+    week_period(SUMMARY_YEAR);
     assert(g_week.count==2&&g_week.task_count==3&&g_week.rows[0].completed==2);
     wchar_t *grouped=WeekReport();assert(grouped&&wcsstr(grouped,L"Alex Reporter · Done 2 · Canceled 0")&&!wcsstr(grouped,L"ART-11"));free(grouped);
     SendMessageW(g_week.list,WM_MOUSEMOVE,0,MAKELPARAM(Wk(55),Wk(10)));
     assert(wcsstr(WeekRowTip(),L"Доля Done 100% (2 из 2)"));
     SendMessageW(g_week.list,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(Wk(55),Wk(10)));
-    assert(!WeekGroups()&&g_week.drilled&&g_week.count==2&&!wcscmp(g_week.rows[0].key,L"ART-11")&&!wcscmp(g_week.rows[1].key,L"ART-14"));
-    WeekCancel();assert(WeekGroups()&&!g_week.drilled);
+    assert(WeekGroups()&&g_week.expanded==1&&g_week.count==2&&WeekVisibleCount()==5);
+    assert(!wcscmp(WeekVisibleRow(2)->key,L"ART-11")&&!wcscmp(WeekVisibleRow(3)->key,L"ART-14"));
+    assert(WeekVisibleRow(4)->rank==2&&!WeekVisibleRow(5)&&SendMessageW(g_week.list,LB_GETCOUNT,0,0)==5);
+    grouped=WeekReport();assert(grouped&&wcsstr(grouped,L"2. Alex Reporter")&&!wcsstr(grouped,L"ART-11"));free(grouped);
+    SendMessageW(g_week.list,WM_LBUTTONDBLCLK,MK_LBUTTON,MAKELPARAM(Wk(55),Wk(10)));
+    assert(g_week.expanded==1);
+    SendMessageW(g_week.list,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(Wk(320),Wk(10)));
+    assert(!g_week.expanded&&WeekVisibleCount()==2);
+    SendMessageW(g_week.list,WM_KEYDOWN,VK_RIGHT,0);assert(g_week.expanded==1);
+    SendMessageW(g_week.list,WM_KEYDOWN,VK_DOWN,0);assert(SendMessageW(g_week.list,LB_GETCURSEL,0,0)==2);
+    SendMessageW(g_week.list,WM_KEYDOWN,VK_UP,0);assert(!SendMessageW(g_week.list,LB_GETCURSEL,0,0));
+    SendMessageW(g_week.list,LB_SETCURSEL,4,0);WeekOpenIssue();
+    assert(g_week.expanded==2&&WeekVisibleCount()==4&&!wcscmp(WeekVisibleRow(3)->key,L"ART-13"));
+    RefreshWeek();assert(g_week.expanded==2&&WeekVisibleRow(3)->canceled);
+    WeekCancel();assert(WeekGroups()&&!g_week.expanded);
     menu_result=STAT_ALL+1;week_click(WEEK_STATUS);menu_result=0;
     assert(g_week.other==2&&g_week.count==4&&!g_week.rows[3].reporter.id[0]);
+    WeekToggleGroup(4);assert(g_week.expanded==4&&WeekVisibleCount()==6&&!wcscmp(WeekVisibleRow(5)->key,L"ART-16"));
     menu_result=STAT_CANCELED+1;week_click(WEEK_STATUS);menu_result=0;
-    assert(g_week.count==1&&g_week.canceled==1&&!g_week.completed&&g_week.annual.done==2);
+    assert(!g_week.expanded&&g_week.count==1&&g_week.canceled==1&&!g_week.completed&&g_week.annual.done==2);
     grouped=WeekReport();assert(grouped&&wcsstr(grouped,L"Доля Canceled 100% (1 из 1)"));free(grouped);
-    menu_result=STAT_CLOSED+1;week_click(WEEK_STATUS);menu_result=0;
+    menu_result=STAT_PAIR+1;week_click(WEEK_STATUS);menu_result=0;
     reporters[2]=reporters[0];
-    week_click(SUMMARY_WEEK);
+    week_period(SUMMARY_WEEK);
     assert(g_week.count==1&&g_week.rows[0].completed==1&&g_week.rows[0].canceled==1);
     SetWindowTextW(g_week.search,L"final");
     assert(g_week.count==1&&!g_week.rows[0].canceled&&g_week.annual.canceled==1);
@@ -232,7 +432,7 @@ int main(void)
     g_snapshot.items=NULL;g_snapshot.reporters=NULL;g_snapshot.count=0;
     week_click(IDC_CLEAR_SEARCH);
     week_click(WEEK_TIME);assert(g_week.mode==STAT_ALL&&g_week.count==2);
-    week_click(WEEK_ISSUES);assert(g_week.mode==STAT_CLOSED&&g_week.count==2);
+    week_click(WEEK_ISSUES);assert(g_week.mode==STAT_PAIR&&g_week.count==2);
     menu_result=STAT_ALL+1;week_click(WEEK_STATUS);menu_result=0;
     assert(g_week.count==4&&g_week.done==2&&g_week.annual.canceled==1&&g_week.unknown==1);
     assert(WeekMetricIncomplete(WEEK_METRIC_DONE)&&!WeekMetricIncomplete(WEEK_METRIC_CANCELED)&&WeekMetricIncomplete(WEEK_METRIC_BOTH));
@@ -240,7 +440,7 @@ int main(void)
     tasks[5].status=3;RefreshWeek();
     assert(!WeekMetricIncomplete(WEEK_METRIC_DONE)&&WeekMetricIncomplete(WEEK_METRIC_CANCELED)&&WeekMetricIncomplete(WEEK_METRIC_BOTH));
     wchar_t *partial=WeekReport();
-    assert(partial&&wcsstr(partial,L"Done 2 · в среднем за неделю <0,1")&&wcsstr(partial,L"Canceled 1 · в среднем за неделю —"));
+    assert(partial&&wcsstr(partial,L"Done 2 · в среднем за неделю 0,3")&&wcsstr(partial,L"Canceled 1 · в среднем за неделю —"));
     free(partial);tasks[5].status=2;RefreshWeek();
     wchar_t *text=WeekReport();assert(text&&wcsstr(text,L"ART-11")&&wcsstr(text,L"In Review")&&!wcsstr(text,L"ART-12")&&wcsstr(text,L"ART-13"));free(text);
     assert(g_week.rows[0].created==today-14&&g_week.rows[0].day==today&&!g_week.rows[2].day);
@@ -261,8 +461,9 @@ int main(void)
     menu_result=STAT_CANCELED+1;week_click(WEEK_STATUS);assert(g_week.count==1&&g_week.annual.canceled==1);
     assert(!memcmp(&year,&g_week.annual,sizeof(year))&&WeekCanceled(tasks+3)&&!wcscmp(g_week.rows[0].key,L"ART-13"));
     menu_result=STAT_DONE+1;week_click(WEEK_STATUS);assert(g_week.count==1&&g_week.annual.canceled==1);
-    menu_result=STAT_NO_CANCEL+1;week_click(WEEK_STATUS);assert(g_week.count==3&&g_week.annual.canceled==1);
-    menu_result=STAT_CLOSED+1;week_click(WEEK_STATUS);assert(g_week.count==2&&g_week.annual.canceled==1);
+    assert(STAT_MODES==4&&!wcscmp(WeekModeLabel(STAT_DONE),L"Done")&&!wcscmp(WeekModeLabel(STAT_CANCELED),L"Canceled"));
+    assert(!wcscmp(WeekModeLabel(STAT_PAIR),L"Done + Canceled")&&!wcscmp(WeekModeLabel(STAT_ALL),L"Все статусы"));
+    menu_result=STAT_PAIR+1;week_click(WEEK_STATUS);assert(g_week.count==2&&g_week.annual.canceled==1);
     for(int theme=0;theme<2;theme++){
         g_dark=theme;RefreshWeek();
         COLORREF fill,ink;StatusColors(tasks[3].status,&fill,&ink);
@@ -274,12 +475,12 @@ int main(void)
     menu_result=STAT_ALL+1;week_click(WEEK_STATUS);
     week_pick(1);assert(g_week.count==1&&!wcscmp(g_week.rows[0].key,L"ART-14"));
     week_pick(0);
-    week_click(SUMMARY_MONTH);assert(g_week.done==3&&g_week.count==5);
+    week_period(SUMMARY_MONTH);assert(g_week.done==3&&g_week.count==5);
     assert(WeekSavedPeriod()==SUMMARY_MONTH);
     assert(g_week.first==PlanIso(L"2026-10-01")&&g_week.last==PlanIso(L"2026-10-31"));
-    week_click(SUMMARY_SIX);
+    week_period(SUMMARY_SIX);
     assert(g_week.first==PlanIso(L"2026-04-30")&&g_week.last==today);
-    week_click(SUMMARY_CUSTOM);
+    week_period(SUMMARY_CUSTOM);
     RECT from,to;
     GetWindowRect(GetDlgItem(w,WEEK_FROM),&from);GetWindowRect(GetDlgItem(w,WEEK_TO),&to);
     assert(from.top==to.top&&from.bottom==to.bottom&&from.right-from.left==to.right-to.left&&to.left-from.right==Wk(22));
@@ -295,7 +496,7 @@ int main(void)
     tasks[4].resolved_utc=local_noon(PlanDate(g_week.first));RefreshWeek();
     assert(g_week.done==3);
     text=WeekReport();assert(text&&wcsstr(text,L"Свой период")&&wcsstr(text,L"30.10.2025 – 29.10.2026"));free(text);
-    week_click(SUMMARY_YEAR);
+    week_period(SUMMARY_YEAR);
     assert(g_week.annual.weekly.periods>0&&!g_week.annual.weekly.completed&&g_week.annual.monthly.periods==9&&!g_week.annual.monthly.completed);
     tasks[5].resolved_utc=tasks[3].resolved_utc=local_noon(PlanDate(PlanIso(L"2026-03-20")));
     RefreshWeek();assert(g_week.annual.monthly.completed==1&&g_week.annual.weekly.completed==1&&g_week.annual.canceled==1);
@@ -304,16 +505,13 @@ int main(void)
     week_click(WEEK_SUM);
     assert(g_week.annual.start_month==1&&g_week.peak==3&&g_week.low==1);
     assert(WeekMonthValue(3)==1&&WeekMonthValue(10)==1&&WeekMonthValue(1)==0);
-    wchar_t extreme[128];
-    YearExtremeText(g_week.low,extreme);assert(wcsstr(extreme,L"8 месяцев · 0"));
     g_week.annual.months[4][0]=1;g_week.annual.months[9][0]=15;
-    WeekMonthExtremes();YearExtremeText(g_week.peak,extreme);
-    assert(!wcscmp(extreme,L"Мар, Май · 1")&&g_week.ceiling==15);
+    WeekMonthExtremes();assert(g_week.peak==3&&g_week.ceiling==15);
     week_click(YEAR_JAN+2);week_click(YEAR_BOTH);assert(WeekMonthValue(3)==2);
     week_click(YEAR_SHOW);
     assert(g_week.first==PlanIso(L"2026-03-01")&&g_week.last==PlanIso(L"2026-03-31"));
     assert(g_week.count==2&&g_week.canceled==1&&g_week.completed==1);
-    week_click(SUMMARY_YEAR);menu_result=STAT_ALL+1;week_click(WEEK_STATUS);menu_result=0;
+    week_period(SUMMARY_YEAR);menu_result=STAT_ALL+1;week_click(WEEK_STATUS);menu_result=0;
     week_click(WEEK_SUM);week_click(YEAR_DONE);week_click(YEAR_RESET);
     RECT client;GetClientRect(w,&client);
     RECT metric=WeekMetricRect(client,0);
@@ -323,6 +521,7 @@ int main(void)
     WeekYear actual_year=g_week.annual;
     int saved_today=g_week.today;
     g_week.today=PlanIso(L"2026-12-24");WeekRateBounds(&g_week);
+    g_week.annual.start_month=1;WeekRatesFromHistory(&g_week.annual,daily);
     g_week.annual.done=36;g_week.annual.canceled=11;
     g_week.annual.weekly.completed=34;g_week.annual.monthly.completed=32;
     g_week.annual.weekly.canceled=g_week.annual.monthly.canceled=11;
@@ -336,6 +535,7 @@ int main(void)
     hit.ti.lpszText=tip;
     SendMessageW(g_week.metrics_tip,TTM_GETTEXTW,_countof(tip),(LPARAM)&hit.ti);
     assert(wcsstr(tip,L"34 задачи ÷ 50 недель ≈ 0,7")&&wcsstr(tip,L"32 задачи ÷ 11 месяцев ≈ 2,9")&&wcsstr(tip,L"Done за 2026 год — 36"));
+    assert(wcsstr(tip,L"36 из 47 (76,6%)"));
     assert(wcsstr(tip,L"Полные недели · 05.01–20.12")&&wcsstr(tip,L"Полные месяцы · 01.01–30.11"));
     for(int row=1;row<WEEK_METRIC_ROWS;row++){
         hit.pt.x=WeekMetricRect(client,row).left+3;
@@ -343,9 +543,33 @@ int main(void)
         hit.ti.lpszText=tip;SendMessageW(g_week.metrics_tip,TTM_GETTEXTW,_countof(tip),(LPARAM)&hit.ti);
         assert(wcsstr(tip,row==1?L"Canceled за 2026 год — 11":L"Done + Canceled за 2026 год — 47"));
         assert(wcsstr(tip,row==1?L"11 задач ÷ 50 недель ≈ 0,2":L"45 задач ÷ 50 недель = 0,9"));
+        assert(wcsstr(tip,row==1?L"11 из 47 (23,4%)":L"Done (36) + Canceled (11) = 47"));
     }
+    RECT help=YearMethodRect(client);
+    assert(help.right==WeekMetricRect(client,WEEK_METRIC_BOTH).left);
+    hit.pt=(POINT){help.left+Wk(32),help.bottom-Wk(18)};
+    assert(SendMessageW(g_week.metrics_tip,TTM_HITTESTW,0,(LPARAM)&hit)&&hit.ti.uId==WEEK_METHOD_TIP);
+    hit.ti.lpszText=tip;SendMessageW(g_week.metrics_tip,TTM_GETTEXTW,_countof(tip),(LPARAM)&hit.ti);
+    assert(wcsstr(tip,L"01.01.2026 – 24.12.2026")&&wcsstr(tip,L"Done (36) + Canceled (11) = 47"));
+    assert(wcsstr(tip,L"Периоды без задач")&&wcsstr(tip,L"понедельника по воскресенье"));
+    g_russian=FALSE;assert(wcsstr(WeekMethodText(),L"Periods with no tasks")&&wcsstr(WeekMetricsText(WEEK_METRIC_DONE),L"36 of 47 (76.6%)"));
     g_russian=FALSE;assert(wcsstr(WeekMetricsText(WEEK_METRIC_DONE),L"34 tasks ÷ 50 weeks ≈ 0.7")&&wcsstr(WeekMetricsText(WEEK_METRIC_DONE),L"Full months · 01.01–30.11"));g_russian=TRUE;
+    g_week.annual.start_month=6;
+    memset(daily,0,sizeof(daily));daily[151][0]=32;daily[151][1]=11;daily[350][0]=4;
+    WeekRatesFromHistory(&g_week.annual,daily);
+    assert(g_week.annual.monthly.periods==6&&g_week.annual.monthly.completed==32);
+    assert(g_week.annual.weekly.periods==29&&g_week.annual.weekly.completed==36);
+    assert(YearHasMonth(12)&&!YearHasMonth(5)&&wcsstr(YearMonthTip(12),L"ещё идёт"));
+    assert(wcsstr(YearRateTip(),L"32 задачи ÷ 6 месяцев ≈ 5,3")&&wcsstr(WeekMethodText(),L"01.06.2026"));
+    hit.pt=(POINT){help.left+Wk(32),YearRateRect(client).top+Wk(5)};
+    assert(SendMessageW(g_week.metrics_tip,TTM_HITTESTW,0,(LPARAM)&hit)&&hit.ti.uId==WEEK_RATE_TIP);
+    hit.ti.lpszText=tip;SendMessageW(g_week.metrics_tip,TTM_GETTEXTW,_countof(tip),(LPARAM)&hit.ti);
+    assert(wcsstr(tip,L"32 задачи ÷ 6 месяцев ≈ 5,3"));
+    g_week.annual.start_month=13;WeekRatesFromHistory(&g_week.annual,daily);
+    assert(!g_week.annual.weekly.periods&&!g_week.annual.monthly.periods&&wcsstr(WeekMethodText(),L"Пока нет задач"));
     g_week.annual.monthly=(WeekRate){0};assert(wcsstr(WeekMetricsText(WEEK_METRIC_DONE),L"Ещё нет полных месяцев"));
+    g_week.annual.done=g_week.annual.canceled=0;
+    assert(wcsstr(WeekMetricsText(WEEK_METRIC_DONE),L"Нет задач")&&!wcsstr(WeekMetricsText(WEEK_METRIC_DONE),L"%"));
     g_week.today=saved_today;g_week.annual=actual_year;
     week_click(WEEK_ISSUES);
     tasks[5].resolved_utc=0;tasks[3].resolved_utc=local_noon(input_local);RefreshWeek();
@@ -377,10 +601,10 @@ int main(void)
     g_clock.entries[0].ms+=3000;SendMessageW(w,WM_TIMER,1,0);
     assert(g_week.total==11703000&&g_week.rows[0].ms==10803000);
     g_clock.entries[0].ms-=3000;WeekUpdateTime();
-    week_click(SUMMARY_WEEK);
-    week_click(WEEK_MON+3);assert(g_week.count==1&&g_week.total==7200000);
+    week_period(SUMMARY_WEEK);
+    menu_result=5;week_click(WEEK_DAY);menu_result=0;assert(g_week.count==1&&g_week.total==7200000);
     text=WeekReport();assert(wcsstr(text,L"100%")&&!wcsstr(text,L"ART-20"));free(text);
-    week_click(WEEK_ALL);assert(!GetDlgItem(w,7206)&&g_clock.slot>=0);
+    menu_result=1;week_click(WEEK_DAY);menu_result=0;assert(g_week.filter==-1&&!GetDlgItem(w,7206)&&g_clock.slot>=0);
     for(int i=0;i<4;i++){
         g_dark=i%2;g_russian=!g_dark;g_density=i/2;RefreshWeek();
         LayoutFooterControls(D(i%2?480:740),D(520));RECT plan,week,updated;
@@ -388,28 +612,49 @@ int main(void)
         assert(plan.right==week.left&&week.right<updated.left);
         SetWindowPos(w,NULL,0,0,MulDiv(i%2?640:760,GetDpiForWindow(w),96),MulDiv(400,GetDpiForWindow(w),96),SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);
         RECT a,b;GetWindowRect(GetDlgItem(w,WEEK_TIME),&a);GetWindowRect(GetDlgItem(w,WEEK_COPY),&b);
+        for(int tab=WEEK_SUM;tab<=WEEK_TIME;tab++){
+            HWND item=GetDlgItem(w,tab);RECT r;GetClientRect(item,&r);
+            wchar_t name[48];GetWindowTextW(item,name,48);
+            HDC dc=GetDC(item);assert(PlanTextWidth(dc,g_week.strong,name)<r.right);ReleaseDC(item,dc);
+        }
         assert(a.right<b.left);RECT mode;GetWindowRect(GetDlgItem(w,WEEK_STATUS),&mode);assert(a.right<mode.left&&mode.right<b.left);
         RECT edit;GetWindowRect(g_week.search,&edit);assert(edit.left>a.right&&edit.right<mode.left&&edit.right-edit.left>=Wk(72));
-        GetWindowRect(GetDlgItem(w,WEEK_SUN),&a);GetWindowRect(g_week.list,&b);assert(a.bottom<b.top);
+        GetWindowRect(GetDlgItem(w,WEEK_DAY),&a);GetWindowRect(g_week.list,&b);assert(a.bottom<b.top);
         assert(!GetDlgItem(w,7206));
         week_click(WEEK_ISSUES);
         for(int id=SUMMARY_WEEK;id<=SUMMARY_YEAR;id++){
-            HWND button=GetDlgItem(w,id);GetWindowRect(button,&b);
+            week_period(id);HWND button=GetDlgItem(w,WEEK_PERIOD);GetWindowRect(button,&b);
             wchar_t caption[48];GetWindowTextW(button,caption,48);
             HDC dc=GetDC(button);assert(PlanTextWidth(dc,g_week.strong,caption)<b.right-b.left);ReleaseDC(button,dc);
-            if(id!=SUMMARY_WEEK)assert(b.left>=a.right);
-            a=b;
+            assert(!wcscmp(caption,SummaryLabel(id)));
+            GetWindowRect(GetDlgItem(w,WEEK_APPS),&a);assert(a.right<b.left&&a.top==b.top);
+            RECT reporters;GetWindowRect(GetDlgItem(w,WEEK_REPORTERS),&reporters);
+            assert(reporters.right==a.left);
+            for(int tab=WEEK_TASKS;tab<=WEEK_APPS;tab++){
+                HWND item=GetDlgItem(w,tab);RECT r;GetClientRect(item,&r);
+                GetWindowTextW(item,caption,48);dc=GetDC(item);
+                assert(PlanTextWidth(dc,g_week.strong,caption)<=r.right);ReleaseDC(item,dc);
+            }
+            GetWindowRect(GetDlgItem(w,id==SUMMARY_CUSTOM?WEEK_FROM:WEEK_DATES),&a);assert(b.right<a.left&&a.top==b.top);
         }
+        week_period(SUMMARY_WEEK);
         week_click(WEEK_SUM);
         assert(!(GetWindowLongW(g_week.list,GWL_STYLE)&WS_VISIBLE));
         RECT area;GetClientRect(w,&area);
         RECT graph=YearChart(area);
         assert(graph.bottom>graph.top+Wk(110));
+        int divider=YearSplit(area);
+        week_click(YEAR_JAN+9);
+        RECT selected_graph=YearChart(area);
+        assert(g_week.month==10&&EqualRect(&graph,&selected_graph)&&divider==YearSplit(area));
+        week_click(YEAR_RESET);
         assert(GetWindowLongW(GetDlgItem(w,YEAR_JAN),GWL_STYLE)&WS_VISIBLE);
         HDC screen=GetDC(w),buf=CreateCompatibleDC(screen);
         HBITMAP image=CreateCompatibleBitmap(screen,area.right,area.bottom);
         HGDIOBJ prev=SelectObject(buf,image);WeekPaint(buf,area);
-        for(int id=YEAR_DONE;id<=YEAR_DEC;id++){
+        GetWindowRect(GetDlgItem(w,YEAR_BOTH),&a);GetWindowRect(GetDlgItem(w,YEAR_DONE),&b);assert(a.right==b.left);
+        GetWindowRect(GetDlgItem(w,YEAR_CANCELED),&a);assert(b.right==a.left);
+        for(int id=YEAR_PICK;id<=YEAR_DEC;id++){
             DRAWITEMSTRUCT d={.hwndItem=GetDlgItem(w,id),.hDC=buf,.CtlID=id};
             GetClientRect(d.hwndItem,&d.rcItem);WeekDraw(&d);
         }
@@ -424,10 +669,10 @@ int main(void)
     WeekScope(0);assert(!g_week.count);
     HANDLE f=CreateFileW(path,GENERIC_WRITE,0,NULL,TRUNCATE_EXISTING,0,NULL);assert(f!=INVALID_HANDLE_VALUE);CloseHandle(f);
     WeekScope(42);WeekTick(FALSE);assert(g_clock.unreadable&&g_clock.slot<0);
-    WeekScope(0);week_click(WEEK_ISSUES);week_click(SUMMARY_MONTH);DestroyWindow(w);
+    WeekScope(0);week_click(WEEK_ISSUES);week_period(SUMMARY_MONTH);DestroyWindow(w);
     w=CreateWindowW(cls.lpszClassName,L"",WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,30000,30000,750,460,NULL,NULL,g_instance,NULL);
     assert(w&&g_week.period==SUMMARY_MONTH&&!g_week.summary_back&&g_week.first==PlanIso(L"2026-10-01"));
-    week_click(WEEK_ISSUES);week_click(SUMMARY_CUSTOM);assert(g_week.first==PlanIso(L"2025-10-30")&&g_week.last==today);
+    week_click(WEEK_ISSUES);week_period(SUMMARY_CUSTOM);assert(g_week.first==PlanIso(L"2025-10-30")&&g_week.last==today);
     DestroyWindow(w);DestroyWindow(g_window);DeleteFileW(path);DeleteFileW(g_settings_path);
     puts("Weekly stats: assignment, dates, pause, offline, midnight, totals, report, DPI, account boundaries and protected storage passed");
 }

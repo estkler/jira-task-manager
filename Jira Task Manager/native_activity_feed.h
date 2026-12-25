@@ -6,7 +6,7 @@
 /* Jira refreshes supply events. The widget shows a recent slice of local history. */
 enum { ACTIVITY_RECENT_LIMIT=60, ACTIVITY_HISTORY_VERSION=2 };
 typedef enum ActivityKind { ACTIVITY_TASK=1, ACTIVITY_COMMENT, ACTIVITY_STATUS, ACTIVITY_UPDATE,
-    ACTIVITY_UNASSIGNED, ACTIVITY_TRANSFERRED, ACTIVITY_RETURNED } ActivityKind;
+    ACTIVITY_UNASSIGNED, ACTIVITY_TRANSFERRED, ACTIVITY_RETURNED, ACTIVITY_FIELD } ActivityKind;
 typedef struct ActivityEntry {
     ULONGLONG occurred, detected;
     ActivityKind kind;
@@ -86,7 +86,7 @@ static BOOL ActivityLoad(ActivityFeed *feed,const wchar_t *path)
     fclose(file);
     for(DWORD i=0;valid&&i<count;i++){
         ActivityEntry *entry=&feed->entries[i];
-        valid=entry->kind>=ACTIVITY_TASK&&entry->kind<=ACTIVITY_RETURNED&&
+        valid=entry->kind>=ACTIVITY_TASK&&entry->kind<=ACTIVITY_FIELD&&
             (!i||ActivityTime(&feed->entries[i-1])>=ActivityTime(entry));
         entry->key[_countof(entry->key)-1]=0;
         entry->detail[_countof(entry->detail)-1]=0;

@@ -53,6 +53,9 @@ static BOOL RefreshIndexPage(JiraConnection *c,JiraSnapshot *result,const char *
         JiraReporter *names=realloc(result->reporters,(size_t)(result->count+count)*sizeof(*names));
         if(!names)goto done;
         result->reporters=names;
+        wchar_t **components=realloc(result->components,(size_t)(result->count+count)*sizeof(*components));
+        if(!components)goto done;
+        result->components=components;
     }
     if(count&&result->plan_fields.start[0]&&result->plan_fields.end[0]){
         JiraPlanPeriod *periods=realloc(result->periods,(size_t)(result->count+count)*sizeof(*periods));
@@ -80,6 +83,7 @@ static BOOL RefreshIndexPage(JiraConnection *c,JiraSnapshot *result,const char *
             ReadPlanDate(&d,fields,result->plan_fields.start,period->start);
             ReadPlanDate(&d,fields,result->plan_fields.end,period->end);
         }
+        result->components[result->count]=ReadComponents(&d,fields);
         result->count++;at=d.tokens[at].next;
     }
     ok=TRUE;
@@ -103,7 +107,7 @@ static BOOL RefreshReporterSnapshot(JiraConnection *c,const JiraSnapshot *previo
     int offset=0,total=0,index_total=-1;
     const JiraItem **history=NULL;BOOL allow_history=TRUE;
     do{
-        wchar_t path[512];swprintf(path,512,L"/rest/api/2/search?jql=(assignee%%3DcurrentUser()%%20OR%%20reporter%%3DcurrentUser())%%20ORDER%%20BY%%20id%%20ASC&startAt=%d&maxResults=100&fields=updated,assignee,reporter,resolutiondate",offset);
+        wchar_t path[512];swprintf(path,512,L"/rest/api/2/search?jql=(assignee%%3DcurrentUser()%%20OR%%20reporter%%3DcurrentUser())%%20ORDER%%20BY%%20id%%20ASC&startAt=%d&maxResults=100&fields=updated,assignee,reporter,resolutiondate,components",offset);
         size_t base=wcslen(path);
         if(result.plan_fields.start[0]&&result.plan_fields.end[0])
             swprintf(path+base,_countof(path)-base,L",%hs,%hs",result.plan_fields.start,result.plan_fields.end);
@@ -118,22 +122,27 @@ static BOOL RefreshReporterSnapshot(JiraConnection *c,const JiraSnapshot *previo
         index_total=total;offset=result.count;
     }while(offset<total);
     /* Empty summary marks rows requiring details; membership always comes from this index. */
-    if(reuse&&c->track_assignments&&result.count)history=calloc(result.count,sizeof(*history));
+    if(reuse&&(c->track_assignments||c->change_mask)&&result.count)history=calloc(result.count,sizeof(*history));
     if(reuse)for(int i=0;i<result.count;i++)for(int j=0;j<previous->count;j++){
         JiraItem *item=&result.items[i];const JiraItem *cached=&previous->items[j];
         if(wcscmp(item->id,cached->id))continue;
         if(!wcscmp(item->key,cached->key)&&cached->updated[0]&&!wcscmp(item->updated,cached->updated)&&
            !(previous->dirty[j/8]&(1u<<(j%8)))){
             BOOL assigned=item->assigned_to_me,reported=item->reported_by_me;*item=*cached;item->assigned_to_me=assigned;item->reported_by_me=reported;
-        }else if(history&&item->assigned_to_me&&cached->assigned_to_me&&wcscmp(item->updated,cached->updated))
+        }else if(history&&wcscmp(item->updated,cached->updated)&&
+            ((item->assigned_to_me&&cached->assigned_to_me)||
+            (c->change_mask&&item->reported_by_me&&cached->reported_by_me)))
             history[i]=cached;
         break;
     }
     for(int next=0;next<result.count;){
-        AssignmentBatch batch={.result=&result};
+        AssignmentBatch batch={.result=&result,.track_assignments=c->track_assignments,.change_mask=c->change_mask};
         int indices[25],count=0;wchar_t ids[600]=L"";
         for(;next<result.count&&count<25;next++)if(!result.items[next].summary[0]){
-            if(allow_history&&history&&history[next])batch.prior[batch.count++]=history[next];
+            if(allow_history&&history&&history[next]){
+                batch.assigned[batch.count]=history[next]->assigned_to_me&&result.items[next].assigned_to_me;
+                batch.prior[batch.count++]=history[next];
+            }
             if(count)wcscat_s(ids,600,L", ");wcscat_s(ids,600,result.items[next].id);indices[count++]=next;
         }
         if(!count)continue;
@@ -190,6 +199,6 @@ BOOL JiraRefreshWithReporter(JiraConnection *c,const JiraSnapshot *previous,Jira
 BOOL JiraRefreshAfterRestart(JiraConnection *c,JiraSnapshot *baseline,JiraSnapshot *snapshot)
 {
     if(!baseline||baseline==snapshot||baseline->items||baseline->departures||baseline->assignments||
-       baseline->periods||baseline->resolved||baseline->reporters||baseline->count||baseline->refresh_cache)return FALSE;
+       baseline->periods||baseline->resolved||baseline->reporters||baseline->components||baseline->count||baseline->refresh_cache)return FALSE;
     return RefreshReporterSnapshot(c,NULL,snapshot,baseline);
 }

@@ -15,6 +15,45 @@ static WidgetFeedRow g_widget_rows[2*ACTIVITY_RECENT_LIMIT];
 static UINT g_widget_row_count,g_widget_projected_count;
 static BOOL g_widget_reveal_batch,g_widget_fit_batch;
 
+static BOOL TaskHasFieldAlert(const wchar_t *key)
+{
+    for(UINT i=0;i<g_widget_activity_count;i++){
+        UINT at=g_widget_activity_rows[i];
+        if(at>=g_activity_feed.count)continue;
+        const ActivityEntry *e=g_activity_feed.entries+at;
+        if(e->kind==ACTIVITY_FIELD&&e->unread&&!_wcsicmp(e->key,key))return TRUE;
+    }
+    return FALSE;
+}
+
+static BOOL RecordFieldChange(const JiraFieldChange *change,ULONGLONG detected,FieldAlerts *alerts)
+{
+    int category=change->category;
+    if(category<ALERT_DUE||category>=ALERT_COUNT||!AlertEnabled(&g_notifications,category))return FALSE;
+    ActivityEntry e={.detected=detected,.occurred=change->occurred,.kind=ACTIVITY_FIELD,.unread=!change->own};
+    wcscpy_s(e.key,80,change->key);wcscpy_s(e.reference,80,change->revision);
+    const wchar_t *label=AlertName(category,g_russian);
+    if(category==ALERT_PLAN)label=change->edge==1?(g_russian?L"Начало по плану":L"Planned start"):
+        (g_russian?L"Конец по плану":L"Planned end");
+    const wchar_t *from=change->before,*to=change->after;
+    if(*from||*to)
+        swprintf(e.detail,192,L"%ls · %ls → %ls",label,*from?from:L"—",*to?to:L"—");
+    else swprintf(e.detail,192,g_russian?L"Изменено поле «%ls»":L"Edited field “%ls”",label);
+    if(*change->author){
+        wcscat_s(e.detail,192,L" · ");wcsncat_s(e.detail,192,change->author,_TRUNCATE);
+    }
+    if(!ActivityInsert(&g_activity_feed,&e))return FALSE;
+    if(e.unread){
+        alerts->unread=TRUE;
+        int mode=AlertMode(g_notifications.rules,category);
+        if(mode){
+            if(!alerts->count||(mode==2&&!alerts->sound))alerts->first=e;
+            alerts->count++;alerts->sound|=mode==2;
+        }
+    }
+    return TRUE;
+}
+
 static void GroupWidgetActivity(void)
 {
     BOOL used[ACTIVITY_RECENT_LIMIT]={0};

@@ -110,6 +110,15 @@ int main(int argc,char **argv){
             assert(action.left==action_anchor.left&&action.right==action_anchor.right&&
                 "The update action stays aligned when longer statuses wrap");
             assert(IsWindowEnabled(SettingsItem(242))==!UpdateUiBusy());
+            BOOL offered=state==UPDATE_UI_AVAILABLE||state==UPDATE_UI_READY;
+            BOOL updating=offered||state==UPDATE_UI_DOWNLOADING||state==UPDATE_UI_APPLYING;
+            GetWindowTextW(SettingsItem(242),text,_countof(text));
+            assert(!wcscmp(text,updating?(ru?L"Обновить":L"Update"):(ru?L"Проверить":L"Check")));
+            int w,h;
+            DWORD *pixels=link_pixels(settings,242,UpdateUiBusy()?ODS_DISABLED:0,FALSE,&w,&h);
+            COLORREF border=offered?AccentColor():(dark?RGB(85,85,90):RGB(175,175,175));
+            assert((pixels[0]&0xffffff)==RGB(GetBValue(border),GetGValue(border),GetRValue(border)));
+            free(pixels);
         }
         u_state=UPDATE_UI_ERROR;wcscpy_s(u_reason,256,ru?L"Не удалось сохранить состояние. Обновление отменено.":L"Save notes and send or clear comment drafts before installing the update.");
         UpdateUiRender(settings);text_fits(235,TRUE);

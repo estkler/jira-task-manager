@@ -22,6 +22,7 @@ int main(void)
     g_instance=GetModuleHandleW(NULL);g_dpi=96;g_russian=TRUE;
     INITCOMMONCONTROLSEX common={sizeof(common),ICC_LISTVIEW_CLASSES|ICC_STANDARD_CLASSES};assert(InitCommonControlsEx(&common));
     wchar_t temp[MAX_PATH];assert(GetTempPathW(MAX_PATH,temp));assert(GetTempFileNameW(temp,L"ntf",0,g_settings_path));
+    NativeNotificationsLoad(g_settings_path,&g_notifications);
     g_window=CreateWindowExW(0,L"STATIC",L"",WS_POPUP,0,0,740,550,NULL,NULL,g_instance,NULL);assert(g_window);CreateControls();
     WNDCLASSW wc={0};wc.lpfnWndProc=SettingsProcedure;wc.hInstance=g_instance;wc.lpszClassName=L"NotificationSettingsFixture";assert(RegisterClassW(&wc));
     HWND settings=CreateWindowExW(0,wc.lpszClassName,L"",WS_POPUP,0,0,S(430),S(360),g_window,NULL,g_instance,NULL);assert(settings);
@@ -35,13 +36,11 @@ int main(void)
     assert(!g_notifications.sound&&UpdateSettingsDirty());
     SendMessageW(SettingsItem(IDC_SETTINGS_LISTEN),BM_CLICK,0,0);
     assert(preview_count==2&&!g_notifications.sound);
-    wchar_t status_label[128];GetWindowTextW(SettingsItem(261),status_label,128);
-    assert(!wcscmp(status_label,L"Уведомлять об изменении статуса менеджером"));
+    HWND status=SettingsItem(ALERT_LABEL_ID+ALERT_STATUS);
+    wchar_t status_label[128];GetWindowTextW(status,status_label,128);
+    assert(!wcscmp(status_label,L"Изменён статус"));
     assert(SendMessageW(SettingsItem(261),BM_GETCHECK,0,0)==BST_CHECKED);
-    RECT status_bounds;GetClientRect(SettingsItem(261),&status_bounds);
-    HDC measure=GetDC(SettingsItem(261));HGDIOBJ saved=SelectObject(measure,(HFONT)SendMessageW(SettingsItem(261),WM_GETFONT,0,0));
-    SIZE status_text;assert(GetTextExtentPoint32W(measure,status_label,(int)wcslen(status_label),&status_text));
-    assert(status_text.cx+S(22)<=status_bounds.right);SelectObject(measure,saved);ReleaseDC(SettingsItem(261),measure);
+    assert(!IsWindowEnabled(SettingsItem(ALERT_SOUND_ID+ALERT_STATUS)));
     SendMessageW(SettingsItem(261),BM_SETCHECK,BST_UNCHECKED,0);
     SendMessageW(settings,WM_COMMAND,MAKEWPARAM(261,BN_CLICKED),(LPARAM)SettingsItem(261));
     assert(!g_notifications.statuses&&UpdateSettingsDirty());
@@ -49,7 +48,21 @@ int main(void)
     settings=CreateWindowExW(0,wc.lpszClassName,L"",WS_POPUP,0,0,S(430),S(360),g_window,NULL,g_instance,NULL);assert(settings);SettingsTab(2);
     SendMessageW(SettingsItem(261),BM_SETCHECK,BST_UNCHECKED,0);
     SendMessageW(settings,WM_COMMAND,MAKEWPARAM(261,BN_CLICKED),(LPARAM)SettingsItem(261));assert(!g_notifications.statuses);
-    assert(!(GetWindowLongPtrW(s_notifications,GWL_STYLE)&WS_VSCROLL)); /* At normal size everything fits. */
+    assert(GetWindowLongPtrW(s_notifications,GWL_STYLE)&WS_VSCROLL);
+    assert(!IsWindowEnabled(SettingsItem(ALERT_POPUP_ID+ALERT_STATUS)));
+    assert(!IsWindowEnabled(SettingsItem(ALERT_SOUND_ID+ALERT_STATUS)));
+    assert(AlertMode(ReadAlertRules(),ALERT_COMPONENT)==0&&AlertMode(ReadAlertRules(),ALERT_DUE)==2);
+    SendMessageW(SettingsItem(AlertCheckId(ALERT_COMPONENT)),BM_CLICK,0,0);
+    assert(!IsWindowEnabled(SettingsItem(ALERT_POPUP_ID+ALERT_COMPONENT)));
+    HWND popup=SettingsItem(ALERT_POPUP_ID+ALERT_DUE),tone=SettingsItem(ALERT_SOUND_ID+ALERT_DUE);
+    SendMessageW(popup,BM_CLICK,0,0);
+    assert(!IsWindowEnabled(tone)&&AlertMode(ReadAlertRules(),ALERT_DUE)==0);
+    SendMessageW(popup,BM_CLICK,0,0);
+    assert(IsWindowEnabled(tone)&&AlertMode(ReadAlertRules(),ALERT_DUE)==1);
+    SendMessageW(tone,BM_CLICK,0,0);
+    assert(AlertMode(ReadAlertRules(),ALERT_DUE)==2);
+    SendMessageW(tone,BM_CLICK,0,0);
+    assert(AlertMode(ReadAlertRules(),ALERT_DUE)==1);
     SetWindowPos(settings,NULL,0,0,S(430),S(260),SWP_NOMOVE|SWP_NOZORDER);LayoutSettings();
     RECT footer_before,footer_after,viewport;GetWindowRect(GetDlgItem(settings,IDOK),&footer_before);GetClientRect(s_notifications,&viewport);
     SCROLLINFO scroll={sizeof(scroll),SIF_ALL};assert(GetScrollInfo(s_notifications,SB_VERT,&scroll));assert(scroll.nMax>(int)scroll.nPage);
@@ -67,6 +80,8 @@ int main(void)
     SendMessageW(SettingsItem(IDC_SETTINGS_SOUND),BM_CLICK,0,0);
     assert(SaveNativePreferences());
     LoadSettings();assert(!g_notifications.statuses&&!g_notifications.sound);
+    assert(!AlertEnabled(&g_notifications,ALERT_COMPONENT)&&AlertEnabled(&g_notifications,ALERT_ASSIGN));
+    assert(AlertMode(g_notifications.rules,ALERT_DUE)==1);
     TaskItem fixture[2]={0};fixture[0].assigned_to_me=TRUE;fixture[0].is_new=TRUE;fixture[1].assigned_to_me=TRUE;fixture[1].unread_comment=TRUE;
     g_tasks=fixture;g_task_count=2;assert(ScopeActivityCounts(FALSE).updates==0);assert(TabActivityCount(0)==0);
     LoadSettings();assert(ScopeActivityCounts(FALSE).updates==0);

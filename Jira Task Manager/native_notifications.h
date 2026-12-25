@@ -7,17 +7,54 @@
 #include <stdio.h>
 #define NATIVE_EXCLUDED_EMAILS_CAPACITY 2048
 #define NATIVE_EXCLUDED_EMAILS_DEFAULT L"no-mail@kama.gs"
+/* Bit positions persist in settings.ini. Append new categories at the end. */
+enum { ALERT_TASK,ALERT_COMMENT,ALERT_STATUS,ALERT_ASSIGN,ALERT_DUE,ALERT_DESCRIPTION,
+    ALERT_ATTACHMENT,ALERT_TITLE,ALERT_PLAN,ALERT_PRIORITY,ALERT_COMPONENT,ALERT_REPORTER,ALERT_LABELS,ALERT_COUNT };
+#define ALERT_BIT(i) (1u<<(i))
+#define ALERT_FIELDS (ALERT_BIT(ALERT_COUNT)-ALERT_BIT(ALERT_DUE))
+typedef struct AlertRules { UINT disabled,feed_only,quiet; } AlertRules;
+static AlertRules DefaultAlertRules(void)
+{
+    return (AlertRules){0,ALERT_BIT(ALERT_COMPONENT)|ALERT_BIT(ALERT_REPORTER)|ALERT_BIT(ALERT_LABELS),
+        ALERT_BIT(ALERT_TITLE)|ALERT_BIT(ALERT_PLAN)|ALERT_BIT(ALERT_PRIORITY)};
+}
 typedef struct NativeNotificationPreferences {
     BOOL tasks,comments;
     wchar_t excluded[NATIVE_EXCLUDED_EMAILS_CAPACITY];
     BOOL statuses,sound;
+    AlertRules rules;
 } NativeNotificationPreferences;
+static BOOL AlertEnabled(const NativeNotificationPreferences *p,int kind)
+{
+    if(kind==ALERT_TASK)return p->tasks;
+    if(kind==ALERT_COMMENT)return p->comments;
+    if(kind==ALERT_STATUS)return p->statuses;
+    return !(p->rules.disabled&ALERT_BIT(kind));
+}
+static int AlertMode(AlertRules rules,int kind)
+{
+    return (rules.feed_only&ALERT_BIT(kind))?0:(rules.quiet&ALERT_BIT(kind))?1:2;
+}
+static const wchar_t *AlertName(int kind,BOOL russian)
+{
+    static const wchar_t *ru[]={L"Новые задачи",L"Комментарии",L"Статус",L"Исполнитель",L"Срок сдачи",
+        L"Описание",L"Вложения",L"Название",L"Плановые даты",L"Приоритет",L"Приложение",L"Репо́ртер",L"Метки"};
+    static const wchar_t *en[]={L"New tasks",L"Comments",L"Status",L"Assignee",L"Due date",
+        L"Description",L"Attachments",L"Title",L"Planned dates",L"Priority",L"Application",L"Reporter",L"Labels"};
+    return russian?ru[kind]:en[kind];
+}
 static void NativeNotificationsLoad(const wchar_t *path,NativeNotificationPreferences *preferences)
 {
     preferences->tasks=GetPrivateProfileIntW(L"Notifications",L"Tasks",1,path)!=0;
     preferences->comments=GetPrivateProfileIntW(L"Notifications",L"Comments",1,path)!=0;
     preferences->statuses=GetPrivateProfileIntW(L"Notifications",L"StatusChanges",1,path)!=0;
     preferences->sound=GetPrivateProfileIntW(L"Notifications",L"Sound",1,path)!=0;
+    AlertRules rules=DefaultAlertRules();
+    if(!preferences->tasks)rules.disabled|=ALERT_BIT(ALERT_ASSIGN);
+    if(!preferences->tasks&&!preferences->comments&&!preferences->statuses)rules.disabled|=ALERT_FIELDS;
+    preferences->rules.disabled=GetPrivateProfileIntW(L"Notifications",L"DisabledEvents",rules.disabled,path);
+    preferences->rules.feed_only=GetPrivateProfileIntW(L"Notifications",L"FeedOnly",rules.feed_only,path);
+    preferences->rules.quiet=GetPrivateProfileIntW(L"Notifications",L"SilentWindows",rules.quiet,path);
     GetPrivateProfileStringW(L"Notifications",L"ExcludedEmails",NATIVE_EXCLUDED_EMAILS_DEFAULT,
         preferences->excluded,NATIVE_EXCLUDED_EMAILS_CAPACITY,path);
 }
@@ -60,7 +97,14 @@ static BOOL NativeNormalizeExcludedEmails(const wchar_t *input,wchar_t *out,size
 }
 static BOOL NativeNotificationsSave(const wchar_t *path,const NativeNotificationPreferences *preferences)
 {
+    wchar_t disabled[16],feed[16],quiet[16];
+    swprintf(disabled,16,L"%u",preferences->rules.disabled);
+    swprintf(feed,16,L"%u",preferences->rules.feed_only);
+    swprintf(quiet,16,L"%u",preferences->rules.quiet);
     return WritePrivateProfileStringW(L"Notifications",L"Tasks",preferences->tasks?L"1":L"0",path)&&
+        WritePrivateProfileStringW(L"Notifications",L"DisabledEvents",disabled,path)&&
+        WritePrivateProfileStringW(L"Notifications",L"FeedOnly",feed,path)&&
+        WritePrivateProfileStringW(L"Notifications",L"SilentWindows",quiet,path)&&
         WritePrivateProfileStringW(L"Notifications",L"Comments",preferences->comments?L"1":L"0",path)&&
         WritePrivateProfileStringW(L"Notifications",L"StatusChanges",preferences->statuses?L"1":L"0",path)&&
         WritePrivateProfileStringW(L"Notifications",L"Sound",preferences->sound?L"1":L"0",path)&&

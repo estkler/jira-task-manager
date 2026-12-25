@@ -29,7 +29,7 @@
 #include "native_refresh_interval.h"
 #include "native_auto_refresh.h"
 
-#define APP_VERSION L"0.10.7"
+#define APP_VERSION L"0.10.20"
 #define TASK_FOLDER_PATH_CAP 4096
 #define APP_TITLE TASK_MANAGER_TITLE
 #define WM_TRAYICON (WM_APP + 1)
@@ -173,6 +173,7 @@ typedef struct JiraJob {
     POINT anchor;
     JiraSnapshot snapshot,baseline;JiraTransitions transitions;JiraComments comments;
     BOOL success, loaded;BOOL automatic,paused,track_assignments;
+    UINT change_mask;
     SyncFailure failure;
     wchar_t excluded_emails[NATIVE_EXCLUDED_EMAILS_CAPACITY];
     wchar_t cache_settings_path[MAX_PATH],cache_account_identity[256];
@@ -529,12 +530,14 @@ static void PlayTaskletNotice(void)
 {
     PlaySoundW(MAKEINTRESOURCEW(507),g_instance,SND_RESOURCE|SND_ASYNC|SND_NODEFAULT|SND_NOSTOP|SND_SYSTEM);
 }
-static void SendActivityBalloon(NOTIFYICONDATAW *notice)
+static BOOL TaskHasFieldAlert(const wchar_t *key);
+static void PlanPill(HDC dc,RECT r,COLORREF color,int radius);
+static void SendActivityBalloon(NOTIFYICONDATAW *notice,BOOL sound)
 {
     /* Keep NIIF_NOSOUND: never double the soft cue with the Windows chime. */
     if(Shell_NotifyIconW(NIM_MODIFY,notice)){
         g_update_notice=FALSE;
-        g_sound_pending_until=g_notifications.sound?GetTickCount64()+15000:0;
+        g_sound_pending_until=sound&&g_notifications.sound?GetTickCount64()+15000:0;
     }
 }
 static BOOL TakeNoticeSound(ULONGLONG now,BOOL allowed)
@@ -544,8 +547,10 @@ static BOOL TakeNoticeSound(ULONGLONG now,BOOL allowed)
        !g_notifications.sound||g_notifications_muted)return FALSE;
     g_sound_quiet_until=now+10000;return TRUE;
 }
+typedef struct FieldAlerts { int count;BOOL sound,unread;ActivityEntry first; } FieldAlerts;
 static void ShowJiraActivityNotification(int task_count,const JiraItem *first_task,int comment_count,const JiraItem *first_comment,
-    const NativeStatusActivity *statuses,const JiraItem *first_status,int assignment_count,const ActivityEntry *first_assignment);
+    const NativeStatusActivity *statuses,const JiraItem *first_status,int assignment_count,const ActivityEntry *first_assignment,
+    const FieldAlerts *fields);
 static LRESULT CALLBACK StartEditProcedure(HWND,UINT,WPARAM,LPARAM,UINT_PTR,DWORD_PTR);
 static LRESULT CALLBACK NoteEditProcedure(HWND,UINT,WPARAM,LPARAM,UINT_PTR,DWORD_PTR);
 static LRESULT CALLBACK ButtonProcedure(HWND window, UINT message, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR data);
@@ -2644,6 +2649,10 @@ static LRESULT DrawListCustom(NMLVCUSTOMDRAW *custom)
         RECT text_rect={x+D(col==0?4:7),bounds.top,x+column_width-D(5),bounds.bottom-1};
         wchar_t number[16];swprintf(number,16,L"%d",row+1);
         const wchar_t *text=col==0?number:col==1?task->key:task->summary;
+        if(col==1&&TaskHasFieldAlert(task->key)){
+            int mid=(text_rect.top+text_rect.bottom)/2;
+            PlanPill(dc,(RECT){x,mid-D(2),x+D(4),mid+D(2)},AccentColor(),D(4));
+        }
         if(col==2&&indicators.text_right)text_rect.right=indicators.text_right;
         SetTextColor(dc,col==0?MutedColor():col==1?AccentColor():TextColor());
         HGDIOBJ font=SelectObject(dc,col==0?g_small_font:col==2?TaskTitleFont(task):g_font);
@@ -5083,6 +5092,7 @@ static DWORD WINAPI JiraWorker(void *parameter)
         JiraSeedAccount(&client,&job->status_writes.scope);
         client.excluded_emails=job->excluded_emails;
         client.track_assignments=job->track_assignments;
+        client.change_mask=job->change_mask;
         client.load_plan=TRUE;
         client.before_status_write=NativeStatusRemember;client.status_write_context=&job->status_writes;
         client.after_status_write=NativeStatusWriteOutcome;
@@ -5173,10 +5183,12 @@ static BOOL StartJiraJobWithInput(int action,const wchar_t *key,const wchar_t *t
     }
     JiraJob *job=calloc(1,sizeof(*job));if(!job)return FALSE;
     job->action=action;job->anchor=anchor;
-    job->track_assignments=g_notifications.tasks;
+    job->track_assignments=AlertEnabled(&g_notifications,ALERT_ASSIGN);
+    job->change_mask=ALERT_FIELDS&~g_notifications.rules.disabled;
     job->automatic=action==0&&g_dispatching_auto_refresh;
     job->status_writes.scope=g_snapshot;job->status_writes.scope.items=NULL;job->status_writes.scope.count=0;
     job->status_writes.scope.periods=NULL;job->status_writes.scope.resolved=NULL;job->status_writes.scope.reporters=NULL;
+    job->status_writes.scope.components=NULL;
     job->status_writes.scope.departures=NULL;job->status_writes.scope.departure_count=0;
     if(action==4||action==5){
         TaskPopover *panel=g_active_popover->window&&!_wcsicmp(g_active_popover->key,key)?g_active_popover:
@@ -5197,6 +5209,7 @@ static BOOL StartJiraJobWithInput(int action,const wchar_t *key,const wchar_t *t
     if(!SwitchSyncCapture(job)){free(job->status_keys);free(job);return FALSE;}
     if(action==0||action==2||action==3){
         job->baseline=g_snapshot;job->baseline.items=NULL;job->baseline.periods=NULL;job->baseline.resolved=NULL;job->baseline.reporters=NULL;
+        job->baseline.components=NULL;
         job->baseline.departures=NULL;
         if(g_snapshot.departure_count){
             size_t bytes=(size_t)g_snapshot.departure_count*sizeof(JiraDeparture);
@@ -5393,7 +5406,7 @@ static BOOL InstallSnapshotWithBaseline(JiraSnapshot *snapshot,const JiraSnapsho
         }
     }
     int assignment_count=0;ActivityEntry first_assignment={0};
-    if(g_notifications.tasks)for(int i=0;i<snapshot->assignment_count;i++){
+    if(AlertEnabled(&g_notifications,ALERT_ASSIGN))for(int i=0;i<snapshot->assignment_count;i++){
         const JiraAssignmentEvent *change=&snapshot->assignments[i];
         ActivityEntry entry={.detected=activity.detected,.occurred=change->occurred,.unread=TRUE};
         entry.kind=change->kind==JIRA_RETURNED?ACTIVITY_RETURNED:
@@ -5433,6 +5446,14 @@ static BOOL InstallSnapshotWithBaseline(JiraSnapshot *snapshot,const JiraSnapsho
     for(UINT i=activity.feed.count;i>0;i--)
         activity_changed|=ActivityInsert(&g_activity_feed,&activity.feed.entries[i-1]);
     ActivityFree(&activity.feed);
+    FieldAlerts fields={0};
+    BOOL collapsed=g_widget_collapsed_at==g_activity_feed.count;
+    for(int i=0;i<g_snapshot.change_count;i++)
+        activity_changed|=RecordFieldChange(g_snapshot.changes+i,activity.detected,&fields);
+    free(g_snapshot.changes);g_snapshot.changes=NULL;g_snapshot.change_count=g_snapshot.change_capacity=0;
+    /* Local edits go to history without reopening a manually hidden feed. */
+    if(collapsed&&!fields.unread)
+        g_widget_collapsed_at=g_activity_feed.count;
     g_activity_dirty|=activity_changed;
     SaveActivityHistory();
     if(activity_changed)RefreshDesktopWidgetFeed();
@@ -5447,7 +5468,7 @@ static BOOL InstallSnapshotWithBaseline(JiraSnapshot *snapshot,const JiraSnapsho
     InvalidateRect(g_tab_reported,NULL,FALSE);InvalidateRect(g_tab_assigned,NULL,FALSE);
     ShowJiraActivityNotification(g_notifications.tasks?newly_arrived:0,first_arrival>=0?&g_snapshot.items[first_arrival]:NULL,
         g_notifications.comments?comment_arrivals:0,first_comment>=0?&g_snapshot.items[first_comment]:NULL,
-        g_notifications.statuses?&statuses:NULL,statuses.first>=0?&g_snapshot.items[statuses.first]:NULL,assignment_count,&first_assignment);
+        g_notifications.statuses?&statuses:NULL,statuses.first>=0?&g_snapshot.items[statuses.first]:NULL,assignment_count,&first_assignment,&fields);
     return TRUE;
 }
 
@@ -5671,10 +5692,23 @@ static void AddTrayIcon(void)
 }
 
 static void ShowJiraActivityNotification(int task_count,const JiraItem *first_task,int comment_count,const JiraItem *first_comment,
-    const NativeStatusActivity *statuses,const JiraItem *first_status,int assignment_count,const ActivityEntry *first_assignment)
+    const NativeStatusActivity *statuses,const JiraItem *first_status,int assignment_count,const ActivityEntry *first_assignment,
+    const FieldAlerts *fields)
 {
     if(g_notifications_muted)return;
+    AlertRules rules=g_notifications.rules;
+    if(!AlertMode(rules,ALERT_TASK))task_count=0;
+    if(!AlertMode(rules,ALERT_COMMENT))comment_count=0;
+    if(!AlertMode(rules,ALERT_ASSIGN))assignment_count=0;
+    if(!AlertMode(rules,ALERT_STATUS))statuses=NULL;
     int status_count=statuses?statuses->count:0;
+    BOOL sound=(task_count&&AlertMode(rules,ALERT_TASK)==2)||(comment_count&&AlertMode(rules,ALERT_COMMENT)==2)||
+        (status_count&&AlertMode(rules,ALERT_STATUS)==2)||(assignment_count&&AlertMode(rules,ALERT_ASSIGN)==2);
+    if(fields&&fields->count){
+        if(!assignment_count)first_assignment=&fields->first;
+        assignment_count+=fields->count;
+        sound|=fields->sound;
+    }
     if(task_count<1&&comment_count<1&&status_count<1&&assignment_count<1)return;
     NOTIFYICONDATAW notice=g_tray;
     notice.uFlags=NIF_INFO;
@@ -5688,7 +5722,7 @@ static void ShowJiraActivityNotification(int task_count,const JiraItem *first_ta
             size_t used=wcslen(notice.szInfo);
             swprintf(notice.szInfo+used,_countof(notice.szInfo)-used,g_russian?L" · ещё %d":L" · %d more",more);
         }
-        SendActivityBalloon(&notice);return;
+        SendActivityBalloon(&notice,sound);return;
     }
     if(status_count>0){
         BOOL mixed=task_count>0||comment_count>0;
@@ -5698,7 +5732,7 @@ static void ShowJiraActivityNotification(int task_count,const JiraItem *first_ta
         size_t used=wcslen(notice.szInfo);if(!mixed){used=0;notice.szInfo[0]=0;}
         if(first_status)_snwprintf_s(notice.szInfo+used,_countof(notice.szInfo)-used,_TRUNCATE,L"%.40ls: %.54ls → %.54ls",first_status->key,statuses->previous,first_status->status_name);
         if(status_count>1){used=wcslen(notice.szInfo);swprintf(notice.szInfo+used,_countof(notice.szInfo)-used,g_russian?L" · ещё %d":L" · %d more",status_count-1);}
-        SendActivityBalloon(&notice);return;
+        SendActivityBalloon(&notice,sound);return;
     }
     const JiraItem *first=comment_count?first_comment:first_task;int count=comment_count?comment_count:task_count;
     wcscpy_s(notice.szInfoTitle,_countof(notice.szInfoTitle),combined?(g_russian?L"Новые задачи и комментарии Jira":L"New Jira tasks and comments"):
@@ -5708,7 +5742,7 @@ static void ShowJiraActivityNotification(int task_count,const JiraItem *first_ta
         swprintf(notice.szInfo,_countof(notice.szInfo),L"%ls — %.180ls",first->key,first->summary);
     else swprintf(notice.szInfo,_countof(notice.szInfo),comment_count?(g_russian?L"Задач с новыми комментариями: %d":L"Tasks with new comments: %d"):
         (g_russian?L"Добавлено задач: %d":L"New tasks: %d"),count);
-    SendActivityBalloon(&notice);
+    SendActivityBalloon(&notice,sound);
 }
 
 static void EndWorkdayEdit(void)
@@ -6032,24 +6066,20 @@ static BOOL OpenWidgetUpdateSettings(const wchar_t *version)
     SettingsTab(1);
     UpdateVersion requested;
     BOOL matches=!version||(UpdateParseVersion(version,&requested)&&!UpdateCompareVersion(requested,u_release.version));
-    if(matches&&u_release.asset_id&&(u_state==UPDATE_UI_AVAILABLE||u_state==UPDATE_UI_READY||u_state==UPDATE_UI_DOWNLOADING||
-        UpdateCanRetryInstall()||(u_state==UPDATE_UI_ERROR&&u_failed_action==1))){
+    if(matches&&u_release.asset_id&&(UpdateHasAction()||u_state==UPDATE_UI_DOWNLOADING)){
         UpdateDetailsOpen(s_window);
         if(u_details){HighlightUpdateDetailsAction();return TRUE;}
     }
-    if(version&&*version){
+    if(version&&*version&&!UpdateHasAction()&&!UpdateUiBusy()&&!u_work){
         BOOL installed=!wcscmp(version,APP_VERSION);
         wchar_t context[160];
         swprintf(context,_countof(context),installed?(g_russian?L"Установлена версия %ls":L"Version %ls installed"):
-            (g_russian?L"Уведомление о версии %ls. Нажмите «Обновить», чтобы проверить актуальность.":
-                L"Notification for version %ls. Click Update to check availability."),version);
+            (g_russian?L"Уведомление о версии %ls. Нажмите «Проверить», чтобы узнать, есть ли обновление.":
+                L"Notification for version %ls. Click Check to see if an update is available."),version);
         SetWindowTextW(GetDlgItem(s_window,235),context);
         LayoutSettings();
     }
-    SetFocus(GetDlgItem(s_window,242));
-    s_update_attention_until=GetTickCount64()+2400;
-    SetTimer(s_window,SETTINGS_UPDATE_ATTENTION_TIMER,2400,NULL);
-    InvalidateRect(GetDlgItem(s_window,242),NULL,FALSE);
+    SetFocus(GetDlgItem(s_window,201));
     return TRUE;
 }
 
@@ -6575,6 +6605,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR command_line, 
                 SetFocus(g_week.search);SendMessageW(g_week.search,EM_SETSEL,0,-1);continue;
             }
             if(message.message==WM_KEYDOWN&&message.wParam==VK_RETURN&&message.hwnd==g_week.list){WeekOpenIssue();continue;}
+            if(message.message==WM_KEYDOWN&&message.wParam==VK_RETURN&&
+               (message.hwnd==g_week.panels[PANEL_APPS].list||message.hwnd==g_week.panels[PANEL_REPORTERS].list)){
+                DispatchMessageW(&message);continue;
+            }
             if(IsDialogMessageW(g_week_window,&message))continue;
         }
         if(g_plan_window&&(message.hwnd==g_plan_window||IsChild(g_plan_window,message.hwnd))){

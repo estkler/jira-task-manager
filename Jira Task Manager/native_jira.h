@@ -31,16 +31,24 @@ typedef struct JiraAssignmentEvent {
     wchar_t key[80],summary[192],owner[128],revision[80];
     ULONGLONG occurred;
 } JiraAssignmentEvent;
+typedef struct JiraFieldChange {
+    int category,edge; /* Plan start/end use one preference. */
+    BOOL own;
+    ULONGLONG occurred;
+    wchar_t key[80],revision[64],author[64],before[64],after[64];
+} JiraFieldChange;
 typedef struct JiraPlanFields { char start[36],end[36];BOOL checked; } JiraPlanFields;
 typedef struct JiraPlanPeriod { wchar_t start[11],end[11]; BOOL unavailable; } JiraPlanPeriod;
 typedef struct JiraSnapshot { JiraItem *items; int count; wchar_t account[256]; JiraUserIdentity identity; wchar_t server[800];
     wchar_t comment_filter[2048];BOOL refresh_cache;ULONGLONG credential_stamp;
     JiraDeparture *departures;int departure_count;
     JiraAssignmentEvent *assignments;int assignment_count; /* Transient, never cached. */
+    JiraFieldChange *changes;int change_count,change_capacity;
     JiraPlanFields plan_fields;
     JiraPlanPeriod *periods; /* Same order as the live membership index, never read from the detail cache. */
     ULONGLONG *resolved; /* Live resolutiondate values, independent of the detail cache layout. */
     JiraReporter *reporters; /* Live grouping keys and display names, never persisted. */
+    wchar_t **components; /* Live per-issue lists of NUL-terminated names. NULL means unavailable. */
     /* A partial read invalidates detail reuse, not the last full revision.
        Keep the latter for assignment history. Never serialized. */
     BYTE dirty[(JIRA_MAX_TASKS+7)/8];
@@ -93,6 +101,7 @@ typedef struct JiraConnection {
     JiraSnapshot account_cache;BOOL account_cache_verified; /* Metadata only, no item ownership. */
     wchar_t snapshot_cache_path[MAX_PATH]; /* Optional encrypted restart baseline. */
     BOOL track_assignments;
+    UINT change_mask;
     BOOL load_plan;
 } JiraConnection;
 BOOL JiraConnect(JiraConnection *client);

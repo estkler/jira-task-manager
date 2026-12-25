@@ -6,7 +6,7 @@ enum { HISTORY_TIME,HISTORY_EVENT,HISTORY_DETAIL,HISTORY_COLUMN_COUNT };
 static struct {
     UINT *matches,capacity,count;
     BOOL filtered,search_failed;
-    BOOL event_kinds[ACTIVITY_RETURNED+1];
+    BOOL event_kinds[ACTIVITY_FIELD+1];
     HFONT text_font,header_font;
     HIMAGELIST row_height;
     RECT search_frame,cells[HISTORY_COLUMN_COUNT];

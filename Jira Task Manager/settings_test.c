@@ -79,7 +79,7 @@ static void test_update_about_controls(HWND settings){
     assert(!u_work&&u_state==UPDATE_UI_IDLE);SettingsTab(1);wchar_t text[256];
     for(int language=0;language<2;language++){
         g_russian=language;UpdateSettingsLanguage();GetWindowTextW(GetDlgItem(settings,242),text,256);
-        assert(!wcscmp(text,language?L"Обновить":L"Update"));
+        assert(!wcscmp(text,language?L"Проверить":L"Check"));
         GetWindowTextW(GetDlgItem(settings,235),text,256);
         assert(!wcscmp(text,language?L"Проверка при запуске и по интервалу во вкладке Jira.":L"Checks run on startup and at the interval set in Jira settings."));
     }

@@ -23,7 +23,8 @@ static BOOL fixture(JiraConnection *c,const wchar_t *method,const wchar_t *path,
         assert(wcsstr(path,L",resolutiondate"));
         if(mode==9)assert(!wcsstr(path,L"customfield_"));
         else assert(wcsstr(path,L",customfield_52,customfield_51"));
-        snprintf(page,sizeof(page),"{\"startAt\":0,\"total\":1,\"issues\":[{\"id\":\"10\",\"key\":\"A-1\",\"fields\":{\"updated\":\"v1\",\"assignee\":{\"key\":\"u\"},\"reporter\":{\"key\":\"u2\",\"displayName\":\"Alex Reporter\"},\"resolutiondate\":\"2026-12-10T12:00:00.000+0300\",\"customfield_52\":\"%s\",\"customfield_51\":\"2026-12-11\"}}]}",mode==7?"2026-12-07":"2026-02-30");json=page;
+        assert(wcsstr(path,L",components"));
+        snprintf(page,sizeof(page),"{\"startAt\":0,\"total\":1,\"issues\":[{\"id\":\"10\",\"key\":\"A-1\",\"fields\":{\"updated\":\"v1\",\"assignee\":{\"key\":\"u\"},\"reporter\":{\"key\":\"u2\",\"displayName\":\"Alex Reporter\"},\"components\":[%s],\"resolutiondate\":\"2026-12-10T12:00:00.000+0300\",\"customfield_52\":\"%s\",\"customfield_51\":\"2026-12-11\"}}]}",mode==7?"{\"name\":\" Sky \"},{\"name\":\"Sun\"}":"",mode==7?"2026-12-07":"2026-02-30");json=page;
     }else if(wcsstr(path,L"fields=updated,assignee,reporter")){
         index_reads++;
         if(mode==3&&index_reads==2)return FALSE;
@@ -79,13 +80,16 @@ int main(void)
     assert(JiraRefreshWithReporter(&c,NULL,&first)&&first.periods);
     assert(first.resolved&&first.resolved[0]&&"Resolution date is independent of cached details");
     assert(first.reporters&&!wcscmp(first.reporters[0].display,L"Alex Reporter")&&!wcscmp(first.reporters[0].id,L"k:u2"));
+    assert(first.components&&first.components[0]&&!wmemcmp(first.components[0],L"Sky\0Sun\0",9));
     assert(!wcscmp(first.periods[0].start,L"2026-12-07")&&!wcscmp(first.periods[0].end,L"2026-12-11"));
     mode=8;before=detail_reads;
     assert(JiraRefreshWithReporter(&c,&first,&next)&&next.periods&&!next.periods[0].start[0]);
     assert(detail_reads==before&&plan_reads==1&&"A reused issue must still get fresh dates");
+    assert(next.components&&next.components[0]&&!*next.components[0]);
     JiraFreeSnapshot(&next);
     mode=10;assert(JiraRefreshWithReporter(&c,&first,&next)&&next.periods&&!next.periods[0].unavailable);
     assert(next.reporters&&!next.reporters[0].display[0]&&!next.reporters[0].id[0]);
+    assert(next.components&&!next.components[0]);
     JiraFreeSnapshot(&next);
     mode=11;assert(JiraRefreshWithReporter(&c,&first,&next)&&next.periods&&next.periods[0].unavailable);
     JiraFreeSnapshot(&next);

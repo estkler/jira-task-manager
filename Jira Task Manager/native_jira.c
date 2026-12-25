@@ -86,7 +86,32 @@ static void ReadReporter(const NJDoc *doc,int user,const JiraUserIdentity *ident
     wchar_t kind=identity->account_id[0]?L'a':identity->key[0]?L'k':identity->name[0]?L'n':L'd';
     swprintf(out->id,_countof(out->id),L"%lc:%ls",kind,value);
 }
-void JiraFreeSnapshot(JiraSnapshot *s){free(s->items);free(s->periods);free(s->resolved);free(s->reporters);free(s->departures);free(s->assignments);memset(s,0,sizeof(*s));}
+static wchar_t *ReadComponents(const NJDoc *doc,int fields)
+{
+    int array=nj_get(doc,fields,"components");
+    if(array<0||doc->tokens[array].kind!=NJ_ARRAY)return NULL;
+    /* Encoded JSON bytes bound the decoded UTF-16 units including separators. */
+    size_t capacity=(size_t)(doc->tokens[array].end-doc->tokens[array].start)+2;
+    wchar_t *names=calloc(capacity,sizeof(*names));
+    if(!names)return NULL;
+    size_t used=0;
+    for(int i=array+1;i<doc->tokens[array].next;i=doc->tokens[i].next){
+        wchar_t name[256];
+        if(!field(doc,i,"name",name,_countof(name)))continue;
+        StrTrimW(name,L" \t\r\n");
+        size_t length=wcslen(name);
+        if(!length||used+length+1>=capacity)continue;
+        memcpy(names+used,name,length*sizeof(*name));used+=length+1;
+    }
+    if(!used&&doc->tokens[array].count){free(names);return NULL;}
+    return names;
+}
+void JiraFreeSnapshot(JiraSnapshot *s)
+{
+    if(s->components)for(int i=0;i<s->count;i++)free(s->components[i]);
+    free(s->components);free(s->items);free(s->periods);free(s->resolved);free(s->reporters);
+    free(s->departures);free(s->assignments);free(s->changes);memset(s,0,sizeof(*s));
+}
 
 static void append_comment_text(const NJDoc *doc,int token,wchar_t *out,size_t capacity,size_t *used)
 {
@@ -284,7 +309,10 @@ end:
 typedef struct AssignmentBatch {
     JiraSnapshot *result;
     const JiraItem *prior[25];
+    BOOL assigned[25];
     int count;
+    UINT change_mask;
+    BOOL track_assignments;
 } AssignmentBatch;
 static void AssignmentReadHistory(AssignmentBatch *batch,const NJDoc *doc,int issue,const JiraItem *item);
 static BOOL ParseDetailPage(const char *json,size_t length,JiraSnapshot *s,int *total,int *start,const wchar_t *excluded_emails,AssignmentBatch *batch)
@@ -736,9 +764,10 @@ static BOOL read_issue_statuses(JiraConnection *c,const wchar_t (*keys)[80],int 
     result.items=calloc((size_t)count,sizeof(*result.items));if(!result.items)return fail(c,L"Not enough memory.");
     result.resolved=calloc((size_t)count,sizeof(*result.resolved));
     result.reporters=calloc((size_t)count,sizeof(*result.reporters));
-    if(!result.resolved||!result.reporters){JiraFreeSnapshot(&result);return fail(c,L"Not enough memory.");}
+    result.components=calloc((size_t)count,sizeof(*result.components));
+    if(!result.resolved||!result.reporters||!result.components){JiraFreeSnapshot(&result);return fail(c,L"Not enough memory.");}
     for(int i=0;i<count;i++){
-        wchar_t path[256];swprintf(path,_countof(path),L"/rest/api/2/issue/%ls?fields=status,assignee,reporter,resolutiondate",keys[i]);
+        wchar_t path[256];swprintf(path,_countof(path),L"/rest/api/2/issue/%ls?fields=status,assignee,reporter,resolutiondate,components",keys[i]);
         char *data=NULL;size_t length=0;
         if(!request(c,L"GET",path,NULL,&data,&length)){JiraFreeSnapshot(&result);return FALSE;}
         NJDoc doc={0};BOOL ok=nj_parse(&doc,data,length);JiraItem *item=&result.items[i];
@@ -754,6 +783,7 @@ static BOOL read_issue_statuses(JiraConnection *c,const wchar_t (*keys)[80],int 
             user_identity(&doc,nj_get(&doc,fields,"assignee"),&assignee);
             user_identity(&doc,nj_get(&doc,fields,"reporter"),&reporter);
             ReadReporter(&doc,nj_get(&doc,fields,"reporter"),&reporter,result.reporters+i);
+            result.components[i]=ReadComponents(&doc,fields);
             item->assigned_to_me=SameJiraUser(&assignee,&result.identity);
             item->reported_by_me=SameJiraUser(&reporter,&result.identity);
         }

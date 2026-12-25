@@ -10,6 +10,7 @@ static const char *owner="null";
 static int timeline,expanded,details;
 static BOOL deny_history;
 static int status_stage;
+static UINT change_mask;
 static const char *changes=
     "{\"id\":\"105\",\"created\":\"2026-12-24T10:20:00.000+0300\",\"items\":[{\"field\":\"assignee\",\"from\":\"other\",\"to\":\"me\"}]},"
     "{\"id\":\"104\",\"created\":\"2026-12-24T07:10:00Z\",\"items\":[{\"fieldId\":\"assignee\",\"from\":\"me\",\"to\":\"other\",\"toString\":\"Alex\"}]},"
@@ -52,7 +53,7 @@ static BOOL assignment_fixture(JiraConnection *c,const wchar_t *method,const wch
 static void refresh(BOOL restart)
 {
     if(restart){FreeTaskItems();JiraFreeSnapshot(&g_snapshot);}
-    JiraConnection c={.port=443,.credential_stamp=23,.send=assignment_fixture,.track_assignments=g_notifications.tasks};
+    JiraConnection c={.port=443,.credential_stamp=23,.send=assignment_fixture,.track_assignments=g_notifications.tasks,.change_mask=change_mask};
     wcscpy_s(c.host,256,L"fixture.invalid");assert(JiraConfigureSnapshotCache(&c,g_settings_path));
     JiraSnapshot next={0},baseline={0};
     BOOL ok=restart?JiraRefreshAfterRestart(&c,&baseline,&next):JiraRefreshWithReporter(&c,&g_snapshot,&next);
@@ -123,6 +124,37 @@ int main(void)
     status_stage=3;timeline=49;refresh(TRUE);assert(notices==before+1&&g_activity_feed.count==count+1);
     g_notifications.statuses=FALSE;status_stage=2;timeline=50;refresh(TRUE);
     assert(notices==before+1&&g_activity_feed.count==count+1);
+    deny_history=FALSE;change_mask=ALERT_FIELDS;g_notifications.rules=DefaultAlertRules();
+    changes="{\"id\":\"201\",\"created\":\"2026-12-24T07:50:00.250Z\",\"author\":{\"key\":\"other\",\"displayName\":\"Alex\"},"
+        "\"items\":[{\"field\":\"Component\",\"fromString\":\"Texas Poker\",\"toString\":\"Craps\"}]}";
+    count=g_activity_feed.count;before=notices;
+    timeline=51;refresh(TRUE);
+    assert(g_activity_feed.count==count+1&&notices==before&&TaskHasFieldAlert(L"TEST-42"));
+    BOOL found=FALSE;
+    for(UINT i=0;i<g_activity_feed.count;i++){
+        ActivityEntry *e=g_activity_feed.entries+i;
+        if(e->kind!=ACTIVITY_FIELD)continue;
+        assert(e->unread&&wcsstr(e->detail,L"Texas Poker → Craps · Alex"));
+        assert(e->occurred==NativeCommentUtcTime(L"2026-12-24T07:50:00.250Z"));found=TRUE;
+    }
+    assert(found);refresh(FALSE);assert(g_activity_feed.count==count+1);
+    g_notifications.rules.disabled|=ALERT_BIT(ALERT_REPORTER);
+    changes="{\"id\":\"202\",\"created\":\"2026-12-24T07:50:30Z\",\"items\":["
+        "{\"fieldId\":\"summary\",\"fromString\":\"Before\",\"toString\":\"After\"},{\"field\":\"reporter\"}]}";
+    timeline=52;refresh(FALSE);
+    assert(notices==before+1&&!g_sound_pending_until&&g_activity_feed.count==count+2);
+    assert(wcsstr(last_notice.szInfo,L"Before → After"));
+    changes="{\"id\":\"203\",\"created\":\"2026-12-24T07:51:30Z\",\"author\":{\"key\":\"me\"},"
+        "\"items\":[{\"fieldId\":\"description\",\"toString\":\"private text\"}]}";
+    timeline=53;refresh(FALSE);assert(notices==before+1&&g_activity_feed.count==count+3);
+    changes="{\"id\":\"204\",\"created\":\"2026-12-24T07:52:30Z\",\"items\":[{\"field\":\"duedate\"},"
+        "{\"field\":\"attachment\"},{\"field\":\"priority\"},{\"field\":\"labels\"},{\"field\":\"Target start\"}]}";
+    timeline=54;refresh(FALSE);assert(notices==before+2&&g_sound_pending_until&&g_activity_feed.count==count+8);
+    assert(ActivityLoad(&history,g_activity_path));found=FALSE;
+    for(UINT i=0;i<history.count;i++)if(!wcscmp(history.entries[i].reference,L"edit-203-0")){
+        assert(!history.entries[i].unread&&!wcsstr(history.entries[i].detail,L"private text"));found=TRUE;
+    }
+    assert(found);ActivityFree(&history);
     assert(JiraSnapshotCacheRemove(g_settings_path));DeleteFileW(g_activity_path);DeleteFileW(g_settings_path);
     FreeTaskItems();JiraFreeSnapshot(&g_snapshot);ActivityFree(&g_activity_feed);
     puts("Assignment alerts: removal, transfer, return, restart, retry, privacy, preferences and history passed");

@@ -3,7 +3,7 @@
 A native Windows desktop client for personal Jira tasks, built with the Win32 API.
 No third-party UI or runtime libraries are required.
 
-Version: **0.10.7**.
+Version: **0.10.20**.
 
 In **Settings → General → Issue folders**, turn on **Find issue folders automatically**
 and select one root such as `D:\ExampleProjects`. Automatic matching is off by default,
@@ -21,36 +21,54 @@ If the scan is incomplete (including the 12,000-folder limit), the manager
 shows a warning. Matches at or below the first incomplete level need confirmation.
 
 **Statistics** opens next to My plan or from the timer context menu.
-**Summary** opens with the current year's Done and Canceled totals, cancellation share,
-monthly chart and top three reporters. Pick a status and a month to inspect
-the reporter ranking, then open the matching tasks. The striped current month
+**Summary** opens with the current year's Done and Canceled counts and shares,
+monthly chart and two scrollable lists, **Applications** and **Reported by**.
+Select the year heading to view previous years when earlier closing dates exist.
+Total is selected first. Pick a month or status to filter both lists. Click an app
+or reporter to expand its group in **Tasks** with the same period and status.
+Choose **View tasks** to see all matches for the month.
+Each issue counts once per distinct Jira component, so the sum of application
+counts can exceed the number of tasks. Bars show shares of all matching tasks.
+Choose Full year to return to the comparison. The striped current month
 counts toward totals. Highs and lows use finished months from the first known
 closure, including quiet months, starting in January if earlier years have history.
 **Tasks** and **Tasklet tracking** support a Monday–Sunday week, calendar month, rolling six months,
-custom dates (inclusive), and calendar year. Tasklet remembers the interval
+custom dates (inclusive), and calendar year. Choose the period from the menu beside
+the date range. Weekly tracking also has a day menu. Tasklet remembers the interval
 and the custom dates. Each tab has its own status filter, also applied to copied reports.
-Tasks opens with All closed. Tasklet tracking opens with All statuses.
+Tasks opens with **Done + Canceled**. Tasklet tracking opens with **All statuses**.
+Choose **Done** or **Canceled** to see one status.
 Ctrl+F focuses the search field. Search by task key or name on either tab.
-Tasks also shows the Jira reporter and includes their display name in search and reports.
-Select **By reporter** to rank reporters by Done tasks in the filtered list.
-Canceled and other statuses are counted separately. Click a name to inspect
-the issues, or copy the breakdown with **Copy report**. Missing names appear
-in a separate group. Tasklet uses Jira account identifiers when available,
+Tasks includes application and Jira reporter names in search, tooltips and reports.
+Click an issue key to open Jira. Hover for the first retained local time entry, if available.
+Choose **By application** for totals and shares of matching tasks or **By reporter**
+for a breakdown ordered by Done count. Select a row to expand its tasks. Select
+it again to collapse. Expanded tasks show creation and completion dates, status
+and either reporter or application. **Copy report** copies the group totals regardless of expansion.
+Missing names appear in a separate group. Tasklet uses Jira account identifiers when available,
 falling back to the displayed name if Jira only provides that field.
 Hover over a row to read the full name and creation date in a narrow window.
+In Tasks → List, click a column heading to sort, then click again to reverse the
+order. Missing dates stay at the end. The copied list follows the same order.
 Esc clears the query first. Local tracking totals follow the search.
 
-Summary shows totals for the current calendar year starting January 1.
+Summary shows totals for the selected calendar year starting January 1, using issues currently assigned to you.
 Done and Canceled each have their own total and averages. Done + Canceled combines
-the two counts before rounding. Other closed statuses remain in the task list
+the two counts before rounding. Other closed statuses are available under **All statuses**
 and are counted separately in copied reports. Changing the list period, search
 or status filter leaves the yearly overview unchanged.
 The date comes from Jira resolutiondate or, if missing, the last verified
 transition into the current closed status. Issues with no confirmed date
 are flagged and excluded. Select All statuses for a current period to include ongoing and review tasks.
 Weekly and monthly averages use only full Monday–Sunday weeks and full calendar
-months that have ended within this year, including periods with zero issues.
-Hover over an annual total to see the exact date ranges and calculations. A dash means
+months that have ended within the selected year, including periods with zero issues.
+The first year starts with the month of the first known Done or Canceled closure.
+Later years start in January. The summary shows the Done monthly average and its
+date range, plus the total change from the same period last year when available.
+Hover over a month for both counts, the total and the selected measure's change
+from the previous month when both months are complete.
+Hover over the date or its information icon for the counting rules. Hover over
+an annual total for the status breakdown, exact date ranges and averages. A dash means
 there is no full period yet or a closing date is missing for that row.
 
 Tasklet tracking shows only time recorded by Tasklet on this PC. Each bar and
@@ -63,7 +81,19 @@ Changes made in Jira take effect on refresh. Daily totals are independent of
 the workday timer and are kept per account using Windows DPAPI for 106 weeks.
 Tasklet never sends time records to Jira.
 
-Tasklet sends Windows notifications for enabled Jira events even when the
+In **Settings → Notifications**, use the **Feed**, **Pop-up** and **Sound**
+checkboxes for each event. Clearing Feed disables that event. Clearing Pop-up
+keeps it in the feed and silences it. The main sound switch mutes all events
+while preserving individual sound choices.
+New tasks and assignee changes inherit the previous shared preference.
+The feed includes changes to due dates, descriptions, attachments, titles,
+planned dates, priorities, applications (Components), reporters and labels
+when Jira returns these edits in the changelog between two refreshes.
+Your own edits to these fields appear as read in history. A blue dot beside
+the issue key marks unread field edits in the feed. A disabled event is not
+added to history. Existing history is preserved.
+
+Tasklet sends Windows notifications for events with a pop-up even when the
 main window has focus, with or without the desktop widget.
 Jira alerts use a short, soft sound when Windows reports a notification is
 shown. Preview or disable it in Settings → Notifications. Several events in
@@ -151,7 +181,7 @@ pending alerts, the bell also opens history. Viewing
 history preserves unread notifications. The event column fits the event names
 in the search results, leaving the remaining width for issue details.
 One quiet Windows notice is shown per newer version; clicking it opens About.
-Use Settings → About → Update for manual checking, download and confirmed installation.
+Use Settings → About → Check to look for updates. When a newer version is available, choose Update to review it.
 Older versions require their existing Check for updates action once to obtain 0.9.33.
 Download and installation are separate actions. Installation asks for confirmation
 and restarts the app only after its draft/state-safety checks pass. The old EXE is
