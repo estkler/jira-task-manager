@@ -39,13 +39,12 @@ static BOOL WINAPI InputMenu(HMENU menu,UINT flags,int x,int y,int reserved,HWND
         assert(!menu_result);return 0;
     }
     (void)x;(void)y;(void)reserved;(void)rect;assert(owner==g_window&&(flags&TPM_RETURNCMD));menu_count++;
-    assert(GetMenuItemCount(menu)==4);
-    const UINT ids[]={IDM_TIMER_RESET,IDM_TIMER_DURATION,IDC_WEEK,IDM_TIMER_PORTAL};
-    for(int i=0;i<4;i++){
+    const UINT ids[]={IDM_TIMER_RESET,IDM_TIMER_DURATION,IDM_TIMER_PORTAL};
+    assert(GetMenuItemCount(menu)==_countof(ids));
+    for(int i=0;i<(int)_countof(ids);i++){
         MENUITEMINFOW item={.cbSize=sizeof(item),.fMask=MIIM_DATA};assert(GetMenuItemID(menu,i)==ids[i]&&GetMenuItemInfoW(menu,i,TRUE,&item));
         PopupItem *data=(PopupItem*)item.dwItemData;assert(data&&data->plain);
-        const wchar_t *label=i==3?(g_russian?L"Анализ рабочего времени ↗":L"Work time analysis ↗"):
-            i==2?(g_russian?L"Статистика…":L"Statistics…"):
+        const wchar_t *label=i==2?(g_russian?L"Анализ рабочего времени ↗":L"Work time analysis ↗"):
             i==1?(g_russian?L"Длительность рабочего дня":L"Workday length"):
             (g_russian?L"Изменить начало дня…":L"Change start time…");
         if(i==1){

@@ -42,7 +42,7 @@ typedef struct WeekView {
     WeekPanel panels[PANEL_COUNT];
     HFONT number;
     HWND list,search,metrics_tip;
-    wchar_t metrics_text[512];
+    wchar_t metrics_text[1024];
     wchar_t row_tip[2304];
     int tip_row,other_mode;
     RECT search_frame;
@@ -219,7 +219,7 @@ static const wchar_t *WeekEntryTitle(const WeekEntry *e,int task)
 {
     return task>=0&&g_tasks[task].summary?g_tasks[task].summary:e->title;
 }
-/* Count only whole calendar periods, including quiet ones. Today is unfinished. */
+/* Monthly averages run through today. Only the weekly rate requires full weeks. */
 static void WeekRateBounds(WeekView *v)
 {
     SYSTEMTIME current=PlanDate(v->today);
@@ -239,15 +239,14 @@ static void WeekRatesFromHistory(WeekYear *a,const int daily[366][2])
     int start=SummaryShift(jan,a->start_month-1),monday=PlanMonday(start+6);
     int end=a->weekly.until;
     a->weekly=(WeekRate){monday,end,max(0,(end-monday)/7)};
-    a->monthly=(WeekRate){start,SummaryShift(jan,a->full_months),max(0,a->full_months+1-a->start_month)};
+    int last_month=PlanDate(a->until-1).wMonth;
+    a->monthly=(WeekRate){start,a->until,max(0,last_month+1-a->start_month)};
     for(int day=start;day<a->until;day++){
         const int *counts=daily[day-a->first];
         if(day>=monday&&day<end){
             a->weekly.completed+=counts[0];a->weekly.canceled+=counts[1];
         }
-        if(day<a->monthly.until){
-            a->monthly.completed+=counts[0];a->monthly.canceled+=counts[1];
-        }
+        a->monthly.completed+=counts[0];a->monthly.canceled+=counts[1];
     }
 }
 static int WeekMetricValue(int row,int done,int canceled)
@@ -278,10 +277,10 @@ static const wchar_t *WeekNumberForm(int n,const wchar_t *one,const wchar_t *few
     if(n%100>=11&&n%100<=14)return many;
     return n%10==1?one:n%10>=2&&n%10<=4?few:many;
 }
-static void WeekRateLine(WeekRate rate,BOOL monthly,wchar_t out[128])
+static void WeekRateFormula(WeekRate rate,BOOL monthly,wchar_t out[128])
 {
     if(!rate.periods){
-        wcscpy_s(out,128,monthly?(g_russian?L"Ещё нет полных месяцев.":L"No full months yet."):
+        wcscpy_s(out,128,monthly?(g_russian?L"Нет месяцев для расчёта.":L"No months to average yet."):
             (g_russian?L"Ещё нет полных недель.":L"No full weeks yet."));
         return;
     }
@@ -292,11 +291,17 @@ static void WeekRateLine(WeekRate rate,BOOL monthly,wchar_t out[128])
         (g_russian?WeekNumberForm(p,L"неделя",L"недели",L"недель"):(p==1?L"week":L"weeks"));
     wchar_t value[32];WeekRateText(rate,value);
     const wchar_t *sign=value[0]==L'<'?L"":(LONGLONG)n*10%p?L"≈ ":L"= ";
+    swprintf(out,128,L"%d %ls ÷ %d %ls %ls%ls",n,tasks,p,period,sign,value);
+}
+static void WeekRateLine(WeekRate rate,BOOL monthly,wchar_t out[128])
+{
+    if(!rate.periods){WeekRateFormula(rate,monthly,out);return;}
+    wchar_t formula[128];WeekRateFormula(rate,monthly,formula);
     SYSTEMTIME first=PlanDate(rate.from),last=PlanDate(rate.until-1);
-    const wchar_t *label=monthly?(g_russian?L"Полные месяцы":L"Full months"):
+    const wchar_t *label=monthly?(g_russian?L"По месяцам":L"Monthly average"):
         (g_russian?L"Полные недели":L"Full weeks");
-    swprintf(out,128,L"%ls · %02d.%02d–%02d.%02d\n%d %ls ÷ %d %ls %ls%ls",
-        label,first.wDay,first.wMonth,last.wDay,last.wMonth,n,tasks,p,period,sign,value);
+    swprintf(out,128,L"%ls · %02d.%02d–%02d.%02d\n%ls",
+        label,first.wDay,first.wMonth,last.wDay,last.wMonth,formula);
 }
 static void WeekShare(ULONGLONG ms,ULONGLONG total,wchar_t out[32]);
 static wchar_t *WeekMethodText(void)
@@ -305,8 +310,8 @@ static wchar_t *WeekMethodText(void)
     wchar_t first[16],last[16],start[16];
     if(a->start_month>12){
         wcscpy_s(g_week.metrics_text,512,g_russian?
-            L"Пока нет задач Done или Canceled с известной датой\nзакрытия в Jira. Средние считаем за полные недели\nи месяцы с месяца первого закрытия.":
-            L"No Done or Canceled issues with a known closing date in Jira.\nAverages become available after the first complete period.");
+            L"Пока нет задач Done или Canceled с известной датой\nзакрытия в Jira. Среднее за месяц появится после\nпервого закрытия.":
+            L"No Done or Canceled issues with a known closing date in Jira.\nThe monthly average starts with the first closure.");
         return g_week.metrics_text;
     }
     PlanStamp(a->monthly.from,start);
@@ -316,18 +321,18 @@ static wchar_t *WeekMethodText(void)
         L"Берём назначенные на вас задачи по дате закрытия в Jira.\n"
         L"Готово = Done (%d) + Canceled (%d) = %d.\n\n"
         L"Средние с %ls. Начинаем с месяца первого\n"
-        L"закрытия, в следующие годы — с января. Делим число задач\n"
-        L"за полные недели или месяцы на число таких периодов.\n"
-        L"Неделя длится с понедельника по воскресенье.\n"
+        L"закрытия, в следующие годы — с января. Текущий месяц\n"
+        L"учитываем как один месяц. Для недельного среднего берём\n"
+        L"только полные недели с понедельника по воскресенье.\n"
         L"Периоды без задач тоже входят в расчёт.\n\n"
         L"Наведите на число, чтобы увидеть расчёт.":
         L"How totals work · %ls – %ls\n"
         L"We count tasks assigned to you by their closing date in Jira.\n"
         L"Total closed = Done (%d) + Canceled (%d) = %d.\n\n"
         L"Averages from %ls. Start with the first month with a\n"
-        L"closure, then January in later years. Divide closures in\n"
-        L"complete weeks or months by the number of those periods.\n"
-        L"Weeks run Monday through Sunday.\n"
+        L"closure, then January in later years. The current month\n"
+        L"counts as one month. Weekly averages use only complete\n"
+        L"weeks from Monday through Sunday.\n"
         L"Periods with no tasks count too.\n\n"
         L"Hover over a number to see its calculation.",
         first,last,a->done,a->canceled,a->done+a->canceled,start);
@@ -356,8 +361,8 @@ static wchar_t *WeekMetricsText(int row)
         WeekRateLine(WeekMetricRate(v->annual.weekly,row),FALSE,weekly);
         WeekRateLine(WeekMetricRate(v->annual.monthly,row),TRUE,monthly);
         swprintf(v->metrics_text+used,_countof(v->metrics_text)-used,g_russian?
-            L"%ls\n\n%ls\n\nВ итог входят все закрытия за год. Для средних\nберём только полные периоды, включая пустые.":
-            L"%ls\n\n%ls\n\nTotals cover the year. Averages use only complete\nperiods, including those with no tasks.",weekly,monthly);
+            L"%ls\n\n%ls\n\nУчитываем все месяцы и только полные недели,\nвключая периоды без задач.":
+            L"%ls\n\n%ls\n\nWe count all months and only complete weeks,\nincluding periods with no tasks.",weekly,monthly);
     }
     return v->metrics_text;
 }
@@ -856,8 +861,10 @@ static wchar_t *WeekReport(void)
             wchar_t start[16];PlanStamp(a->monthly.from,start);
             n+=swprintf(s+n,capacity-n,g_russian?L"Средние с %ls · ":L"Averages from %ls · ",start);
         }
-        n+=swprintf(s+n,capacity-n,g_russian?L"Полных недель %d · полных месяцев %d\r\n":L"Full weeks %d · full months %d\r\n",
-            a->weekly.periods,a->monthly.periods);
+        const wchar_t *ongoing=a->monthly.periods&&a->full_months<12?
+            (g_russian?L" (включая текущий)":L" (including the current month)"):L"";
+        n+=swprintf(s+n,capacity-n,g_russian?L"Полных недель %d · месяцев %d%ls\r\n":L"Full weeks %d · months %d%ls\r\n",
+            a->weekly.periods,a->monthly.periods,ongoing);
         if(g_week.unknown)n+=swprintf(s+n,capacity-n,g_russian?L"Без даты закрытия пропущено задач — %d\r\n":L"Skipped tasks without a closing date — %d\r\n",g_week.unknown);
         n+=swprintf(s+n,capacity-n,g_russian?L"\r\nЗадачи · %ls · %ls · %ls\r\n":L"\r\nTasks · %ls · %ls · %ls\r\n",
             SummaryLabel(g_week.period),period,WeekModeLabel(g_week.mode));
@@ -1235,6 +1242,7 @@ static void WeekRebuild(BOOL reset);
 static void RefreshWeek(void)
 {
     HWND w=g_week_window;if(!w||!g_week.list)return;
+    YearStopMotion(w);
     WeekView *v=&g_week;HWND list=v->list;
     SYSTEMTIME now;GetLocalTime(&now);
     SummaryDates(v,now);
@@ -1593,6 +1601,30 @@ static void WeekDraw(const DRAWITEMSTRUCT *d)
         WeekFocus(d,on&&primary?active_ink:AccentColor());
     }
 }
+/* Paint each moving cell in one blit so its background never flashes between frames. */
+static void WeekPaintChartItem(const DRAWITEMSTRUCT *item)
+{
+    BOOL group=item->CtlID==YEAR_APPS||item->CtlID==YEAR_REPORTERS;
+    if(group&&item->itemID>=(UINT)g_week.panels[item->CtlID-YEAR_APPS].count)return;
+    RECT r=item->rcItem;
+    if(IsRectEmpty(&r))return;
+    int width=r.right-r.left,height=r.bottom-r.top;
+    HDC buffer=CreateCompatibleDC(item->hDC);
+    HBITMAP image=buffer?CreateCompatibleBitmap(item->hDC,width,height):NULL;
+    HGDIOBJ old=image?SelectObject(buffer,image):NULL;
+    DRAWITEMSTRUCT draw=*item;
+    if(old){
+        draw.hDC=buffer;
+        SetViewportOrgEx(buffer,-r.left,-r.top,NULL);
+    }
+    if(group)YearDrawGroup(&draw);else WeekDraw(&draw);
+    if(old){
+        BitBlt(item->hDC,r.left,r.top,width,height,buffer,r.left,r.top,SRCCOPY);
+        SelectObject(buffer,old);
+    }
+    if(image)DeleteObject(image);
+    if(buffer)DeleteDC(buffer);
+}
 /* Update numbers in place, keeping selection, focus and scroll position. */
 static void WeekUpdateTime(void)
 {
@@ -1754,7 +1786,8 @@ static LRESULT CALLBACK WeekProc(HWND w,UINT msg,WPARAM wp,LPARAM lp)
         }else WeekScroll(wp);
         return 0;
     case WM_TIMER:
-        if(wp==2){KillTimer(w,2);WeekCopyCaption();}
+        if(wp==YEAR_MOTION_TIMER)YearMotionTick(w,GetTickCount64());
+        else if(wp==2){KillTimer(w,2);WeekCopyCaption();}
         else if(!IsIconic(w))WeekUpdateTime();
         return 0;
     case WM_MEASUREITEM:
@@ -1762,7 +1795,7 @@ static LRESULT CALLBACK WeekProc(HWND w,UINT msg,WPARAM wp,LPARAM lp)
         ((MEASUREITEMSTRUCT*)lp)->itemHeight=Wk(WEEK_ROW_HEIGHT);return TRUE;
     case WM_DRAWITEM:
         if(((DRAWITEMSTRUCT*)lp)->CtlType==ODT_MENU)DrawNativeMenuItem((DRAWITEMSTRUCT*)lp);
-        else if(wp==YEAR_APPS||wp==YEAR_REPORTERS)YearDrawGroup((DRAWITEMSTRUCT*)lp);
+        else if(wp>=YEAR_JAN&&wp<=YEAR_REPORTERS)WeekPaintChartItem((DRAWITEMSTRUCT*)lp);
         else if(wp==IDC_CLEAR_SEARCH)DrawOwnerButton((DRAWITEMSTRUCT*)lp);
         else WeekDraw((DRAWITEMSTRUCT*)lp);
         return TRUE;
@@ -1799,7 +1832,16 @@ static LRESULT CALLBACK WeekProc(HWND w,UINT msg,WPARAM wp,LPARAM lp)
         }
         if(id==YEAR_PICK){
             if(!YearPick(w))return 0;
-        }else if(id>=YEAR_BOTH&&id<=YEAR_CANCELED)g_week.metric=YearMetrics[id-YEAR_BOTH];
+        }else if(id>=YEAR_BOTH&&id<=YEAR_CANCELED){
+            int metric=YearMetrics[id-YEAR_BOTH];
+            if(!g_week.overview||metric==g_week.metric)return 0;
+            if(YearAvailable()&&CommentAnimationEnabled())YearBeginMotion(w);
+            else YearStopMotion(w);
+            g_week.metric=metric;
+            for(int p=0;p<PANEL_COUNT;p++)SendMessageW(g_week.panels[p].list,LB_SETTOPINDEX,0,0);
+            WeekRebuild(TRUE);
+            return 0;
+        }
         else if(id>=YEAR_JAN&&id<=YEAR_DEC){
             int m=id-YEAR_JAN+1;if(!YearHasMonth(m))return 0;
             g_week.month=g_week.month==m?0:m;
@@ -1866,6 +1908,7 @@ static LRESULT CALLBACK WeekProc(HWND w,UINT msg,WPARAM wp,LPARAM lp)
         return 0;
     }
     case WM_DESTROY:
+        YearStopMotion(w);
         WeekTick(TRUE);free(g_week.rows);free(g_week.issues);free(g_week.members);WeekClearPanels(&g_week);
         WeekFontsFree();g_week=(WeekView){0};g_week_window=NULL;return 0;
     }

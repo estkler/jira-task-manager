@@ -1042,10 +1042,9 @@ static void ShowWidgetTimerMenu(HWND widget)
         if(GetFocus()==edit)SendMessageW(edit,EM_SETSEL,0,-1);
         else EndWidgetStartEdit();
     }else if(command==IDM_TIMER_PORTAL)OpenPortal();
-    else if(command==IDC_WEEK)ShowWeek();
 }
 
-enum { WIDGET_MENU_HIDE=3001,WIDGET_MENU_TASK,WIDGET_MENU_THEME,WIDGET_MENU_HISTORY,WIDGET_MENU_TIMER,WIDGET_MENU_OPEN };
+enum { WIDGET_MENU_HIDE=3001,WIDGET_MENU_TASK,WIDGET_MENU_THEME,WIDGET_MENU_HISTORY,WIDGET_MENU_OPEN };
 
 static void ToggleNotificationMute(void)
 {
@@ -1067,7 +1066,6 @@ static void ShowWidgetActions(HWND widget)
     AddNativeMenuItem(menu,MF_STRING,IDM_TRAY_MUTE,NotificationMuteAction());
     AddNativeMenuItem(menu,MF_STRING,WIDGET_MENU_HISTORY,g_russian?L"История уведомлений":L"Notification history");
     AddNativeMenuItem(menu,MF_SEPARATOR,0,NULL);
-    AddNativeMenuItem(menu,MF_STRING,WIDGET_MENU_TIMER,g_russian?L"Таймер…":L"Timer…");
     AddNativeMenuItem(menu,MF_STRING,WIDGET_MENU_TASK,g_widget_hide_task?
         (g_russian?L"Показать задачи в виджете":L"Show tasks in widget"):
         (g_russian?L"Скрыть задачи в виджете":L"Hide tasks in widget"));
@@ -1087,7 +1085,6 @@ static void ShowWidgetActions(HWND widget)
     case WIDGET_MENU_OPEN:OpenMainFromDesktopWidget();break;
     case IDM_TRAY_MUTE:ToggleNotificationMute();break;
     case WIDGET_MENU_HISTORY:OpenWidgetDetails(widget,FALSE);break;
-    case WIDGET_MENU_TIMER:ShowWidgetTimerMenu(widget);break;
     case WIDGET_MENU_TASK:
         if(WritePrivateProfileStringW(L"DesktopWidget",L"HideTask",g_widget_hide_task?L"0":L"1",g_settings_path)){
             g_widget_hide_task=!g_widget_hide_task;

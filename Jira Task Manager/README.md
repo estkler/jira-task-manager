@@ -1,4 +1,14 @@
-# Jira Tasklet
+# Jira Tasklet for Windows
+
+This guide covers the native client. See the [user guide](../README.md) for a
+quick start and the [changelog](../CHANGELOG.md) for release history.
+
+**Incoming** lists issues assigned to you. **Outgoing** lists issues you reported.
+Search and filter the list, use available Jira transitions and post comments.
+Favorites, pins, dimming, folder links and personal notes stay local.
+The desktop widget shows a timer, active tasks and a notification feed.
+
+## Jira connection and refresh
 
 Automatic Jira refresh uses a lightweight, paginated membership index and fetches
 details only for new or changed issues. Requests share one serialized transport;
@@ -34,6 +44,8 @@ The Jira account card shows the connected user without token fragments or local
 token labels. Replace token verifies the new credential before saving it; a
 canceled or failed replacement preserves the existing connection and local data.
 
+## Task list and due dates
+
 Due dates appear before Status, using the standard Jira `duedate` field in
 existing detail requests. Today is amber, overdue dates are red with an explicit
 label, and completed issues retain a neutral date. Empty values stay blank; the
@@ -41,17 +53,41 @@ column disappears when no valid dates exist. At narrow widths, dates use a compa
 numeric format with `!` for overdue; hover retains the full date. Date-only values
 are never shifted through UTC, and day rollover updates labels locally.
 
-Left-click the workday timer to switch between digital time and percentage.
-Ctrl+left-click toggles the countdown and restores the previous format on a second click.
-Right-click opens the timer menu. Task-row hover includes the free space after the last column;
-status, issue-key and note/comment action targets remain precise.
+Right-click a task to link a folder or drag a folder onto its row. If there is no
+link, hovering reveals the add-folder action after the comment and note icons.
+Existing links appear before those icons. In **Settings → General → Issue folders**,
+automatic matching is opt-in. The scan starts with direct children and stops at
+the first matching depth, up to four levels. A manual link takes precedence.
 
-The interface and Windows display metadata use Jira Tasklet. Existing owned Desktop,
-Programs and Startup shortcuts migrate to Jira Tasklet.lnk while retaining launch parameters.
-The installed EXE, internal resource identity and update asset names remain compatible with Jira Task Manager;
-no data or credential migration is needed.
+## Workday and planning
 
-## Version 0.9.41
+Click the timer to switch between elapsed and remaining time. Right-click to
+edit today's start or duration, or open Work time analysis. **Settings → General** controls
+the default workday length and percentage display. The default is nine hours.
+**My plan** shows open issues assigned to you on a timeline using Target start and
+Target end. The due date in the main list is independent of these fields.
+
+## Statistics
+
+Open **Statistics** next to **My plan** in the main window.
+
+The yearly Summary counts Done and Canceled for issues currently assigned to you.
+Select a year, filter the chart by status or month, then click an application or
+reporter to expand its group in Tasks. Applications come from Jira Components.
+A task can belong to several groups but counts once in the yearly total.
+
+The Done average includes the current month through today. The first year starts
+with the first known Done or Canceled month, later years in January. Zero months
+count. Hover over the average for monthly values and the calculation. Weekly
+averages use completed Monday–Sunday weeks. The chart compares completed months
+for highs and lows. Tasks supports date ranges, sorting, search and copied reports.
+
+Tasklet tracking estimates time locally while a single assigned issue is In Progress.
+It pauses on lock, suspend, stale sync, uncertain active status or five minutes of
+inactivity. Records are stored per account on this PC for up to 106 weeks.
+Tasklet never sends these estimates to Jira.
+
+## Status changes and display
 
 Unseen external status changes have a small persistent dot. Click it to see the
 previous and current statuses, then acknowledge with Got it. A confirmed local
@@ -79,7 +115,10 @@ elapsed time continues beyond that threshold.
 The bar tooltip shows the workday percentage; digital time and countdown tooltips tick
 while open using the existing one-second timer, without Jira requests.
 
-Native updates are available in Settings → About → Update. Discovery checks run
+## Updates
+
+Open **Settings → About → Check**. When an update is available, choose **Update** to
+review the release notes and download it. Automatic checks run
 shortly after startup and then at the interval set in Settings → Jira (15–45
 minutes, default 30). Checks defer while locked/asleep or busy. Diagnostics
 record the start and result of each check, reasons for deferral and Windows
@@ -106,25 +145,41 @@ signature: channel trust depends on HTTPS and control of the GitHub repository.
 No external updater runtime, service, administrator elevation or Windows-security
 bypass is introduced. The update helper uses the same EXE in a separate native mode.
 
-Version 0.9.31 adds bookmarks, modeless completion feedback, comment attachment
-viewing, avatars/cache, comment/status tray alerts and compact preference pages
-to the published 0.9.30 baseline, without another Jira polling schedule.
+## Notifications and widget
 
-Settings → Notifications has three independent switches for task/comment/status
-Windows alerts and related in-app activity indicators. All default on. Status
-changes detected outside this app notify even while its window is active; the
-checkbox is labelled "Notify about status changes by a manager". Comma-separated author email exclusions default to
+**Settings → Notifications** has 13 event rows. The defaults are grouped below.
+
+| Events | Default delivery |
+| --- | --- |
+| New issue, comment, status, assignee, due date, description, attachment | Feed, Pop-up and Sound |
+| Title, planned dates, priority | Feed and Pop-up |
+| Component, reporter, labels | Feed only |
+
+Clearing Feed disables the event. Pop-up requires Feed, and Sound requires Pop-up.
+The main **Jira notification sound** switch mutes all event sounds while preserving
+each row's choice. **Preview sound** plays a sample. Windows alerts can appear
+with or without the widget, even while the main window has focus.
+
+The widget lists In Progress, Upload project and In Review in that order.
+New events expand the feed, reveal the newest items and open all task groups.
+Click a heading to collapse a group. Use the bell to toggle the feed or open
+history when there are no pending alerts. History is also in the widget menu.
+Field changes depend on the changelog Jira returns between refreshes.
+
+Comma-separated author email exclusions default to
 `no-mail@kama.gs`; an explicitly empty field disables exclusions. Matching is
 case-insensitive and exact, requires Jira's `emailAddress`, and never guesses by
 display name. Excluded comments are hidden without hiding their issues. Saving
 local preferences does not verify credentials when the account is unchanged.
-The normal settings window stays 430×360 DIP; the compact page scrolls only if
-its contents no longer fit. Comment alerts share the existing Jira refresh,
+The settings client area is 430×468 DIP. The notification table scrolls below
+fixed column headings. Comment alerts share the existing Jira refresh,
 persist consumed comment IDs, ignore self-authored comments by stable identity,
 include completed tasks, and combine simultaneous task/comment arrivals into
-one quiet Windows notification. Changing exclusions clears cached excluded
+one Windows notification. Changing exclusions clears cached excluded
 previews immediately, including offline; revealing older comments does not
 generate history alerts across restarts.
+
+## Settings and task marks
 
 Settings → General has a separate Show task totals in tabs checkbox. Hiding totals
 keeps the tab activity +counts visible, subject to the independent task/comment
@@ -138,28 +193,22 @@ choices are preserved). Turning it off
 hides All in both task scopes and gives its toolbar space to search. If All
 was selected, Current becomes active without clearing the query; Done is not
 changed. The checkbox previews immediately, Save persists it, and Cancel restores
-the previous visibility. This unreleased option does not change Jira data.
+the previous visibility. These options only affect the local view.
 Show the Done tab is independent and on by default. Hiding an active Done tab
 falls back to Current without clearing search; hidden tab slots return to search.
 Both visibility preferences preview live, respect Save/Cancel, and apply in both
 task scopes. Current remains available even if All and Done are both hidden.
 
-Settings have four tabs in visual order: Jira, General, Notifications, About.
-General groups the default workday length, task list preferences, and startup
-and tray controls. The tray-menu task limit is a full-width native slider with integer values 1–30,
-an immediate numeric readout, and the existing stored preference (default 20).
-The refresh slider has seven subtle five-minute ticks aligned to its selectable positions, with numeric labels at15/30/45. The tray slider likewise marks each integer1–30, retaining its three numeric labels. Native position changes invalidate the whole custom control, clearing the old thumb, halo and selected track during dragging and keyboard navigation. The complete slider is composed in memory and presented in one copy, avoiding cleared or half-drawn tick frames; stock synchronous position redraw is suppressed. Low-memory allocation failure keeps a complete direct-drawing fallback. Both sliders select the nearest allowed value directly where the track is clicked,
-instead of moving by one page. Pointer dragging snaps to 5-minute refresh steps or
-individual tray tasks. The native keyboard/value provider remains intact. Their
-slim tracks, round thumbs, focus cues and disabled states follow the active theme;
-dark mode has no light control rectangle. Hiding, disabling or canceling a drag
-releases pointer capture without committing the preference.
-Jira retains connection/account actions and its full-width 15–45-minute refresh
-slider. The shared Defaults footer button stages the factory settings without changing the Jira connection, URL/token drafts, local data, timer, theme or language. Save applies; Cancel discards, including checkbox edits after reset. Defaults are refresh30/tray20, startup off, totals on, All off/Done on, all three alerts on, the standard excluded author and avatar cache7days. Busy account/Jira/update operations block resetting. Avatar cache opens from General in a separate owned window
-with the existing shared Save/Cancel and avatar-cache draft. Notification
-preferences and all About/update/diagnostics/contact actions remain available.
-Validation/status messages are shared across all pages; busy account checks
-freeze the new controls too. Neither sliders nor tab changes save drafts.
+Settings has four tabs. Jira handles accounts and refresh, General handles
+appearance, startup, tray, workday, folders and the task list, Notifications
+controls event delivery, and About provides updates and support.
+The Jira slider uses five-minute steps from 15 to 45. The tray limit ranges
+from 1 to 30 tasks. Both support dragging, direct clicks and keyboard input.
+
+Defaults stages a reset without changing the connection, token drafts, local
+data or current timer. Save applies the choices and Cancel discards them.
+The default refresh interval is 30 minutes and the tray limit is 20 tasks.
+Busy account, Jira and update operations block reset.
 
 Click a row to show its star and pin. Ctrl-click adds rows to the selection.
 Shift-click and dragging across task titles select a range. Drag from a star or
@@ -174,6 +223,8 @@ The star beside Search opens Favorites. Existing favorites are preserved in
 files. Both are scoped to the Jira server and user. Right-click the search star
 to edit or clear the entire favorites list. Search and existing filters apply
 in Favorites. Task marks use local storage without Jira requests.
+
+## Comment images and avatars
 
 Comment media: Jira wiki image references and ADF attachment IDs
 (or unambiguous media alt filenames) produce image thumbnails under the comment
@@ -195,8 +246,8 @@ bitmaps at 16 MiB; a single WIC decode bounds codec scratch memory. The enlarged
 bitmap fits within 1920×1440. Rapid viewer activations coalesce behind one worker;
 obsolete results are discarded, and the viewer retains its own asset reference
 after the source feed closes. Comment attachments have no disk cache. Avatars use
-a bounded disk cache isolated by Jira server and stable account identity; its
-retention is controlled in General → Advanced. No external libraries,
+a bounded disk cache isolated by Jira server and stable account identity.
+The default refresh interval is seven days. No external libraries,
 services or additional polling timers are added.
 
 Known rare recovery limitation: if Windows refuses the viewer's completion
@@ -209,6 +260,8 @@ remains Jira Task Manager.exe for compatibility with existing installations and 
 About uses compact sections, one version label, one update action and quiet Report a problem / Diagnostics links.
 Internal data, credential and window-class names remain unchanged to preserve settings,
 encrypted notes/templates, the timer and single-instance compatibility.
+
+## Completion and task switching
 
 The completion dialog uses the same compact header and surfaces as notes/comments.
 Five native-drawn stars preview ratings on hover; clicking commits the choice,
@@ -258,28 +311,13 @@ retain ordinary feedback. Filter/sort/scroll, column resize, theme/DPI/layout ch
 and cancellation release the temporary pixel layer. A dismissing mouse click is
 consumed through release so it cannot act on a different issue beneath the motion.
 
-Notification preferences are compact, and Advanced opens in a separate owned
-window. Email exclusions show a scrollbar only when needed. Native checkbox
-captions follow light/dark themes, including live theme changes. The Jira refresh
-slider offers 15–45 minutes in 5-minute steps, with a live value and 15/30/45 marks;
-the default is 30 minutes. Save commits the selected value and Cancel keeps the
-previous interval. Legacy values are clamped to the range and rounded to the nearest step.
-
 The status filter is grouped with the STATUS header, centered as one unit without
 changing column widths. For tasks without Jira comments, the context menu offers
 Add comment (Написать Jira комментарий) instead of Jira comments; existing comment feeds keep their usual label.
 
-Approved visual choices (2026-10-05): the application logo is a single white check
-on a rounded blue tile, with no inner card or horizontal bars. Keep the same
-silhouette at every icon size. The current icon-only assigned/reported scope
-switch is the selected variant; do not redesign it as part of logo updates.
+## Timer, notes and comments
 
-Jira Tasklet is a native Win32 desktop client for personal Jira tasks. It provides search,
-sorting, per-tab status filters, Jira workflow transitions, task activation, comments,
-DPAPI-encrypted local notes and completion-comment templates, a workday timer, tray controls
-and light/dark themes.
-
-The workday timer continues counting after nine hours. Its elapsed digits then become
+After the configured workday ends, elapsed time keeps increasing. Its digits become
 bold red; the ordinary-color caption reads “Пора домой” / “Time to go home”, followed
 by the transparent U+1F917 Sample artwork from Unicode's emoji chart. The PNG is
 embedded locally, with its provenance and upstream notices in `Assets`; no download
@@ -320,11 +358,10 @@ Each changed size completes painting of the popover and all its child controls b
 the next drag event, instead of relying on idle-time WM_PAINT delivery during rapid resizing.
 
 New Jira tasks show a small NEW marker until the task is clicked. The first successful list
-establishes the baseline; later additions are tracked per account across restarts. When the
-window is hidden or inactive, a tray notification announces new arrivals.
-NEW, the comment marker and the note marker share one reserved cluster after the title;
-long titles are shortened to leave room for all three. Clicking an icon next to NEW still
-opens the intended popover when the task becomes seen and the badge disappears.
+establishes the baseline. Later additions are tracked per account across restarts.
+When Pop-up is enabled, new tasks can trigger a Windows notification even if
+Tasklet is active. The NEW badge and visible actions share space after the title.
+Clicking an icon next to NEW still opens the intended panel when the badge disappears.
 Right-clicking a task opens its context menu, including the local-note action. Notes are encrypted on this computer and
 saved as text changes, so a crash while editing does not discard already typed text.
 If a disk write fails, the popover keeps the text visible for another attempt.
@@ -332,10 +369,10 @@ Right-clicking a task also gives the row the same brief feedback as a left click
 highlight remains while its compact, non-indented context menu is open.
 The outgoing scope shows Jira issues reported by the current account,
 including issues assigned to other people. The All, Current, and Done tabs filter either
-assigned or reported issues. Switching scopes preserves the selected tab; status filters
-remain independent for each scope/tab.
-Two permanent mode buttons precede the search field: inbox for assigned tasks,
-paper plane for reported tasks. Both buttons share one neutral rounded frame; the selected segment
+assigned or reported issues. Switching scopes preserves the selected tab.
+Each scope and tab keeps its own status filter.
+Two permanent mode buttons follow the search field. Use the inbox for assigned tasks and the
+paper plane for reported tasks. Both buttons share one neutral rounded frame. The selected segment
 has a quiet panel-colored background and blue glyph, without the status tabs' underline,
 and the window caption names the current mode. A quiet in-button counter shows
 tasks with new tasks or unread comments in that button's own scope; one task with
@@ -406,14 +443,8 @@ Jira's simple class-based SVG colors are converted to presentation attributes; a
 external resources, imports and unsupported CSS are rejected. No third-party renderer ships.
 Encoded avatars are cached under `%LOCALAPPDATA%/Task Manager/avatar-cache`, scoped to server
 and stable account identity. A valid stale avatar stays visible if refresh fails. The cache is
-bounded to 256 files and 32 MiB and excludes tokens. Settings → General → Avatar cache
-contains the refresh interval, default 7 days (1–365).
-
-The Avatar cache window opens beside Settings, with a left or onscreen fallback.
-Closing it retains its draft;
-Save in Settings persists it and Cancel discards it. Its font/layout follows monitor DPI and
-its theme follows the application. Email exclusions show a scrollbar only when wrapped text
-overflows the field. Notifications no longer contain the redundant explanatory caption.
+bounded to 256 files and 32 MiB and excludes tokens. The cache uses the saved
+refresh interval (1–365 days, default 7).
 
 Unavailable return-to-work attempts from Review/Upload project/Done use contextual RU/EN
 information pointing to the manager, without “statuses unchanged” copy. Availability still
@@ -422,16 +453,16 @@ warnings; unavailable pauses name On Hold, not In Progress.
 
 ## Data and diagnostics
 
-Status-change tray notifications have an independent default-on setting,
-“Уведомлять об изменении статуса менеджером”. They also appear while Task Manager
-is active, at the next successful Jira refresh. Multiple arrivals share one balloon.
-The first snapshot after launch/account change is a baseline, not historical activity.
-Own transitions through this app are excluded by issue key and expected destination;
-failed reloads retain that journal until a successful refresh. The current snapshot
-API does not identify the change author or their role: other changes, including
-your own edits in the Jira browser, are treated as external status changes.
+Status notifications use the Status changed row in Notifications.
+The first successful refresh after restart can compare statuses against the
+previous verified snapshot for the same account. Without a matching baseline,
+Tasklet cannot detect earlier changes. A snapshot comparison shows the net
+change. Transitions confirmed in Tasklet are matched by issue key and expected
+destination. A status change alone does not establish the author's role.
 
-- settings and encrypted local notes: `%LOCALAPPDATA%/Task Manager/settings.ini`
+- Preferences live in `%LOCALAPPDATA%/Task Manager/settings.ini`.
+- Encrypted notes use `settings.ini.note_*.dat` alongside the settings file.
+- Per-account time records use `settings.ini.week-*.bin`.
 - Jira PAT: Windows Credential Manager target `Task Manager:Jira:PAT`
 - active lifecycle log: `diagnostics/Task Manager.log`
 - current-session marker: `diagnostics/Task Manager.running`

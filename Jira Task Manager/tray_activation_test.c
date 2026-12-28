@@ -69,6 +69,10 @@ static BOOL TrayNoAccount(void){return FALSE;}
 static BOOL WINAPI TrayMenu(HMENU menu,UINT flags,int x,int y,int reserved,HWND owner,const RECT *rect){
     tray_test_menus++;
     if(tray_test_menu_result==WIDGET_MENU_OPEN){
+        const UINT actions[]={WIDGET_MENU_OPEN,0,IDM_TRAY_MUTE,WIDGET_MENU_HISTORY,0,
+                              WIDGET_MENU_TASK,WIDGET_MENU_THEME,0,WIDGET_MENU_HIDE};
+        assert(GetMenuItemCount(menu)==(int)_countof(actions));
+        for(int i=0;i<(int)_countof(actions);i++)assert(GetMenuItemID(menu,i)==actions[i]);
         MENUITEMINFOW info={.cbSize=sizeof(info),.fMask=MIIM_DATA|MIIM_ID};
         assert(GetMenuItemInfoW(menu,0,TRUE,&info)&&info.wID==WIDGET_MENU_OPEN);
         PopupItem *item=(PopupItem*)info.dwItemData;

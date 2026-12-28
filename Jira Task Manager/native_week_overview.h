@@ -64,6 +64,85 @@ static const wchar_t *YearMode(int i)
 {
     return i==WEEK_METRIC_BOTH?(g_russian?L"Всего":L"Total"):WeekMetricNames[i];
 }
+/* Interpolate screen proportions only. Counts, tooltips and drill-down always
+   refer to the selected metric, even on the first frame. */
+enum { YEAR_MOTION_TIMER=3, YEAR_MOTION_MS=250, YEAR_VISIBLE_GROUPS=12 };
+typedef struct YearColumn { double fraction; COLORREF color; } YearColumn;
+typedef struct YearGroupStart { wchar_t id[258]; double fraction; } YearGroupStart;
+typedef struct YearMotion {
+    BOOL active;
+    ULONGLONG started;
+    double progress;
+    YearColumn columns[12];
+    int count[PANEL_COUNT];
+    YearGroupStart groups[PANEL_COUNT][YEAR_VISIBLE_GROUPS];
+} YearMotion;
+static YearMotion year_motion;
+
+static YearColumn YearColumnFrame(int m)
+{
+    int n=WeekMonthValue(m);
+    BOOL full=YearHasMonth(m)&&m<=g_week.annual.full_months;
+    BOOL peak=full&&n&&g_week.peak&&n==WeekMonthValue(g_week.peak);
+    BOOL low=full&&!peak&&g_week.low&&n==WeekMonthValue(g_week.low);
+    YearColumn column={(double)n/max(1,g_week.ceiling),
+        m==g_week.month||peak?AccentColor():low?MutedColor():ProgressBlend(PanelColor(),AccentColor(),g_dark?0.58:0.39)};
+    if(year_motion.active){
+        YearColumn from=year_motion.columns[m-1];
+        column.fraction=from.fraction+(column.fraction-from.fraction)*year_motion.progress;
+        column.color=ProgressBlend(from.color,column.color,year_motion.progress);
+    }
+    return column;
+}
+static double YearGroupFrame(int p,const WeekBreakdown *row)
+{
+    int total=g_week.month?WeekMonthValue(g_week.month):WeekMetricValue(g_week.metric,g_week.annual.done,g_week.annual.canceled);
+    double target=(double)row->count/max(1,total);
+    if(!year_motion.active)return target;
+    double from=0;
+    for(int i=0;i<year_motion.count[p];i++){
+        const YearGroupStart *old=&year_motion.groups[p][i];
+        if(!(p==PANEL_APPS?_wcsicmp(old->id,row->id):wcscmp(old->id,row->id))){
+            from=old->fraction;break;
+        }
+    }
+    return from+(target-from)*year_motion.progress;
+}
+static void YearStopMotion(HWND w)
+{
+    if(!year_motion.active)return;
+    KillTimer(w,YEAR_MOTION_TIMER);
+    ZeroMemory(&year_motion,sizeof(year_motion));
+}
+static void YearBeginMotion(HWND w)
+{
+    /* Sample the last frame on a rapid reversal. Never retain row pointers
+       across WeekCollect, which reallocates and reorders both groups. */
+    YearMotion next={0};
+    for(int m=1;m<=12;m++)next.columns[m-1]=YearColumnFrame(m);
+    for(int p=0;p<PANEL_COUNT;p++){
+        WeekPanel *panel=&g_week.panels[p];
+        int first=max(0,(int)SendMessageW(panel->list,LB_GETTOPINDEX,0,0));
+        for(int i=first;i<panel->count&&next.count[p]<YEAR_VISIBLE_GROUPS;i++){
+            YearGroupStart *start=&next.groups[p][next.count[p]++];
+            wcscpy_s(start->id,_countof(start->id),panel->rows[i].id);
+            start->fraction=YearGroupFrame(p,panel->rows+i);
+        }
+    }
+    YearStopMotion(w);
+    if(SetTimer(w,YEAR_MOTION_TIMER,16,NULL)){
+        next.active=TRUE;next.started=GetTickCount64();year_motion=next;
+    }
+}
+static void YearMotionTick(HWND w,ULONGLONG now)
+{
+    if(!year_motion.active)return;
+    double t=(double)(now-year_motion.started)/YEAR_MOTION_MS;
+    if(t>=1||IsIconic(w)||!g_week.overview)YearStopMotion(w);
+    else year_motion.progress=t*t*(3-2*t);
+    for(int id=YEAR_JAN;id<=YEAR_DEC;id++)InvalidateRect(GetDlgItem(w,id),NULL,FALSE);
+    for(int p=0;p<PANEL_COUNT;p++)InvalidateRect(g_week.panels[p].list,NULL,FALSE);
+}
 static void YearFillBreakdown(WeekPanel *panel)
 {
     HWND list=panel->list;
@@ -97,9 +176,9 @@ static void YearDrawGroup(const DRAWITEMSTRUCT *d)
     if(stop>start){
         RECT bar={start,mid-Wk(2),stop,mid+Wk(2)};
         PlanPill(dc,bar,ProgressBlend(PanelColor(),MutedColor(),0.13),Wk(4));
-        int total=g_week.month?WeekMonthValue(g_week.month):WeekMetricValue(g_week.metric,g_week.annual.done,g_week.annual.canceled);
-        bar.right=start+max(Wk(4),MulDiv(stop-start,row->count,max(1,total)));
-        PlanPill(dc,bar,ProgressBlend(PanelColor(),AccentColor(),0.55),Wk(4));
+        double fraction=YearGroupFrame(d->CtlID-YEAR_APPS,row);
+        bar.right=start+max(Wk(4),(int)((stop-start)*fraction+0.5));
+        if(fraction>0)PlanPill(dc,bar,ProgressBlend(PanelColor(),AccentColor(),0.55),Wk(4));
     }
     wchar_t text[24];swprintf(text,24,L"%d",row->count);
     PlanText(dc,r,text,g_week.strong,TextColor(),DT_RIGHT);
@@ -194,14 +273,13 @@ static void YearDrawControl(const DRAWITEMSTRUCT *d,BOOL hot)
         BOOL valid=YearHasMonth(m),selected=m==v->month,partial=m>v->annual.full_months;
         int n=WeekMonthValue(m);
         BOOL peak=valid&&!partial&&n&&v->peak&&n==WeekMonthValue(v->peak);
-        BOOL low=valid&&!partial&&!peak&&v->low&&n==WeekMonthValue(v->low);
         if(hot||selected)PlanPill(dc,(RECT){1,0,r.right-1,r.bottom},ProgressBlend(PanelColor(),AccentColor(),selected?0.13:0.06),Wk(8));
-        int height=valid&&n?max(2,MulDiv(n,max(2,y-Wk(20)),max(v->ceiling,1))):0;
+        YearColumn frame=YearColumnFrame(m);
+        int height=valid&&frame.fraction>0?max(2,(int)(frame.fraction*max(2,y-Wk(20))+0.5)):0;
         int half=max(2,min(Wk(20),r.right/4));
-        COLORREF bar=selected||peak?AccentColor():low?MutedColor():ProgressBlend(PanelColor(),AccentColor(),g_dark?0.58:0.39);
         if(height){
             RECT column={mid-half,y-height,mid+half,y};
-            PlanFill(dc,column,bar);
+            PlanFill(dc,column,frame.color);
             if(partial){
                 int save=SaveDC(dc);
                 IntersectClipRect(dc,column.left,column.top,column.right,column.bottom);
@@ -228,9 +306,31 @@ static BOOL YearCompare(void)
 static wchar_t *YearRateTip(void)
 {
     WeekYear *a=&g_week.annual;
-    wchar_t rate[128],compare[180]=L"";
+    wchar_t rate[128],compare[180]=L"",months[224]=L"",sum[192]=L"",current[112]=L"";
     if(WeekMetricIncomplete(WEEK_METRIC_DONE))return WeekMetricsText(WEEK_METRIC_DONE);
-    WeekRateLine(a->monthly,TRUE,rate);
+    WeekRateFormula(a->monthly,TRUE,rate);
+    /* The annual average always uses Done, independently of the chart filter. */
+    int periods=a->monthly.periods;
+    for(int i=0;i<periods;i++){
+        int month=a->start_month+i,n=a->months[month-1][0];
+        size_t used=wcslen(months);
+        swprintf(months+used,_countof(months)-used,L"%ls%ls %d",
+            i%3?L"  ·  ":L"\n",PlanMonth(month),n);
+        if(periods>1){
+            used=wcslen(sum);
+            swprintf(sum+used,_countof(sum)-used,L"%ls%d",i?L" + ":L"\n\n",n);
+        }
+    }
+    if(periods>1){
+        size_t used=wcslen(sum);
+        swprintf(sum+used,_countof(sum)-used,L" = %d",a->monthly.completed);
+    }
+    if(periods&&a->full_months<12){
+        swprintf(current,_countof(current),g_russian?
+            L"\n\n%ls ещё идёт и уже входит в расчёт.":
+            L"\n\n%ls is still in progress and counts toward the average.",
+            WeekMonthName(a->full_months+1));
+    }
     if(YearCompare()){
         wchar_t first[16],last[16];PlanStamp(a->prior_first,first);PlanStamp(a->prior_last,last);
         int total=a->done+a->canceled;
@@ -238,9 +338,12 @@ static wchar_t *YearRateTip(void)
             L"\n\nTotal closed in %ls – %ls · %d\nYearly change · %d − %d = %+d",
             first,last,a->prior_total,total,a->prior_total,total-a->prior_total);
     }
-    swprintf(g_week.metrics_text,512,g_russian?
-        L"Среднее за месяц · только Done\n%ls\n\nСчитаем с месяца первого Done или Canceled,\nв последующие годы — с января. Учитываем и месяцы\nбез задач. Текущий месяц в среднее не входит.%ls":
-        L"Monthly average · Done only\n%ls\n\nStart with the first Done or Canceled month, then January\nin later years. Include empty months and exclude the\ncurrent month.%ls",rate,compare);
+    swprintf(g_week.metrics_text,_countof(g_week.metrics_text),g_russian?
+        L"Среднее за месяц · только Done%ls%ls\n%ls%ls\n\n"
+        L"Считаем с месяца первого Done или Canceled,\nв следующие годы — с января. Месяцы без задач\nтоже учитываем.%ls":
+        L"Monthly average · Done only%ls%ls\n%ls%ls\n\n"
+        L"Start with the first month with a Done or Canceled task,\nthen January in later years. Months with zero tasks\nalso count.%ls",
+        months,sum,rate,current,compare);
     return g_week.metrics_text;
 }
 static void YearPaintRate(HDC dc,RECT r)
@@ -259,7 +362,7 @@ static void YearPaintRate(HDC dc,RECT r)
     if(WeekMetricIncomplete(WEEK_METRIC_DONE))
         wcscpy_s(text,160,g_russian?L"Среднее Done за месяц · не хватает дат закрытия":L"Done per month · missing closing dates");
     else if(!a->monthly.periods)
-        wcscpy_s(text,160,g_russian?L"Среднее Done за месяц · ещё нет полных месяцев":L"Done per month · no full months yet");
+        wcscpy_s(text,160,g_russian?L"Среднее Done за месяц · нет данных":L"Done per month · no data yet");
     else{
         WeekRateText(a->monthly,value);
         wchar_t start[16],last[16];PlanStamp(a->monthly.from,start);PlanStamp(a->monthly.until-1,last);

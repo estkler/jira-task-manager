@@ -663,12 +663,12 @@ static void SetAboutCaptions(void)
 {
     SetWindowTextW(SettingsItem(268),g_russian?L"Версия " APP_VERSION:L"Version " APP_VERSION);
     SetWindowTextW(SettingsItem(231),g_russian?
-        L"Настольное приложение для работы с задачами Jira. В нём можно просматривать задачи, менять их статус и открывать привязанные рабочие папки. "
-        L"Виджет сообщает о новых задачах, смене исполнителя, комментариях и смене статусов. "
-        L"Таймер показывает, сколько времени прошло с начала рабочего дня.":
-        L"A desktop app for working with Jira issues. You can view issues, change their status, and open linked work folders. "
-        L"The widget reports new issues, assignment changes, comments, and status changes. "
-        L"The timer shows how much time has passed since the start of the workday.");
+        L"Работайте с задачами Jira в Windows. Меняйте статусы, пишите комментарии, ведите личные заметки и открывайте папки задач.\r\n"
+        L"В «Моём плане» видны сроки, в «Статистике» — итоги работы и время по задачам на этом ПК.\r\n"
+        L"Виджет показывает таймер рабочего дня, активные задачи и ленту уведомлений.":
+        L"Work with Jira issues on Windows. Change statuses, post comments, keep personal notes and open linked folders.\r\n"
+        L"My plan shows your schedule. Statistics shows your results and time tracked per issue on this PC.\r\n"
+        L"The widget shows your workday timer, active issues and notification feed.");
     SetWindowTextW(SettingsItem(232),g_russian?L"Обновления":L"Updates");
     SetWindowTextW(SettingsItem(236),g_russian?L"Поддержка":L"Support");
     SetWindowTextW(SettingsItem(238),g_russian?L"Сообщить о проблеме ↗":L"Report a problem ↗");
@@ -804,8 +804,8 @@ static void UpdateSettingsLanguage(void)
     SetWindowTextW(SettingsItem(IDC_SETTINGS_WORKDAY_PERCENT),SettingsWorkdayPercentLabel());
     SetWindowTextW(SettingsItem(214),g_russian?L"Запускать вместе с Windows":L"Start with Windows");
     SetWindowTextW(SettingsItem(224),g_russian?L"Показывать количество задач во вкладках":L"Show task totals in tabs");
-    SetWindowTextW(SettingsItem(225),g_russian?L"Показывать вкладку «Все»":L"Show the All tab");
-    SetWindowTextW(SettingsItem(246),g_russian?L"Показывать вкладку «Готово»":L"Show the Done tab");
+    SetWindowTextW(SettingsItem(225),g_russian?L"Показывать «Все»":L"Show the All tab");
+    SetWindowTextW(SettingsItem(246),g_russian?L"Показывать «Готово»":L"Show the Done tab");
     SetAboutCaptions();
     UpdateUiRender(s_window);
     SetWindowTextW(SettingsItem(267),g_russian?L"По умолчанию":L"Defaults");
@@ -1098,9 +1098,9 @@ static LRESULT CALLBACK SettingsProcedure(HWND window,UINT message,WPARAM wp,LPA
         SettingsControl(L"STATIC",g_russian?L"Список задач":L"Task list",SS_CENTERIMAGE,0,0,0,0,248,3);
         SettingsControl(L"BUTTON",g_russian?L"Показывать количество задач во вкладках":L"Show task totals in tabs",WS_TABSTOP|BS_AUTOCHECKBOX,0,0,0,0,224,3);
         SendMessageW(SettingsItem(224),BM_SETCHECK,g_show_tab_task_counts?BST_CHECKED:BST_UNCHECKED,0);
-        SettingsControl(L"BUTTON",g_russian?L"Показывать вкладку «Все»":L"Show the All tab",WS_TABSTOP|BS_AUTOCHECKBOX,0,0,0,0,225,3);
+        SettingsControl(L"BUTTON",g_russian?L"Показывать «Все»":L"Show the All tab",WS_TABSTOP|BS_AUTOCHECKBOX,0,0,0,0,225,3);
         SendMessageW(SettingsItem(225),BM_SETCHECK,g_show_all_tab?BST_CHECKED:BST_UNCHECKED,0);
-        SettingsControl(L"BUTTON",g_russian?L"Показывать вкладку «Готово»":L"Show the Done tab",WS_TABSTOP|BS_AUTOCHECKBOX,0,0,0,0,246,3);
+        SettingsControl(L"BUTTON",g_russian?L"Показывать «Готово»":L"Show the Done tab",WS_TABSTOP|BS_AUTOCHECKBOX,0,0,0,0,246,3);
         SendMessageW(SettingsItem(246),BM_SETCHECK,g_show_done_tab?BST_CHECKED:BST_UNCHECKED,0);
         SettingsControl(L"STATIC",g_russian?L"Запуск и трей":L"Startup and tray",SS_CENTERIMAGE,0,0,0,0,247,3);
         SettingsControl(L"BUTTON",g_russian?L"Запускать вместе с Windows":L"Start with Windows",WS_TABSTOP|BS_AUTOCHECKBOX,0,0,0,0,214,3);

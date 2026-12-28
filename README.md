@@ -1,9 +1,41 @@
 # Jira Tasklet
 
-A native Windows desktop client for personal Jira tasks, built with the Win32 API.
-No third-party UI or runtime libraries are required.
+Jira Tasklet is a Windows x64 desktop client for Jira. Manage assigned and reported
+issues, change statuses, post comments and keep private notes. **My plan** shows
+your schedule. **Statistics** combines yearly results with a separate view of
+time tracked on this PC. An optional desktop widget keeps your workday timer,
+active issues and notifications in view.
 
-Version: **0.10.20**.
+Version: **0.10.26**. [Changelog](CHANGELOG.md) · [Releases](https://github.com/estkler/jira-task-manager/releases)
+
+## Getting started
+
+Extract the portable archive and run `Jira Tasklet.exe`. In **Settings → Jira**,
+enter your server URL and a personal access token from your Jira profile.
+Tasklet saves the token in Windows Credential Manager after verification.
+Choose English or Russian in **Settings → General**. The app supports light
+and dark themes. Closing the main window hides it in the tray. Choose **Exit**
+from the tray menu to quit.
+
+## Working with issues
+
+Use **Incoming** for tasks assigned to you and **Outgoing** for tasks you reported.
+Search, sort and filter by status in either view. Click an issue key to open Jira.
+Right-click a task to copy its title or link, post a Jira comment, or edit a
+private note. Notes stay on this PC. Drag a comment or note panel by its header
+to detach it. The comment viewer supports images and avatars.
+
+Use stars for favorites, pins for work you want near the top and dimming for
+lower-priority issues. These marks stay local. **Settings → General** controls
+which tabs and counts appear. Jira workflow transitions depend on the issue and
+your permissions. Status names stay in English in both interface languages.
+
+Click the workday timer to switch between elapsed and remaining time.
+Right-click to change today's start time or workday length. In **Settings → General**,
+set the default length or switch to a percentage display. This timer is independent
+of the time tracked per issue.
+
+## Issue folders
 
 In **Settings → General → Issue folders**, turn on **Find issue folders automatically**
 and select one root such as `D:\ExampleProjects`. Automatic matching is off by default,
@@ -20,7 +52,10 @@ keyed project folders and common media, render and autosave directories.
 If the scan is incomplete (including the 12,000-folder limit), the manager
 shows a warning. Matches at or below the first incomplete level need confirmation.
 
-**Statistics** opens next to My plan or from the timer context menu.
+## Statistics
+
+Open **Statistics** next to **My plan** in the main window.
+
 **Summary** opens with the current year's Done and Canceled counts and shares,
 monthly chart and two scrollable lists, **Applications** and **Reported by**.
 Select the year heading to view previous years when earlier closing dates exist.
@@ -30,8 +65,13 @@ Choose **View tasks** to see all matches for the month.
 Each issue counts once per distinct Jira component, so the sum of application
 counts can exceed the number of tasks. Bars show shares of all matching tasks.
 Choose Full year to return to the comparison. The striped current month
-counts toward totals. Highs and lows use finished months from the first known
-closure, including quiet months, starting in January if earlier years have history.
+counts toward totals and monthly averages. Highs and lows use completed months
+starting with the first known closure, including months with no tasks.
+Switching between Total, Done and Canceled animates the chart and share bars
+unless Windows animations are off. Counts update immediately.
+
+### Task lists and reports
+
 **Tasks** and **Tasklet tracking** support a Monday–Sunday week, calendar month, rolling six months,
 custom dates (inclusive), and calendar year. Choose the period from the menu beside
 the date range. Weekly tracking also has a day menu. Tasklet remembers the interval
@@ -52,6 +92,8 @@ In Tasks → List, click a column heading to sort, then click again to reverse t
 order. Missing dates stay at the end. The copied list follows the same order.
 Esc clears the query first. Local tracking totals follow the search.
 
+### How the yearly summary works
+
 Summary shows totals for the selected calendar year starting January 1, using issues currently assigned to you.
 Done and Canceled each have their own total and averages. Done + Canceled combines
 the two counts before rounding. Other closed statuses are available under **All statuses**
@@ -60,16 +102,20 @@ or status filter leaves the yearly overview unchanged.
 The date comes from Jira resolutiondate or, if missing, the last verified
 transition into the current closed status. Issues with no confirmed date
 are flagged and excluded. Select All statuses for a current period to include ongoing and review tasks.
-Weekly and monthly averages use only full Monday–Sunday weeks and full calendar
-months that have ended within the selected year, including periods with zero issues.
+The monthly average includes closures through today and counts the current month as one month.
+Weekly averages use complete Monday–Sunday weeks. Both include periods with zero issues.
 The first year starts with the month of the first known Done or Canceled closure.
 Later years start in January. The summary shows the Done monthly average and its
 date range, plus the total change from the same period last year when available.
+Hover over the monthly average to see the Done count for each month, their sum
+and the divisor. Changing the chart filter leaves this Done average unchanged.
 Hover over a month for both counts, the total and the selected measure's change
 from the previous month when both months are complete.
 Hover over the date or its information icon for the counting rules. Hover over
 an annual total for the status breakdown, exact date ranges and averages. A dash means
-there is no full period yet or a closing date is missing for that row.
+there is no eligible period yet or a closing date is missing for that row.
+
+### Local time tracking
 
 Tasklet tracking shows only time recorded by Tasklet on this PC. Each bar and
 percentage represents a share of the filtered total for the selected dates.
@@ -81,11 +127,16 @@ Changes made in Jira take effect on refresh. Daily totals are independent of
 the workday timer and are kept per account using Windows DPAPI for 106 weeks.
 Tasklet never sends time records to Jira.
 
-In **Settings → Notifications**, use the **Feed**, **Pop-up** and **Sound**
-checkboxes for each event. Clearing Feed disables that event. Clearing Pop-up
-keeps it in the feed and silences it. The main sound switch mutes all events
-while preserving individual sound choices.
-New tasks and assignee changes inherit the previous shared preference.
+## Notifications
+
+**Settings → Notifications** lists 13 events. Choose **Feed** for each event
+you want to receive, **Pop-up** for a Windows alert and **Sound** for a tone
+when the alert appears. Clearing Feed disables that event. Clearing Pop-up
+leaves only the feed. Turn off **Jira notification sound** to silence every event
+without changing the feed, pop-ups or individual Sound choices. Turn it back
+on to restore those sounds. **Preview sound** plays a sample.
+
+New tasks, new comments, status changes and assignee changes have separate rows.
 The feed includes changes to due dates, descriptions, attachments, titles,
 planned dates, priorities, applications (Components), reporters and labels
 when Jira returns these edits in the changelog between two refreshes.
@@ -103,6 +154,24 @@ and return between refreshes from the available Jira changelog. Missing or
 restricted history can leave intermediate changes unreported. The footer
 shows the last successful refresh time on failure when available.
 
+### Desktop widget
+
+Enable **Settings → General → Show desktop notification widget**. The widget can
+stay visible while the main window is open.
+The widget lists your In Progress tasks first, then Upload project and In Review.
+Up to five rows are visible. Scroll for more while the first In Progress task
+stays pinned. Upload project and In Review do not start time tracking. Click a task or choose
+**… → Open Tasklet** to bring the main window back.
+Drag it to an edge or corner of the usable screen to dock it. Choose
+**… → Notification history** at any time. When notifications are enabled,
+the feed opens for new events and unread events restored at startup.
+New events reveal the top of the feed and expand all issue groups.
+Click a group heading to collapse it until the next arrival.
+The bell collapses it until the next event. With notifications enabled and no
+pending alerts, the bell also opens history. Viewing history preserves unread notifications.
+
+## My plan
+
 **My plan** opens from the timeline icon next to the timer in the main window.
 It lists open issues assigned to the signed-in user, including those without dates.
 An inline notice identifies unavailable plan fields separately from empty dates.
@@ -114,7 +183,7 @@ Main window filters and search do not hide issues in the plan.
 Selecting a row keeps the dates in view. In the 2- and 4-week
 views, use Show to jump to an issue outside the visible range. The issue key opens Jira.
 
-Application updates show release notes before downloading, byte-based progress and a separate verification phase. Downloads can be cancelled; installation remains a user action.
+## Jira refresh and status changes
 
 External status changes retain an unobtrusive local dot until the detail card is opened.
 After a restart, the first successful refresh compares statuses with the previous
@@ -130,59 +199,23 @@ In Progress switching now combines the row lift and amber fill into one continuo
 reaction. Previous active rows show pending Jira synchronization without a second
 yellow active highlight; their actual status still comes from Jira.
 
-[История изменений / Changelog](CHANGELOG.md)
-
-Features include task search and sorting, assigned/reported scopes, status filters,
-Jira workflow transitions, encrypted local notes and completion templates, Jira
-comments with unread indicators, detachable panels, a workday timer, tray controls,
-and Russian/English interfaces with light/dark themes. Version 0.9.30 adds manual
-native updates, own-comment author labels, and incoming/outgoing
-scope icons. Two permanent incoming/outgoing buttons use quiet selection styling,
-with per-scope update counters, detailed tooltips and stable toolbar geometry.
-Search is left-aligned; the scope glyphs and counters share a compact 14-DIP size.
-Visible unread comment icons have a light blue fill and two gentle local movements
-every six seconds until read, without additional Jira polling.
-
-Version 0.9.31 adds persistent task bookmarks, modeless task completion with bright
-rating stars and confirmed-status row feedback, comment/status tray alerts,
-comment images and a native viewer, avatars with a scoped cache, and compact
-notification settings with a separate Advanced window. Jira refresh intervals
-cannot be shorter than 15 minutes. Search stays intact when using bookmarks;
-checkbox captions follow the active theme. Completion feedback never substitutes
-an operation label for the actual Jira status or automatically retries a POST.
-
-## Updates
-
-Version 0.9.32 renames the app to Jira Tasklet and adds dimmed tasks, optional
-All/Done tabs, due dates with an optional time bar, task-title/link copying,
-animated task switching, updated settings and a continuous workday timer.
-Jira polling now uses a paginated revision index with changed-detail batches,
+Jira polling uses a paginated revision index with changed-detail batches,
 serialized requests and rate-limit cooldown. A DPAPI-encrypted snapshot cache
 reduces detail loading after restarts; interface changes do not trigger Jira reads.
 Automatic refresh pauses on Windows lock/sleep by default. Token fragments and
 local token labels are not displayed; credentials stay in Windows Credential Manager.
 
+## Application updates
+
 The app checks stable releases in this repository shortly after startup and then
 at the interval selected in Settings → Jira (15–45 minutes, default 30).
 It defers while the computer is locked/asleep or Jira/account/updater work is busy.
 Diagnostics record check times, outcomes and whether Windows accepted the notice.
-The desktop notification widget can stay visible while the main window is open.
-The widget lists your In Progress tasks first, then Upload project and In Review.
-Up to five rows are visible. Scroll for more while the first In Progress task
-stays pinned. Upload project and In Review do not start time tracking. Click a task or choose
-**… → Open Tasklet** to bring the main window back.
-Drag it to an edge or corner of the usable screen to dock it. Choose
-**… → Notification history** at any time. When notifications are enabled,
-the feed opens for new events and unread events restored at startup.
-New events reveal the top of the feed and expand all issue groups.
-Click a group heading to collapse it until the next arrival.
-The bell collapses it until the next event. With notifications enabled and no
-pending alerts, the bell also opens history. Viewing
-history preserves unread notifications. The event column fits the event names
-in the search results, leaving the remaining width for issue details.
-One quiet Windows notice is shown per newer version; clicking it opens About.
-Use Settings → About → Check to look for updates. When a newer version is available, choose Update to review it.
-Older versions require their existing Check for updates action once to obtain 0.9.33.
+One quiet Windows notice per newer version opens **About** when clicked.
+
+Use **Settings → About → Check** to look for updates. When a newer version is
+available, choose **Update** to review release notes and start the download.
+You can cancel the download. Tasklet verifies the file before installation.
 Download and installation are separate actions. Installation asks for confirmation
 and restarts the app only after its draft/state-safety checks pass. The old EXE is
 retained under a unique backup name; settings, encrypted notes, credentials and the
@@ -210,7 +243,7 @@ at the repository root. In PowerShell:
 ```
 
 Output: `Jira Task Manager/bin/Jira Task Manager.exe`.
-See the application README for detailed behavior and storage information.
+See the [application README](Jira%20Task%20Manager/README.md) for detailed behavior and storage information.
 
 ## Compatibility and privacy
 

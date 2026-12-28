@@ -117,12 +117,15 @@ int main(void){
     assert(WritePrivateProfileStringW(L"Interface",L"ShowDoneTab",NULL,g_settings_path));LoadSettings();RefreshTaskList();
     assert(GetWindowLongPtrW(g_tab_done,GWL_STYLE)&WS_VISIBLE); /* Missing value defaults to on. */
     GetWindowTextW(g_search,label,80);assert(!wcscmp(label,L"CNT"));
-    for(int dpi=96;dpi<=192;dpi+=48)for(int ru=0;ru<2;ru++)for(int connected=0;connected<2;connected++){
+    for(int dpi=96;dpi<=192;dpi+=24)for(int ru=0;ru<2;ru++)for(int connected=0;connected<2;connected++){
         g_dpi=dpi;g_russian=ru;UpdateFonts();
         settings=CreateWindowExW(0,wc.lpszClassName,L"",WS_POPUP,30000,30000,S(SETTINGS_WIDTH_DIP),S(SETTINGS_HEIGHT_DIP),g_window,NULL,g_instance,NULL);
-        s_connected=connected;LayoutSettings();RECT check,done_check,note,save;
+        s_connected=connected;LayoutSettings();SettingsTab(3);RECT check,done_check,note,save;
         GetWindowRect(SettingsItem(225),&check);GetWindowRect(SettingsItem(246),&done_check);GetWindowRect(s_note,&note);GetWindowRect(GetDlgItem(settings,IDOK),&save);
         assert(check.right<=done_check.left&&check.top==done_check.top&&check.bottom==done_check.bottom);
+        /* Reserve room for the native check mark, its spacing and the text margin. */
+        assert(S(SettingsTextWidthDip(225,s_font)+22)<=check.right-check.left);
+        assert(S(SettingsTextWidthDip(246,s_font)+22)<=done_check.right-done_check.left);
         assert(done_check.bottom<=note.top&&note.bottom<=save.top);
         DestroyWindow(settings);
     }

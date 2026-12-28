@@ -29,7 +29,7 @@
 #include "native_refresh_interval.h"
 #include "native_auto_refresh.h"
 
-#define APP_VERSION L"0.10.20"
+#define APP_VERSION L"0.10.26"
 #define TASK_FOLDER_PATH_CAP 4096
 #define APP_TITLE TASK_MANAGER_TITLE
 #define WM_TRAYICON (WM_APP + 1)
@@ -2030,8 +2030,8 @@ static BOOL MeasureNameIndicators(int row,unsigned columns,NameIndicatorLayout *
     unsigned marks=TaskQuickMarkVisibility(row,task);
     if(!columns)columns=marks;
     int mark_width=D(20),marks_width=marks?(((columns&1)!=0)+((columns&2)!=0))*mark_width:0;
-    /* All folder states precede comments, notes and marks. Reserve the hover
-       action's slot when other controls need to stay put. */
+    /* Only the hover action follows comments and notes. Keep the bookmark
+       columns stable without putting an empty slot next to a short title. */
     BOOL add_folder=!layout->has_folder&&TaskFolderCanLink(task->key)&&
         (row==g_hover_row||count||marks)&&usable-cluster_width-marks_width>=D(FOLDER_ACTION_WIDTH+36);
     if(add_folder){
@@ -2081,21 +2081,20 @@ static BOOL MeasureNameIndicators(int row,unsigned columns,NameIndicatorLayout *
         layout->new_badge=(RECT){x,cell.top+D(8),x+new_width,cell.bottom-D(8)};
         x+=new_width+D(5);
     }
-    if(folder_width){
-        if(layout->has_folder)
-            layout->folder=(RECT){x,folder_top,x+folder_width,folder_top+folder_height};
-        else if(!layout->has_new){
-            /* Let a long title use the empty slot until the action appears. */
-            layout->title_end=text_left+min(title_size.cx,max_title+folder_width+D(5));
-            layout->text_right=layout->title_end+D(1);
-        }
+    if(folder_width&&!add_folder){
+        layout->folder=(RECT){x,folder_top,x+folder_width,folder_top+folder_height};
         x+=folder_width+D(5);
     }
     if(layout->has_comment){
         layout->comment=(RECT){x,icon_top,x+icon_size,icon_top+icon_size};
         x+=icon_size+D(5);
     }
-    if(layout->has_note)layout->note=(RECT){x,icon_top,x+icon_size,icon_top+icon_size};
+    if(layout->has_note){
+        layout->note=(RECT){x,icon_top,x+icon_size,icon_top+icon_size};
+        x+=icon_size+D(5);
+    }
+    if(add_folder&&layout->has_folder)
+        layout->folder=(RECT){x,folder_top,x+folder_width,folder_top+folder_height};
     return TRUE;
 }
 
@@ -5649,7 +5648,6 @@ static int TrackWorkdayMenu(HWND owner,POINT anchor,UINT alignment)
     swprintf(duration,_countof(duration),g_russian?L"Длительность рабочего дня (%02u:%02u)…":
         L"Workday length (%02u:%02u)…",minutes/60,minutes%60);
     AddNativeMenuItem(menu,MF_STRING,IDM_TIMER_DURATION,duration);
-    AddNativeMenuItem(menu,MF_STRING,IDC_WEEK,g_russian?L"Статистика…":L"Statistics…");
     AddNativeMenuItem(menu, MF_STRING, IDM_TIMER_PORTAL,
         g_russian ? L"Анализ рабочего времени ↗" : L"Work time analysis ↗");
     MarkNativeMenuPlain(menu);
@@ -5670,8 +5668,6 @@ static void ShowTimerMenu(void)
     int command=TrackWorkdayMenu(g_window,anchor,TPM_TOPALIGN);
     if (command == IDM_TIMER_RESET || command == IDM_TIMER_DURATION) {
         BeginWorkdayEdit(command==IDM_TIMER_RESET?WORKDAY_EDIT_START:WORKDAY_EDIT_DURATION);
-    } else if (command == IDC_WEEK) {
-        ShowWeek();
     } else if (command == IDM_TIMER_PORTAL) {
         OpenPortal();
     }

@@ -15,7 +15,7 @@ static int WINAPI MarkFixtureMessage(HWND owner,LPCWSTR text,LPCWSTR title,UINT 
 #define STATUS_ALERT_ENTRY StatusAlertMainUnused
 #include "status_alert_test.c"
 #undef ShowWindow
-static int MarkRow(void){for(int i=0;i<ListView_GetItemCount(g_list);i++)if(!wcscmp(g_tasks[TaskIndexAtRow(i)].key,L"PDES-6487"))return i;return -1;}
+static int MarkRow(void){for(int i=0;i<ListView_GetItemCount(g_list);i++)if(!wcscmp(g_tasks[TaskIndexAtRow(i)].key,status_fixture_key))return i;return -1;}
 static LRESULT CALLBACK MarkFixtureOwner(HWND window,UINT message,WPARAM wp,LPARAM lp,UINT_PTR id,DWORD_PTR data)
 {
     if(message==WM_NOTIFY&&((NMHDR*)lp)->idFrom==IDC_TASKS&&((NMHDR*)lp)->code==NM_CLICK)
@@ -48,7 +48,7 @@ int main(int argc,char **argv)
     if(argc>1){g_dpi=96;g_density=1;for(int dark=0;dark<2;dark++){g_dark=dark;UpdateFonts();RecreateBrushes();statuses(L"review",L"In Review",L"progress",FALSE);statuses(L"upload",L"Upload project",L"progress",FALSE);RefreshTaskList();CaptureNativeMarks(dark?L"bin/status-marks-native-dark.bmp":L"bin/status-marks-native-light.bmp");}}
     for(int dpi=96;dpi<=192;dpi+=48)for(int density=0;density<2;density++)for(int dark=0;dark<2;dark++){
         g_dpi=dpi;g_density=density;g_dark=dark;UpdateFonts();RecreateBrushes();SetWindowPos(g_window,NULL,0,0,D(900),D(600),SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);RefreshTaskList();
-        statuses(L"review",L"In Review",L"progress",FALSE);statuses(L"upload",L"Upload project",L"progress",FALSE);int row=MarkRow();RECT mark,pill;assert(StatusMarkRectForRow(row,&mark)&&StatusPillRectForRow(row,&pill));
+        statuses(L"review",L"In Review",L"progress",FALSE);statuses(L"upload",L"Upload project",L"progress",FALSE);int row=MarkRow();assert(row>=0);RECT mark,pill;assert(StatusMarkRectForRow(row,&mark)&&StatusPillRectForRow(row,&pill));
         assert(mark.right<=pill.left&&"Unread marker must never overlap the status pill");
         HDC measure=GetDC(g_list);HGDIOBJ font=SelectObject(measure,g_font);SIZE label;GetTextExtentPoint32W(measure,L"Upload project",14,&label);SelectObject(measure,font);ReleaseDC(g_list,measure);
         int text_width=pill.right-pill.left-StatusPillLeading(FALSE)-StatusPillTrailing();
@@ -58,26 +58,26 @@ int main(int argc,char **argv)
         g_jira_busy=FALSE;LPARAM click_point=MAKELPARAM(p.x,p.y);
         SendMessageW(g_list,WM_LBUTTONDOWN,MK_LBUTTON,click_point);SendMessageW(g_list,WM_LBUTTONUP,0,click_point);
         assert(g_status_mark_window&&!g_jira_busy&&!ListView_GetSelectedCount(g_list));
-        assert(!NativeStatusMarksFind(&g_status_marks,L"PDES-6487")&&"Opening the change marks it read without an extra acknowledgement action");
+        assert(!NativeStatusMarksFind(&g_status_marks,status_fixture_key)&&"Opening the change marks it read without an extra acknowledgement action");
         HWND popup=g_status_mark_window;g_updated_time.wYear=2026;g_jira_stale=FALSE;int jobs=mark_job_attempts;
         NMITEMACTIVATE double_click={.hdr={g_list,IDC_TASKS,NM_DBLCLK},.iItem=row,.iSubItem=STATUS_COLUMN,.ptAction=p};
         WindowProcedure(g_window,WM_NOTIFY,IDC_TASKS,(LPARAM)&double_click);assert(mark_job_attempts==jobs&&!g_jira_busy&&"A double-click on an acknowledged marker must never attempt a Jira action");
         SendMessageW(popup,WM_KEYDOWN,VK_ESCAPE,0);assert(!g_status_mark_window&&!StatusMarkRectForRow(row,&mark));
     }
     statuses(L"review",L"In Review",L"progress",FALSE);statuses(L"upload",L"Upload project",L"progress",FALSE);
-    OpenStatusMark(MarkRow());assert(g_status_mark_window);RefreshTaskList();assert(!g_status_mark_window&&!NativeStatusMarksFind(&g_status_marks,L"PDES-6487"));
+    OpenStatusMark(MarkRow());assert(g_status_mark_window);RefreshTaskList();assert(!g_status_mark_window&&!NativeStatusMarksFind(&g_status_marks,status_fixture_key));
     statuses(L"review",L"In Review",L"progress",FALSE);statuses(L"upload",L"Upload project",L"progress",FALSE);
     wchar_t saved_path[MAX_PATH];wcscpy_s(saved_path,MAX_PATH,g_settings_path);wcscpy_s(g_settings_path,MAX_PATH,L"Z:/nonexistent-tasklet-folder/settings.ini");
     OpenStatusMark(MarkRow());
-    assert(mark_warning_owner==g_window&&!g_status_mark_window&&NativeStatusMarksFind(&g_status_marks,L"PDES-6487")&&"Failed persistence retains mark and uses a stable warning owner");
+    assert(mark_warning_owner==g_window&&!g_status_mark_window&&NativeStatusMarksFind(&g_status_marks,status_fixture_key)&&"Failed persistence retains mark and uses a stable warning owner");
     wcscpy_s(g_settings_path,MAX_PATH,saved_path);
     OpenStatusMark(MarkRow());NativeStatusMark stale=g_status_mark_shown;
     statuses(L"done",L"Done",L"progress",FALSE);assert(!g_status_mark_window&&!NativeStatusMarksAcknowledge(&g_status_marks,g_settings_path,&stale));
-    g_tab=2;RefreshTaskList();int row=MarkRow();assert(row>=0);OpenStatusMark(row);assert(g_status_mark_window&&!NativeStatusMarksFind(&g_status_marks,L"PDES-6487"));CloseStatusMark();
-    g_tab=1;statuses(L"upload",L"Upload project",L"progress",FALSE);assert(NativeStatusMarksFind(&g_status_marks,L"PDES-6487"));
-    NativeStatusWrites own={.scope=g_snapshot};own.scope.items=NULL;assert(NativeStatusRemember(&own,L"PDES-6487",L"done",L"Done"));
+    g_tab=2;RefreshTaskList();int row=MarkRow();assert(row>=0);OpenStatusMark(row);assert(g_status_mark_window&&!NativeStatusMarksFind(&g_status_marks,status_fixture_key));CloseStatusMark();
+    g_tab=1;statuses(L"upload",L"Upload project",L"progress",FALSE);assert(NativeStatusMarksFind(&g_status_marks,status_fixture_key));
+    NativeStatusWrites own={.scope=g_snapshot};own.scope.items=NULL;assert(NativeStatusRemember(&own,status_fixture_key,L"done",L"Done"));
     free(g_status_writes.items);g_status_writes=own;statuses(L"done",L"Done",L"progress",FALSE);
-    assert(!NativeStatusMarksFind(&g_status_marks,L"PDES-6487"));
+    assert(!NativeStatusMarksFind(&g_status_marks,status_fixture_key));
     NativeStatusMarksFree(&g_status_marks);FreeTaskItems();JiraFreeSnapshot(&g_snapshot);DestroyWindow(g_window);DeleteFileW(g_settings_path);
     puts("Status mark UI: exact marker/pill hit targets, no double-click POST, acknowledgement on open, failed-save preservation, stale popup and own Done across DPI/themes passed");return 0;
 }

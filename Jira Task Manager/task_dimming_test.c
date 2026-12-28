@@ -443,8 +443,11 @@ static void TestInlineFolderChoice(const wchar_t *root)
     SendMessageW(g_list,WM_MOUSELEAVE,0,0);
     NameIndicatorLayout idle;
     assert(NameIndicatorsForRow(0,&idle)&&!idle.has_folder&&idle.quick_marks==3);
+    assert(idle.comment.left==idle.title_end+D(6)&&idle.note.left==idle.comment.right+D(5));
     SendMessageW(g_list,WM_MOUSEMOVE,0,MAKELPARAM(12,(row.top+row.bottom)/2));
-    assert(NameIndicatorsForRow(0,&layout)&&layout.has_folder&&layout.folder.right<layout.comment.left);
+    assert(NameIndicatorsForRow(0,&layout)&&layout.has_folder&&layout.folder.left==layout.note.right+D(5));
+    assert(layout.folder.right<layout.favorite.left);
+    assert(TaskFolderAtPoint((POINT){layout.folder.left+3,layout.folder.top+3})==TaskIndexAtRow(0));
     assert(EqualRect(&idle.comment,&layout.comment)&&EqualRect(&idle.note,&layout.note));
     assert(EqualRect(&idle.favorite,&layout.favorite)&&EqualRect(&idle.pin,&layout.pin));
     SendMessageW(g_list,WM_MOUSELEAVE,0,0);
